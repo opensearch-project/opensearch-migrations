@@ -192,4 +192,55 @@ describe("invalid configs fail validation", () => {
             }));
         }
     });
+
+    describe("replayer snapshot-migration dependencies", () => {
+        const configWithDependency = (
+            dependency: {source: string; snapshot: string},
+            replayerTarget = "target",
+        ) => {
+            const config = JSON.parse(fs.readFileSync(
+                path.join(__dirname, "fixtures/valid/snapshot-migration.json"),
+                "utf-8",
+            ));
+            const traffic = JSON.parse(fs.readFileSync(
+                path.join(__dirname, "fixtures/valid/traffic.json"),
+                "utf-8",
+            )).traffic;
+            config.targetClusters.other = {endpoint: "http://other:9200"};
+            traffic.replayers.replayer1.toTarget = replayerTarget;
+            traffic.replayers.replayer1.dependsOnSnapshotMigrations = [dependency];
+            return {...config, traffic};
+        };
+
+        it("accepts a dependency that matches a configured snapshot migration", () => {
+            const result = OVERALL_MIGRATION_CONFIG.safeParse(
+                configWithDependency({source: "source", snapshot: "snap1"}),
+            );
+            expect(result.success ? [] : result.error.issues).toEqual([]);
+        });
+
+        test.each([
+            ["an unconfigured snapshot", {source: "source", snapshot: "snap2"}, "target"],
+            ["a different replayer target", {source: "source", snapshot: "snap1"}, "other"],
+        ])("rejects a dependency on %s", (_name, dependency, replayerTarget) => {
+            const result = OVERALL_MIGRATION_CONFIG.safeParse(
+                configWithDependency(dependency, replayerTarget),
+            );
+            expect(result.success).toBe(false);
+            if (!result.success) {
+                expect(result.error.issues).toContainEqual(expect.objectContaining({
+                    message: expect.stringContaining(
+                        "dependsOnSnapshotMigrations[0] does not match any snapshot migration",
+                    ),
+                    path: [
+                        "traffic",
+                        "replayers",
+                        "replayer1",
+                        "dependsOnSnapshotMigrations",
+                        0,
+                    ],
+                }));
+            }
+        });
+    });
 });

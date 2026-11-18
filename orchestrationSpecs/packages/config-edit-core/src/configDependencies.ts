@@ -33,6 +33,24 @@ function addConfigReference(
 }
 
 
+function snapshotMigrationIndexes(
+    migrations: unknown,
+    source: string,
+    target: string,
+    snapshot: string,
+): number[] {
+    if (!Array.isArray(migrations)) return [];
+    return migrations.flatMap((migration, index) => (
+        isRecord(migration)
+        && migration.fromSource === source
+        && migration.toTarget === target
+        && migration.fromSnapshot === snapshot
+            ? [index]
+            : []
+    ));
+}
+
+
 export function buildConfigDependencyGraph(config: unknown): ConfigReferenceEdge[] {
     const root = isRecord(config) ? config : {};
     const edges: ConfigReferenceEdge[] = [];
@@ -225,6 +243,30 @@ export function buildConfigDependencyGraph(config: unknown): ConfigReferenceEdge
                             ],
                             `snapshot=${snapshot}`,
                         );
+                        // The config processor resolves this dependency to
+                        // every snapshot migration with the same source,
+                        // snapshot, and the replayer's target. Only link it
+                        // when exactly one migration satisfies it: removing
+                        // one of several matching slices leaves the
+                        // dependency satisfied, so it must not cascade.
+                        const matchingMigrations = snapshotMigrationIndexes(
+                            root.snapshotMigrationConfigs,
+                            source,
+                            target,
+                            snapshot,
+                        );
+                        if (matchingMigrations.length === 1) {
+                            addConfigReference(
+                                edges,
+                                dependencyPath,
+                                dependencyPath,
+                                [
+                                    "snapshotMigrationConfigs",
+                                    String(matchingMigrations[0]),
+                                ],
+                                `snapshotMigration=${source}/${snapshot}`,
+                            );
+                        }
                     }
                 },
             );

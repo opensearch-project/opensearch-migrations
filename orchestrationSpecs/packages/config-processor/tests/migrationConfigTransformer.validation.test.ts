@@ -590,6 +590,17 @@ describe("MigrationConfigTransformer validation", () => {
         expect(dep.resourceName).toBe("source1-target1-snap1-slice-0");
     });
 
+    it("rejects a replayer dependency that matches no snapshot migration", async () => {
+        const config = cloneBaseConfig();
+        config.traffic.replayers.replay1.dependsOnSnapshotMigrations = [
+            { source: "source1", snapshot: "snap1" }
+        ];
+        config.snapshotMigrationConfigs = [];
+        await expect(transformer.processFromObject(config)).rejects.toThrow(
+            /dependsOnSnapshotMigrations\[0\] does not match any snapshot migration/
+        );
+    });
+
     it("should reject s3 traffic sources that reference an unknown kafka cluster", () => {
         const config = cloneBaseConfig();
         config.traffic.s3Sources = {

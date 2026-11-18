@@ -2,6 +2,7 @@ import {
     annotateDraftChanges,
     applyEditOperation,
     buildEditStateFromObject,
+    configRemovalImpact,
     externalResourceSelectionOperations,
     projectConfigYaml,
     validationForConfig,
@@ -100,6 +101,83 @@ describe("browser-safe configuration editing", () => {
         expect(withoutProxy.traffic.proxies.capture).toBeUndefined();
         expect(withoutProxy.traffic.replayers.replay).toEqual({
             toTarget: "target",
+        });
+    });
+
+    describe("replayer dependencies on snapshot migrations", () => {
+        const migration = {
+            fromSource: "s1",
+            toTarget: "t1",
+            fromSnapshot: "snap1",
+            documentBackfillConfig: {},
+        };
+        const dependencyConfig = (migrations: unknown[]) => ({
+            sourceClusters: {
+                s1: {
+                    endpoint: "https://s1.example.com:9200",
+                    version: "ES 7.10",
+                    snapshotInfo: {
+                        repos: {repo: {}},
+                        snapshots: {snap1: {repoName: "repo"}},
+                    },
+                },
+            },
+            targetClusters: {
+                t1: {endpoint: "https://t1.example.com:9200"},
+            },
+            snapshotMigrationConfigs: migrations,
+            traffic: {
+                replayers: {
+                    rep1: {
+                        fromCapturedTraffic: "capture",
+                        toTarget: "t1",
+                        dependsOnSnapshotMigrations: [
+                            {source: "s1", snapshot: "snap1"},
+                        ],
+                    },
+                },
+            },
+        });
+        const dependencyPath = [
+            "traffic",
+            "replayers",
+            "rep1",
+            "dependsOnSnapshotMigrations",
+            "0",
+        ];
+
+        it("lists and removes the dependency when its migration is removed", () => {
+            const config = dependencyConfig([migration]);
+
+            expect(configRemovalImpact(config, ["snapshotMigrationConfigs", "0"]))
+                .toEqual([expect.objectContaining({
+                    path: dependencyPath,
+                    direct: true,
+                })]);
+
+            const removed = applyEditOperation(config, {
+                op: "removeConfig",
+                path: ["snapshotMigrationConfigs", "0"],
+            }) as any;
+            expect(removed.snapshotMigrationConfigs).toEqual([]);
+            expect(removed.traffic.replayers.rep1.dependsOnSnapshotMigrations)
+                .toEqual([]);
+            expect(removed.traffic.replayers.rep1.toTarget).toBe("t1");
+        });
+
+        it("keeps the dependency while another matching migration remains", () => {
+            const config = dependencyConfig([migration, {...migration}]);
+
+            expect(configRemovalImpact(config, ["snapshotMigrationConfigs", "0"]))
+                .toEqual([]);
+            const removed = applyEditOperation(config, {
+                op: "removeConfig",
+                path: ["snapshotMigrationConfigs", "0"],
+            }) as any;
+            expect(removed.traffic.replayers.rep1.dependsOnSnapshotMigrations)
+                .toEqual([{source: "s1", snapshot: "snap1"}]);
+            expect(configRemovalImpact(removed, ["snapshotMigrationConfigs", "0"]))
+                .toEqual([expect.objectContaining({path: dependencyPath})]);
         });
     });
 

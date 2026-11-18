@@ -3734,6 +3734,20 @@ const OVERALL_MIGRATION_CONFIG_OBJECT = //validateOptionalDefaultConsistency
                             message: `Replayer '${replayerName}' dependsOnSnapshotMigrations[${j}] references unknown source '${dep.source}'. Available: ${Object.keys(data.sourceClusters).join(', ')}`,
                             path: ['traffic', 'replayers', replayerName, 'dependsOnSnapshotMigrations', j, 'source']
                         });
+                    } else if (!data.snapshotMigrationConfigs.some(mc =>
+                        mc.fromSource === dep.source
+                        && mc.toTarget === rc.toTarget
+                        && mc.fromSnapshot === dep.snapshot
+                    )) {
+                        // The transformer resolves dependencies by exact match;
+                        // an unmatched entry would silently drop the ordering.
+                        ctx.addIssue({
+                            code: z.ZodIssueCode.custom,
+                            message: `Replayer '${replayerName}' dependsOnSnapshotMigrations[${j}] does not match any snapshot migration ` +
+                                `from source '${dep.source}' snapshot '${dep.snapshot}' to target '${rc.toTarget}'. ` +
+                                `Add a matching snapshotMigrationConfigs entry or remove this dependency.`,
+                            path: ['traffic', 'replayers', replayerName, 'dependsOnSnapshotMigrations', j]
+                        });
                     }
                 }
 
