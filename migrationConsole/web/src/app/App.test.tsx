@@ -6323,6 +6323,45 @@ test("exit offers continue or discard and reopening reloads saved values", async
 });
 
 
+test("refresh state keeps unsaved draft edits while editing", async () => {
+  let documentRequests = 0;
+  server.use(
+    http.get("*/api/v1/config/document", () => {
+      documentRequests += 1;
+      return HttpResponse.json(configurationDocument("config-base-1"));
+    }),
+  );
+  const { client } = renderApp();
+  await enterEditMode();
+
+  const endpoint = await screen.findByRole("textbox", { name: "Endpoint" });
+  await userEvent.clear(endpoint);
+  await userEvent.type(endpoint, "https://unsaved.example.com:9200");
+  await userEvent.keyboard("{Enter}");
+  await waitFor(() => expect(
+    client.getQueryData<BrowserConfigDraft>(BROWSER_CONFIG_DRAFT_QUERY_KEY)
+      ?.dirty,
+  ).toBe(true));
+  const requestsBeforeRefresh = documentRequests;
+
+  await userEvent.click(screen.getByRole("button", {
+    name: "Refresh state",
+  }));
+
+  await waitFor(() => expect(screen.getByRole("button", {
+    name: "Refresh state",
+  })).toBeEnabled());
+  expect(documentRequests).toBe(requestsBeforeRefresh);
+  expect(screen.getByRole("textbox", { name: "Endpoint" }))
+    .toHaveValue("https://unsaved.example.com:9200");
+  expect(screen.getByRole("button", { name: "Save configuration" }))
+    .toBeEnabled();
+  expect(
+    client.getQueryData<BrowserConfigDraft>(BROWSER_CONFIG_DRAFT_QUERY_KEY),
+  ).toMatchObject({ dirty: true });
+});
+
+
 test("save and exit persists before closing the edit session", async () => {
   let saveRequest: unknown;
   const dirtyDraft = structuredClone(configDraft);

@@ -1400,7 +1400,16 @@ function ManageApp() {
             onClick={() => {
               void state.refetch();
               void operations.refetch();
-              if (editContext || submissionAvailable) {
+              // Refetching rebuilds a clean draft from the server, so never
+              // let a manual refresh overwrite unsaved edits. Remote saves
+              // still surface as a stale-base warning via the SSE path.
+              const cachedDraft = queryClient.getQueryData<BrowserConfigDraft>(
+                BROWSER_CONFIG_DRAFT_QUERY_KEY,
+              );
+              if (
+                (editContext || submissionAvailable)
+                && !cachedDraft?.dirty
+              ) {
                 void browserConfigDraft.refetch();
               }
             }}
