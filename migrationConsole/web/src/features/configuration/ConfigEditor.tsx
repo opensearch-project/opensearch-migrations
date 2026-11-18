@@ -3709,7 +3709,12 @@ export function ConfigEditor({
     const current = queryClient.getQueryData<BrowserConfigDraft>(
       BROWSER_CONFIG_DRAFT_QUERY_KEY,
     );
-    if (!current) return;
+    if (!current) {
+      // The draft never loaded (pending or failed), so there is nothing to
+      // save or discard; leave editing rather than stranding the user.
+      onClose();
+      return;
+    }
     if (current.dirty || hasLocalEdits) {
       setExitPromptOpen(true);
       return;

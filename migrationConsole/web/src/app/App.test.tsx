@@ -6362,6 +6362,36 @@ test("refresh state keeps unsaved draft edits while editing", async () => {
 });
 
 
+test("exit editing leaves when the configuration could not be opened", async () => {
+  server.use(
+    http.get("*/api/v1/config/document", () =>
+      HttpResponse.json(
+        {
+          detail: {
+            code: "configuration_unavailable",
+            message: "CONFIG_PROCESSOR_DIR is not configured",
+          },
+        },
+        { status: 503 },
+      ),
+    ),
+  );
+  renderApp(null);
+  await enterEditMode();
+  expect(await screen.findByRole("heading", {
+    name: "Configuration is unavailable",
+  })).toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole("button", { name: "Exit editing" }));
+
+  expect(await screen.findByRole("button", { name: "Edit configuration" }))
+    .toBeInTheDocument();
+  expect(screen.queryByRole("heading", {
+    name: "Configuration is unavailable",
+  })).toBeNull();
+});
+
+
 test("save and exit persists before closing the edit session", async () => {
   let saveRequest: unknown;
   const dirtyDraft = structuredClone(configDraft);
