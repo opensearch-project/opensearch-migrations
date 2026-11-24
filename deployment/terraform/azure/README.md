@@ -12,6 +12,8 @@ The default deployment creates:
 - A user-assigned managed identity with Storage Blob Data Contributor on the storage
   account, federated to the chart's service accounts
 - Optionally, Azure Monitor Logs resources for workload logs
+- Optionally, private connectivity to the source and target clusters, Blob Storage, and
+  Azure Monitor, and a restricted or private API server
 - Optionally, the Migration Assistant Helm chart using the AKS overlay
 
 ## Prerequisites
@@ -47,8 +49,9 @@ kubectl get nodes
 
 `subscription_id` defaults to `ARM_SUBSCRIPTION_ID` or the Azure CLI's current
 subscription. The virtual network uses `10.212.0.0/16` by default; override
-`vnet_cidr` and `aks_subnet_cidr` if that range overlaps a source, target, or peered
-network. Pods use Azure CNI overlay addresses, not the subnet.
+`vnet_cidr`, `aks_subnet_cidr` and, with private endpoints, `private_endpoint_subnet_cidr`
+if that range overlaps a source, target, or peered network. Pods use Azure CNI overlay
+addresses, not the subnet.
 
 The node pool defaults to `Standard_D4s_v5`. The published images are
 multi-architecture, so arm64 sizes such as `Standard_D4ps_v5` also work.
@@ -110,12 +113,69 @@ so this is the one Azure credential the deployment does not federate. The secret
 stored in the Terraform state; protect the state accordingly.
 
 The data collection rule is created with `kind = "Direct"` and has its own logs
-ingestion endpoint, so no data collection endpoint is created.
+ingestion endpoint, so no data collection endpoint is created unless
+`azure_monitor_private_link = true` sends logs over Private Link (see
+[Private networking](#private-networking)).
 
 `terraform destroy` only soft-deletes the workspace, which stays recoverable for 14 days.
 Its name carries a random suffix so that a later apply creates a new workspace instead of
 recovering the old one; a recovered workspace accepts uploads from the new data collection
 rule but stores none of them.
+
+## Private networking
+
+`source_connectivity` and `target_connectivity` establish a private network path to the
+source and target clusters so backfill and live migration run without a public data path.
+Each leg is independent and defaults to `mode = "none"`, which creates nothing and leaves a
+public-path deployment unchanged.
+
+- `private_endpoint` adds a private endpoint to the provider's Private Link Service, by
+  `private_link_service_alias` (the provider approves the connection) or
+  `private_link_service_id`, with an optional `dns_name` resolved through a private DNS zone
+  named for it. A connection by alias sends `request_message` to the provider, by default
+  `Migration Assistant <leg> connection`.
+- `vnet_peering` creates our side of a peering to `remote_virtual_network_id`; the remote
+  owner creates the other side. Azure allows one peering between two networks, so if the
+  source and target share one, peer only one leg.
+
+```hcl
+# Target reached over Private Link, with a private DNS name.
+target_connectivity = {
+  mode                       = "private_endpoint"
+  private_link_service_alias = "search-pls.11111111-1111-1111-1111-111111111111.eastus.azure.privatelinkservice"
+  dns_name                   = "search.example.com"   # optional; use the provider's canonical hostname
+}
+
+# Source reached by peering to a customer virtual network.
+source_connectivity = {
+  mode                      = "vnet_peering"
+  remote_virtual_network_id = "/subscriptions/SUBSCRIPTION/resourceGroups/RG/providers/Microsoft.Network/virtualNetworks/their-vnet"
+}
+```
+
+After apply, `source_private_endpoint` / `target_private_endpoint` give the address to place
+in the workflow cluster configuration (Terraform does not pass it to the chart), and `..._private_endpoint_status` shows whether the
+provider has approved the connection. The cluster endpoint and credentials themselves are
+supplied as runtime migration config, not by Terraform.
+
+The other private paths are set separately:
+
+- `storage_connectivity = { mode = "private_endpoint" }` adds a Blob private endpoint for the
+  storage account, and `disable_public_access = true` also closes its public endpoint.
+- `azure_monitor_private_link = true` sends workload logs over an Azure Monitor Private Link
+  Scope when `enable_azure_monitor_logs` is true.
+- `api_server_authorized_ip_ranges` restricts the public API server, and
+  `private_cluster_enabled = true` gives it only a private endpoint. With a private cluster,
+  `deploy_helm` and `enable_azure_monitor_logs` need an apply host that reaches the virtual
+  network this module creates, so a first install from outside it leaves both off and installs
+  the chart from a peered host. The azurerm provider cannot clear authorized
+  ranges once set; to remove them, run
+  `az aks update -g <resource-group> -n <cluster> --api-server-authorized-ip-ranges ""`.
+
+Private endpoints go in a subnet created from `private_endpoint_subnet_cidr` only when one is
+configured. For approval, peering, DNS, the source cluster's access to a locked-down storage
+account, and the other operator steps, see
+[Private Networking for Azure Migrations](../../../docs/azurePrivateNetworking.md).
 
 ## Variables
 
@@ -128,6 +188,13 @@ rule but stores none of them.
 | `kubernetes_version` | `1.35` | AKS Kubernetes version |
 | `vnet_cidr` | `10.212.0.0/16` | Virtual network address space |
 | `aks_subnet_cidr` | `10.212.0.0/20` | AKS node subnet, inside `vnet_cidr` |
+| `pod_cidr` | `null` | Overlay pod range; null uses AKS's `10.244.0.0/16` |
+| `private_endpoint_subnet_cidr` | `10.212.16.0/27` | Private endpoint subnet, inside `vnet_cidr`, created only when needed |
+| `source_connectivity` | `{ mode = "none" }` | Source leg: `none`, `private_endpoint`, or `vnet_peering` |
+| `target_connectivity` | `{ mode = "none" }` | Target leg: `none`, `private_endpoint`, or `vnet_peering` |
+| `storage_connectivity` | `{ mode = "none" }` | Blob private endpoint, optionally with public access off |
+| `api_server_authorized_ip_ranges` | `[]` | CIDRs allowed to reach the public API server; empty allows any |
+| `private_cluster_enabled` | `false` | Private-only API server; replaces the cluster when changed |
 | `node_vm_size` | `Standard_D4s_v5` | Node pool VM size |
 | `node_min_count` / `node_max_count` | `3` / `6` | Node pool autoscaling range |
 | `create_storage_account` | `true` | Create the storage account; false uses an existing one |
@@ -137,6 +204,7 @@ rule but stores none of them.
 | `namespace` | `ma` | Kubernetes namespace and Helm release name |
 | `workload_identity_service_accounts` | the chart's five | Service accounts federated to the workload identity |
 | `enable_azure_monitor_logs` | `false` | Create Azure Monitor Logs resources and ship logs there |
+| `azure_monitor_private_link` | `false` | Send logs over an Azure Monitor Private Link Scope; requires `enable_azure_monitor_logs` |
 | `log_analytics_retention_in_days` | `30` | Workspace retention |
 | `deploy_helm` | `false` | Install the Migration Assistant Helm chart |
 | `migration_assistant_version` | `null` | Public ECR image tag; required when `deploy_helm = true` |
@@ -150,12 +218,16 @@ rule but stores none of them.
 | `resource_group_name` | Resource group holding the deployment |
 | `cluster_name` | AKS cluster name |
 | `kubeconfig_command` | Ready-to-run Azure CLI command for kubectl access |
+| `virtual_network_id` | Migration virtual network, for the remote side of a peering |
+| `source_private_endpoint` / `target_private_endpoint` | Address for a `private_endpoint` leg, or null |
+| `source_private_endpoint_status` / `target_private_endpoint_status` | Connection approval status, or null |
 | `oidc_issuer_url` | AKS OIDC issuer used by the federated credentials |
 | `workload_identity_client_id` | The chart's `azure.workloadIdentityClientId` |
 | `storage_account_name` | The chart's `azureStorageConfiguration.accountName` |
 | `storage_container_name` | Blob container for snapshots and artifacts |
 | `snapshot_repo_uri` | `azure://<account>/<container>` prefix for snapshot repositories |
-| `logs_ingestion_endpoint` | Data collection rule endpoint, or null without Azure Monitor |
+| `storage_private_endpoint_ip` | Blob private endpoint IP, or null |
+| `logs_ingestion_endpoint` | Endpoint fluent-bit sends logs to, or null without Azure Monitor |
 | `log_analytics_workspace_id` | Workspace receiving logs, or null without Azure Monitor |
 | `helm_release_status` | Helm release status, or null when `deploy_helm` is false |
 
@@ -168,6 +240,9 @@ terraform init -backend=false
 terraform fmt -check -recursive
 terraform validate
 terraform test
+for m in modules/connectivity/private-endpoint modules/connectivity/vnet-peering; do
+  terraform -chdir="$m" init -backend=false && terraform -chdir="$m" test
+done
 ```
 
 ## Destroy
