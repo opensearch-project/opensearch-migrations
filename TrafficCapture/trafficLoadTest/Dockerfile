@@ -1,7 +1,7 @@
 # Load-test-only k6 runner. xk6 extensions are compiled into the k6 executable; they cannot be
 # loaded from JavaScript at runtime. Keep both versions pinned so rebuilding this image is the only
 # way its executable changes.
-FROM grafana/xk6:1.4.3 AS builder
+FROM grafana/xk6:1.5.1 AS builder
 
 # Unset (and empty) means the Go default, https://proxy.golang.org,direct. Networks that block the
 # public Go module proxy supply their own mirror, so no mirror is named here: `docker build
@@ -48,7 +48,7 @@ COPY k6-config/ /tmp/sequences/k6-config/
 COPY tests/sequences.js /tmp/sequences/tests/sequences.js
 RUN /tmp/k6 run --quiet /tmp/sequences/tests/sequences.js
 
-FROM grafana/k6:2.2.0
+FROM grafana/k6:2.4.0
 
 COPY --from=builder /tmp/k6 /usr/bin/k6
 
