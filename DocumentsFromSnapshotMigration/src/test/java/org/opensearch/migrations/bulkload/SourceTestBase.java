@@ -30,7 +30,6 @@ import org.opensearch.migrations.bulkload.common.OpenSearchClientFactory;
 import org.opensearch.migrations.bulkload.common.RestClient;
 import org.opensearch.migrations.bulkload.common.SourceRepo;
 import org.opensearch.migrations.bulkload.common.http.ConnectionContextTestParams;
-import org.opensearch.migrations.bulkload.framework.SearchClusterContainer;
 import org.opensearch.migrations.bulkload.framework.SnapshotFixtureCache;
 import org.opensearch.migrations.bulkload.http.SearchClusterRequests;
 import org.opensearch.migrations.bulkload.workcoordination.CoordinateWorkHttpClient;
@@ -42,6 +41,7 @@ import org.opensearch.migrations.bulkload.worker.WorkItemCursor;
 import org.opensearch.migrations.cluster.SnapshotReaderRegistry;
 import org.opensearch.migrations.reindexer.tracing.DocumentMigrationTestContext;
 import org.opensearch.migrations.snapshot.creation.tracing.SnapshotTestContext;
+import org.opensearch.migrations.testfixtures.SearchClusterContainer;
 import org.opensearch.migrations.testutils.ToxiProxyWrapper;
 import org.opensearch.migrations.transform.TransformationLoader;
 import org.opensearch.migrations.utils.FileSystemUtils;
@@ -129,10 +129,15 @@ public class SourceTestBase {
         String classpath = System.getProperty("java.class.path");
         String javaHome = System.getProperty("java.home");
         String javaExecutable = javaHome + File.separator + "bin" + File.separator + "java";
+        var args = new ArrayList<>(Arrays.asList(processArgs));
+        if (!args.contains("--disable-failed-document-stream")
+            && !args.contains("--failed-document-stream-s3-bucket")) {
+            args.add("--disable-failed-document-stream");
+        }
 
         // Kick off the doc migration process
         log.atInfo().setMessage("Running RfsMigrateDocuments with args: {}")
-            .addArgument(() -> Arrays.toString(processArgs))
+            .addArgument(args)
             .log();
         ProcessBuilder processBuilder = new ProcessBuilder(
             javaExecutable,
@@ -140,7 +145,7 @@ public class SourceTestBase {
             classpath,
             "org.opensearch.migrations.RfsMigrateDocuments"
         );
-        processBuilder.command().addAll(Arrays.asList(processArgs));
+        processBuilder.command().addAll(args);
         processBuilder.redirectErrorStream(true);
         processBuilder.redirectOutput();
         return processBuilder;
@@ -401,6 +406,7 @@ public class SourceTestBase {
         var javaExecutable = Paths.get(javaHome, "bin", "java").toString();
 
         List<String> argsList = new ArrayList<>(Arrays.asList(
+            "--disable-failed-document-stream",
             "--snapshot-name",
             SNAPSHOT_NAME,
             "--snapshot-local-dir",

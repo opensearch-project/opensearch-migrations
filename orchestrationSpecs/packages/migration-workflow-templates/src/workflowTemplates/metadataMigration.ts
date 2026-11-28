@@ -1,7 +1,6 @@
 import {z} from "zod";
 import {
     COMPLETE_SNAPSHOT_CONFIG,
-    DEFAULT_RESOURCES,
     ARGO_METADATA_OPTIONS,
     ARGO_METADATA_WORKFLOW_OPTION_KEYS,
     NAMED_TARGET_CLUSTER_CONFIG,
@@ -17,6 +16,7 @@ import {
     InputParamDef,
     InputParamsToExpressions,
     INTERNAL,
+    PodSpecPatchOverlay,
     selectInputsForRegister,
     Serialized,
     typeToken,
@@ -27,10 +27,10 @@ import {CommonWorkflowParameters} from "./commonUtils/workflowParameters";
 import {makeRequiredImageParametersForKeys} from "./commonUtils/imageDefinitions";
 import {makeTargetParamDict} from "./commonUtils/clusterSettingManipulators";
 import {getHttpAuthSecretName} from "./commonUtils/clusterSettingManipulators";
-import {getTargetHttpAuthCreds} from "./commonUtils/basicCredsGetters";
+import {getAzureStorageCreds, getTargetHttpAuthCreds} from "./commonUtils/basicCredsGetters";
 import {CONTAINER_TEMPLATE_RETRY_STRATEGY} from "./commonUtils/resourceRetryStrategy";
 import {ResourceManagement} from "./resourceManagement";
-import {MIGRATION_RESOURCE_UID_LABEL} from "./commonUtils/resourceLabels";
+import {COMPONENT_LABEL, COMPONENTS, MIGRATION_RESOURCE_UID_LABEL} from "./commonUtils/resourceLabels";
 
 const METADATA_OUTPUT_PATH = "/tmp/outputs/metadata-output.log";
 const METADATA_TEST_CREDS_VOLUME_NAME = "test-creds";
@@ -92,8 +92,7 @@ const COMMON_METADATA_PARAMETERS = {
 };
 
 // Provider-agnostic repo param dict. The URI scheme in repoPathUri determines the backend.
-// `s3Region`, `s3Endpoint`, and `s3RoleArn` are only emitted when non-empty; the Java tools
-// ignore them for gs:// URIs.
+// Keys keep the s3 prefix to match CLI flag names; the snapshot readers honor s3Endpoint for every scheme.
 export function makeRepoParamDict(
     repoConfig: BaseExpression<z.infer<typeof REPO_CONFIG>>,
     includeLocalDir: boolean) {
@@ -202,35 +201,23 @@ type RunMetadataTemplateInputDefs = typeof runMetadataInputs & {
     taskK8sLabel: InputParamDef<string, false>;
 };
 
-function makeMetadataDefaultResourcesExpression() {
-    return expr.makeDict({
-        limits: expr.makeDict({
-            cpu: expr.literal(DEFAULT_RESOURCES.JAVA_MIGRATION_CONSOLE_CLI.limits.cpu),
-            memory: expr.literal(DEFAULT_RESOURCES.JAVA_MIGRATION_CONSOLE_CLI.limits.memory),
-        }),
-        requests: expr.makeDict({
-            cpu: expr.literal(DEFAULT_RESOURCES.JAVA_MIGRATION_CONSOLE_CLI.requests.cpu),
-            memory: expr.literal(DEFAULT_RESOURCES.JAVA_MIGRATION_CONSOLE_CLI.requests.memory),
-        })
-    });
-}
-
-function makeMetadataPodSpecPatch(inputs: InputParamsToExpressions<RunMetadataTemplateInputDefs, InputParameterSource>) {
+function makeMetadataPodSpecPatch(
+    inputs: InputParamsToExpressions<RunMetadataTemplateInputDefs, InputParameterSource>
+) {
     const metadataConfig = expr.deserializeRecord(inputs.metadataMigrationConfig);
-    return expr.asString(expr.serialize(expr.makeDict({
+    return {
         volumes: expr.concatArrays(
             expr.templateValue(METADATA_STATIC_VOLUMES),
             expr.dig(metadataConfig, ["fileSourceVolumes"], [])
         ),
-        containers: expr.toArray(expr.makeDict({
-            name: "main",
+        mainContainer: {
             volumeMounts: expr.concatArrays(
                 expr.templateValue(METADATA_STATIC_VOLUME_MOUNTS),
                 expr.dig(metadataConfig, ["fileSourceVolumeMounts"], [])
             ),
-            resources: expr.dig(metadataConfig, ["resources"], makeMetadataDefaultResourcesExpression()),
-        }))
-    })));
+            resources: expr.get(metadataConfig, "resources"),
+        },
+    } satisfies PodSpecPatchOverlay;
 }
 
 function buildMetadataContainer<
@@ -251,8 +238,12 @@ function buildMetadataContainer<
         .addEnvVar("JDK_JAVA_OPTIONS",
             expr.dig(expr.deserializeRecord(inputs.metadataMigrationConfig), ["jvmArgs"], "")
         )
+        .addEnvVar("MIGRATIONS_ROOT_LOG_LEVEL",
+            expr.getLoose(expr.getLoose(expr.deserializeRecord(inputs.metadataMigrationConfig), "logLevels"), "root")
+        )
         .addEnvVarsFromRecord(getTargetHttpAuthCreds(getHttpAuthSecretName(inputs.targetConfig)))
-        .addResources(DEFAULT_RESOURCES.JAVA_MIGRATION_CONSOLE_CLI)
+        .addEnvVarsFromRecord(getAzureStorageCreds(
+            expr.dig(expr.deserializeRecord(inputs.snapshotConfig), ["repoConfig", "azureCredentialsSecretName"], "")))
         .addCommand(["/root/metadataMigration/bin/MetadataMigration"])
         .addArgs([
             inputs.commandMode,
@@ -278,6 +269,7 @@ function buildMetadataContainer<
                 'migrations.opensearch.org/snapshot': inputs.snapshotK8sLabel,
                 'migrations.opensearch.org/from-snapshot-migration': inputs.fromSnapshotMigrationK8sLabel,
                 'migrations.opensearch.org/task': inputs.taskK8sLabel,
+                [COMPONENT_LABEL]: COMPONENTS.METADATA_MIGRATION,
                 [MIGRATION_RESOURCE_UID_LABEL]: inputs.crdUid,
             }
         }));

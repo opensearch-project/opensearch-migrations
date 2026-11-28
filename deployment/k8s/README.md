@@ -22,6 +22,7 @@ welcome feedback and contributions to optimize costs.
 | fillLocalRegistry.sh              | Sets up local registry, builds and pushes images to that local registry                         |
 | forwardAllServicePorts.sh         | Port-forwards all services to localhost to make them accessible from the host machine           |
 | generateWorkflowSchemaArtifact.sh | Generates the workflow schema artifact                                                          |
+| scripts/capture-replay-gameday.sh | Captures replay lag, key metrics, and bounded operational events for gameday diagnosis             |
 | installK6Chart.sh                 | Installs or uninstalls the standalone k6 load-test chart (operator + scenarios + RBAC)          |
 | kindCleanup.sh                    | Cleanups the loal kind deployment                                                               |
 | kindTesting.sh                    | (Re)deploys a local kind cluster and installs the migration assistant with a source and target  |
@@ -35,6 +36,16 @@ See the [kind instructions](#install-kind) below for more details about specific
 
 `deployCdcLoadTestConfig.sh` is the one to reach for when you want a running capture proxy and
 replayer locally, with k6 ready to drive traffic through them.
+
+The installed Grafana and optional CloudWatch dashboards provide the capture/replay
+operator views. This repository installs no alerts or notifications. The metric
+catalog, log queries, decision trees, and gameday procedure are documented in
+[Capture and replay observability operations](../../docs/captureAndReplay/observabilityOperations.md).
+Use `scripts/capture-replay-gameday.sh baseline` to collect broker-derived consumer
+lag, key metrics, and bounded operational events. For a tuple-sink outage, inspect
+the pending-write and retrying-object populations together with
+`replayOldestContextAgeByActivity{activity="comparingResults"}`; the latter is the
+age of the oldest tuple whose durability result is still pending.
 
 What it submits is a migration **config** (`configs/cdcLoadTest.yaml`, or your own with `-f`), not a
 workflow: it feeds the config to `workflow configure edit --stdin` + `workflow submit` in the
@@ -67,6 +78,10 @@ If you're looking to use EKS as your Kubernetes cluster, follow the
 EKS Auto Mode infrastructure with either the existing CloudFormation workflow or
 the additive [AWS Terraform module](../terraform/aws/README.md).
 
+For an end-to-end walkthrough on EKS, see
+[Quick start: self-managed Elasticsearch to Amazon OpenSearch with capture and replay](aws/quickstarts/selfManagedEsToAmazonOpenSearch/README.md).
+It covers creating the source and target, configuring the migration, and observing it.
+
 ### GKE
 
 If you're looking to use Google Kubernetes Engine (GKE) as your Kubernetes cluster,
@@ -86,6 +101,52 @@ helm install --create-namespace -n ma ma \
 
 GCS snapshot repositories are configured per-workflow at workflow-submission time (via the `gcs` snapshot type in the
 workflow config) rather than at Helm-install time, in the same way S3 repositories are configured for EKS deployments.
+
+### AKS
+
+On Azure Kubernetes Service (AKS), install the Helm chart using the AKS overlay
+[valuesAks.yaml](charts/aggregates/migrationAssistantWithArgo/valuesAks.yaml), passing the client ID of the
+managed identity that Microsoft Entra Workload ID federates to the chart's service accounts:
+
+```bash
+helm install --create-namespace -n ma ma \
+  charts/aggregates/migrationAssistantWithArgo \
+  --values charts/aggregates/migrationAssistantWithArgo/valuesAks.yaml \
+  --set azure.workloadIdentityClientId=<managed-identity-client-id> \
+  --set azureStorageConfiguration.accountName=<storage-account>
+```
+
+To ship workload logs to Azure Monitor Logs instead of the shared logs volume, add
+[valuesAksMonitor.yaml](charts/aggregates/migrationAssistantWithArgo/valuesAksMonitor.yaml). Fluent Bit's
+`azure_logs_ingestion` output authenticates only with a Microsoft Entra application's client secret, so create that
+application, give it the Monitoring Metrics Publisher role on the data collection rule, and store its secret in the
+release namespace before installing. The file must not end with a newline:
+
+```bash
+kubectl create namespace ma
+kubectl create secret generic azure-monitor-logs-credentials -n ma \
+  --from-file=clientSecret=<path-to-client-secret-file>
+
+helm install -n ma ma \
+  charts/aggregates/migrationAssistantWithArgo \
+  --values charts/aggregates/migrationAssistantWithArgo/valuesAks.yaml \
+  --values charts/aggregates/migrationAssistantWithArgo/valuesAksMonitor.yaml \
+  --set azure.workloadIdentityClientId=<managed-identity-client-id> \
+  --set azureStorageConfiguration.accountName=<storage-account> \
+  --set azure.monitor.tenantId=<tenant-id> \
+  --set azure.monitor.clientId=<application-client-id> \
+  --set azure.monitor.dceUrl=<ingestion-endpoint> \
+  --set azure.monitor.dcrImmutableId=<dcr-immutable-id> \
+  --set azure.monitor.tableName=<table-name>_CL
+```
+
+`dceUrl` takes either a data collection endpoint or the `logsIngestion` endpoint of a data collection rule created
+with `"kind": "Direct"`, which needs no separate data collection endpoint unless you use private link. Each record
+carries `TimeGenerated` and `log`, plus fields such as `level`, `namespace`, `pod`, and `container`. The data
+collection rule's stream declaration decides which of them become table columns.
+
+Fluent Bit reads the `azure.monitor` values when its pods start, so after changing them with `helm upgrade`, run
+`kubectl rollout restart daemonset/fluent-bit -n ma`.
 
 ## Prerequisites
 
@@ -120,6 +181,14 @@ cluster is created from
 [kindClusterConfig.yaml](kindClusterConfig.yaml), which configures kind to pull project images from the local registry
 mirror at `localhost:5001`.
 
+The kind configs also label their nodes with `topology.kubernetes.io/zone`, as cloud providers do. The chart's
+`workloadsNodePool.zoneSpread` setting (`preferred` by default, `required` in `valuesEks.yaml`) spreads RFS workers,
+Kafka brokers, capture proxies and replayers across zones, and `required` cannot schedule onto nodes without that label. Under
+`required`, `workloadsNodePool.zoneCount` (set by `aws-bootstrap.sh` from the cluster's subnets) becomes the spread's
+`minDomains`, so a fleet that starts before every zone has a node waits for one instead of filling the zones that do. On minikube or
+docker-desktop, label the nodes yourself before using `required`, e.g.
+`kubectl label nodes --all topology.kubernetes.io/zone=local-a`.
+
 Both local flows use the same docker-hosted backend:
 
 * `kindTesting.sh` source `buildImages/backends/dockerHostedBuildkit.sh`. It shares a single `docker-registry`
@@ -151,8 +220,8 @@ argo workflows via the migration console. Argo workflows manages deploying the r
 migration. Helm manages bootstrapping the Argo Workflows environment into the K8s cluster and configuring the other
 resources that are used by those workflows (configmaps, RBAC policies, and the migration console).
 
-Helm installations are unaware of the source and target environments (unlike previous IAC in the MA ECS solution). All
-of those are workflow configurations that are used dynamically every time that a workflow is executed. Configuration
+Helm installations are unaware of the source and target environments. Those are workflow configurations
+that are used dynamically every time that a workflow is executed. Configuration
 options for Helm include features like metrics & log management, test/diagnostic features (localstack, jaeger, etc.),
 and low-level configurations for Argo Workflows and other critical resources.
 

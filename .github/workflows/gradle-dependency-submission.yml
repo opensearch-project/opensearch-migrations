@@ -1,0 +1,28 @@
+name: Gradle Dependency Submission
+
+# Submits the resolved Gradle dependency graph, including transitive JARs, to GitHub so that
+# Dependabot alerts cover Maven dependencies. It runs only on main because submitting needs
+# contents: write, and PR code must not run with that permission.
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  dependency-submission:
+    if: github.repository == 'opensearch-project/opensearch-migrations'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write # required by the Dependency Submission API
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v4
+        with:
+          java-version: 21
+          distribution: "corretto"
+      - uses: gradle/actions/dependency-submission@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1

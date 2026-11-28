@@ -13,9 +13,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
 import org.opensearch.migrations.RfsMigrateDocuments;
-import org.opensearch.migrations.bulkload.framework.SearchClusterContainer;
 import org.opensearch.migrations.bulkload.http.ClusterOperations;
 import org.opensearch.migrations.bulkload.solr.framework.SolrClusterContainer;
+import org.opensearch.migrations.testfixtures.SearchClusterContainer;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
@@ -223,6 +223,7 @@ public class SolrBareS3StandaloneDocumentMigrationTest {
         String classpath = System.getProperty("java.class.path");
         String javaExecutable = Paths.get(System.getProperty("java.home"), "bin", "java").toString();
         var args = new ArrayList<>(List.of(
+            "--disable-failed-document-stream",
             "--snapshot-name", snapshotName,
             "--source-version", "SOLR_" + version.tag(),
             "--s3-repo-uri", "s3://" + BUCKET_NAME,

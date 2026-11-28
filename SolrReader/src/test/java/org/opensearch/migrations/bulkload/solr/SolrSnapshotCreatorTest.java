@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import org.opensearch.migrations.bulkload.common.http.ConnectionContext;
@@ -17,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -65,19 +67,20 @@ class SolrSnapshotCreatorTest {
     }
 
     @Test
-    void isCloudRepoUri_recognizesS3AndGcs() {
+    void isCloudRepoUri_recognizesS3AndGcsAndAzure() {
         assertTrue(SolrSnapshotCreator.isCloudRepoUri("s3://my-bucket/foo"));
         assertTrue(SolrSnapshotCreator.isCloudRepoUri("gs://my-bucket/foo"));
+        assertTrue(SolrSnapshotCreator.isCloudRepoUri("azure://mystorageacct/my-container/foo"));
         assertFalse(SolrSnapshotCreator.isCloudRepoUri("/var/solr/data"));
         assertFalse(SolrSnapshotCreator.isCloudRepoUri("file:///var/solr/data"));
         assertFalse(SolrSnapshotCreator.isCloudRepoUri(null));
     }
 
-    // isCloudRepoUri must stay total. RepoUri.parse throws on an unrecognized scheme, but
-    // callers reach here with a location that Solr may still handle as a plain path (e.g.
-    // SolrBackupStrategy passes a bare path for file repos, and the legacy standalone
-    // replication handler accepts relative paths), so an unparseable value has to answer
-    // "not cloud" rather than blow up the backup request.
+    // isCloudRepoUri must stay total. RepoUri.parse throws on an unrecognized scheme, but callers
+    // reach here with a location Solr still handles as a plain path: SolrBackupStrategy resolves a
+    // file repo to its bare path() first, and for a file:// URI without a leading slash that path
+    // is relative, which parse rejects. So an unparseable value has to answer "not cloud" rather
+    // than blow up the backup request.
     @Test
     void isCloudRepoUri_unparseableLocationIsNotCloud() {
         assertFalse(SolrSnapshotCreator.isCloudRepoUri("relative/path"));
@@ -185,6 +188,36 @@ class SolrSnapshotCreatorTest {
             var creator = creatorWithContextPath("");
             creator.createSnapshot();
             assertEquals(List.of("/admin/collections"), requestedPaths);
+        }
+    }
+
+    // Seen in CI: running, running, then one notfound as the finished task leaves the running map.
+    @Test
+    void transientNotFoundKeepsPollingButRepeatedNotFoundFails() throws IOException {
+        var states = new ConcurrentLinkedQueue<>(List.of(
+            "running", "running", "notfound", "completed", "notfound", "notfound", "notfound"));
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            var body = ("{\"status\":{\"state\":\"" + states.poll() + "\"}}").getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        try {
+            var baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+            var connectionContext = new ConnectionContext.SourceArgs() {{
+                host = baseUrl;
+                insecure = true;
+            }}.toConnectionContext();
+            var creator = new SolrSnapshotCreator(baseUrl, "snap1", null, List.of("coll1"), connectionContext);
+            for (var expected : List.of(false, false, false, true, false, false)) {
+                assertEquals(expected, creator.isSnapshotFinished());
+            }
+            assertThrows(SolrSnapshotCreator.SolrBackupFailed.class, creator::isSnapshotFinished);
+        } finally {
+            server.stop(0);
         }
     }
 }

@@ -62,15 +62,18 @@ ensure_eks_buildkit_release() {
   set_k8s_context_args
   require_eks_context
 
-  echo "Installing buildImages helm chart for nodepool..."
-  if helm ${HELM_CONTEXT_ARGS[@]+"${HELM_CONTEXT_ARGS[@]}"} list -n buildkit 2>/dev/null | grep -q buildkit; then
-    echo "buildkit helm release already exists, skipping install"
-    return 0
+  local -a reuse_values_args=()
+  if helm ${HELM_CONTEXT_ARGS[@]+"${HELM_CONTEXT_ARGS[@]}"} status buildkit -n buildkit >/dev/null 2>&1; then
+    echo "Reconciling existing buildImages helm release while preserving its values..."
+    reuse_values_args=(--reuse-values)
+  else
+    echo "Installing buildImages helm chart for nodepool..."
   fi
 
   # shellcheck disable=SC2086
-  helm install buildkit "${MIGRATIONS_REPO_ROOT_DIR}/deployment/k8s/charts/components/buildImages" \
+  helm upgrade --install buildkit "${MIGRATIONS_REPO_ROOT_DIR}/deployment/k8s/charts/components/buildImages" \
     ${HELM_CONTEXT_ARGS[@]+"${HELM_CONTEXT_ARGS[@]}"} \
+    ${reuse_values_args[@]+"${reuse_values_args[@]}"} \
     --create-namespace \
     -n buildkit \
     --set skipBuildJob=true \
@@ -116,14 +119,44 @@ duration_to_seconds() {
   return 1
 }
 
+# Older buildx versions return success from inspect even when a node failed to
+# bootstrap. Require both native builders to be running before starting a bake.
+buildx_nodes_are_ready() {
+  awk '
+    /^Name:/ { name = $2 }
+    /^Status:/ { status[name] = $2 }
+    END {
+      exit !(status["builder-amd64"] == "running" && status["builder-arm64"] == "running")
+    }
+  '
+}
+
 ensure_eks_buildx_builder() {
   local context builder_name namespace
   set_k8s_context_args
   require_eks_context
 
   context="$(get_k8s_build_context)"
-  builder_name="builder-${context//[^a-zA-Z0-9_-]/-}"
+  # -pinned: builders from before pinning follow the ambient context; never reuse or rm one.
+  builder_name="builder-${context//[^a-zA-Z0-9_-]/-}${KUBE_CONTEXT:+-pinned}"
   namespace="${BUILDKIT_NAMESPACE:-buildkit}"
+  local build_timeout="${BUILDKIT_BOOTSTRAP_TIMEOUT:-900s}"
+  local timeout_seconds
+  timeout_seconds="$(duration_to_seconds "${build_timeout}")"
+  local max_attempts="${BUILDKIT_BOOTSTRAP_ATTEMPTS:-0}"
+  if [[ ! "${max_attempts}" =~ ^[0-9]+$ ]]; then
+    echo "ERROR: BUILDKIT_BOOTSTRAP_ATTEMPTS must be a non-negative integer." >&2
+    return 1
+  fi
+
+  # The kubernetes driver has no context option. It records $KUBECONFIG at create time and always
+  # uses that file's current-context, so give the builder a kubeconfig holding only KUBE_CONTEXT.
+  local builder_kubeconfig="${KUBECONFIG:-}"
+  if [[ -n "${KUBE_CONTEXT:-}" ]]; then
+    builder_kubeconfig="${BUILDKIT_KUBECONFIG_DIR:-${HOME}/.kube/buildx}/${builder_name}.kubeconfig"
+    (umask 077 && mkdir -p "$(dirname "${builder_kubeconfig}")" &&
+      kubectl config view --minify --flatten --context="${KUBE_CONTEXT}" > "${builder_kubeconfig}") || return 1
+  fi
 
   docker buildx rm "${builder_name}" 2>/dev/null || true
 
@@ -135,7 +168,7 @@ ensure_eks_buildx_builder() {
     --driver-opt="limits.memory=${BUILDKIT_LIMITS_MEMORY:-16Gi}"
   )
 
-  docker buildx create \
+  KUBECONFIG="${builder_kubeconfig}" docker buildx create \
     --name="${builder_name}" \
     --driver=kubernetes \
     --platform=linux/amd64 \
@@ -146,7 +179,7 @@ ensure_eks_buildx_builder() {
     "${BUILDKIT_RESOURCE_OPTS[@]}" \
     ${BUILDKIT_IMAGE:+--driver-opt="image=${BUILDKIT_IMAGE}"}
 
-  docker buildx create \
+  KUBECONFIG="${builder_kubeconfig}" docker buildx create \
     --append \
     --name="${builder_name}" \
     --driver=kubernetes \
@@ -158,25 +191,18 @@ ensure_eks_buildx_builder() {
     "${BUILDKIT_RESOURCE_OPTS[@]}" \
     ${BUILDKIT_IMAGE:+--driver-opt="image=${BUILDKIT_IMAGE}"}
 
-  docker buildx use "${builder_name}"
+  export BUILDX_BUILDER="${builder_name}"  # scoped to this shell; `docker buildx use` is global
   echo "BUILDX_BUILDER=${builder_name}"
   echo "Bootstrapping builder..."
 
   # The kubernetes driver creates its builder Deployments as part of buildx
-  # bootstrap. Give that bootstrap enough time for the build-nodepool cold-start
-  # path; a kubectl pre-wait cannot help before buildx has created anything.
-  local build_timeout="${BUILDKIT_BOOTSTRAP_TIMEOUT:-900s}"
-  local timeout_seconds
-  timeout_seconds="$(duration_to_seconds "${build_timeout}")"
+  # bootstrap. Retry within the overall deadline to allow for nodepool cold
+  # starts; older buildx versions reject the Kubernetes driver's timeout option.
+  # A kubectl pre-wait cannot help before buildx has created anything.
   local deadline=$(( $(date +%s) + timeout_seconds ))
-  local max_attempts="${BUILDKIT_BOOTSTRAP_ATTEMPTS:-0}"
-  if [[ ! "${max_attempts}" =~ ^[0-9]+$ ]]; then
-    echo "ERROR: BUILDKIT_BOOTSTRAP_ATTEMPTS must be a non-negative integer." >&2
-    return 1
-  fi
   local attempt=1
   while true; do
-    local now remaining attempt_label
+    local now remaining attempt_label builder_status
     now="$(date +%s)"
     remaining=$((deadline - now))
     if [[ "${remaining}" -le 0 ]]; then
@@ -185,6 +211,7 @@ ensure_eks_buildx_builder() {
         get all -n "${namespace}" >&2 || true
       kubectl ${CONTEXT_ARGS[@]+"${CONTEXT_ARGS[@]}"} \
         describe pods -n "${namespace}" >&2 || true
+      dump_node_provisioning_state
       return 1
     fi
 
@@ -194,8 +221,14 @@ ensure_eks_buildx_builder() {
       attempt_label="attempt ${attempt}"
     fi
     echo "Bootstrapping buildx builder (${attempt_label}, ${remaining}s remaining of ${build_timeout})..."
-    if run_with_optional_timeout "${remaining}s" docker buildx inspect --bootstrap; then
-      break
+    if builder_status="$(run_with_optional_timeout "${remaining}s" docker buildx inspect "${builder_name}" --bootstrap 2>&1)"; then
+      printf '%s\n' "${builder_status}"
+      if buildx_nodes_are_ready <<< "${builder_status}"; then
+        break
+      fi
+      echo "buildx inspect returned success but both native builders are not running." >&2
+    else
+      printf '%s\n' "${builder_status}" >&2
     fi
     echo "buildx bootstrap failed on ${attempt_label}; current buildkit namespace state:" >&2
     kubectl ${CONTEXT_ARGS[@]+"${CONTEXT_ARGS[@]}"} \

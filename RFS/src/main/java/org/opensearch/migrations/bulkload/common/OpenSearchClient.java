@@ -2,855 +2,553 @@ package org.opensearch.migrations.bulkload.common;
 
 import java.io.IOException;
 import java.net.HttpURLConnection;
+import java.nio.ByteBuffer;
 import java.time.Duration;
-import java.time.Instant;
-import java.util.ArrayList;
-import java.util.BitSet;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.regex.Matcher;
+import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 
 import org.opensearch.migrations.AwarenessAttributeSettings;
-import org.opensearch.migrations.Flavor;
 import org.opensearch.migrations.Version;
 import org.opensearch.migrations.bulkload.common.bulk.BulkNdjson;
-import org.opensearch.migrations.bulkload.common.bulk.BulkOperationConverter;
 import org.opensearch.migrations.bulkload.common.bulk.BulkOperationSpec;
-import org.opensearch.migrations.bulkload.common.bulk.IndexOp;
-import org.opensearch.migrations.bulkload.common.bulk.operations.IndexOperationMeta;
 import org.opensearch.migrations.bulkload.common.http.CompressionMode;
-import org.opensearch.migrations.bulkload.common.http.ConnectionContext;
 import org.opensearch.migrations.bulkload.common.http.HttpResponse;
+import org.opensearch.migrations.bulkload.common.retry.AdaptiveLimit;
+import org.opensearch.migrations.bulkload.common.retry.BulkFlowMetrics;
+import org.opensearch.migrations.bulkload.common.retry.BulkFlowStats;
+import org.opensearch.migrations.bulkload.common.retry.BulkRetryPolicy;
+import org.opensearch.migrations.bulkload.common.retry.RetryBudget;
 import org.opensearch.migrations.bulkload.pipeline.model.Document;
+import org.opensearch.migrations.bulkload.pipeline.model.MigrationMetrics;
 import org.opensearch.migrations.bulkload.tracing.IRfsContexts;
 import org.opensearch.migrations.parsing.BulkResponseParser;
 import org.opensearch.migrations.parsing.BulkResponseParser.ItemFailure;
-import org.opensearch.migrations.parsing.BulkResponseParser.ItemPartition;
 import org.opensearch.migrations.reindexer.FailedRequestsLogger;
-import org.opensearch.migrations.reindexer.faileddocumentstream.FailedDocumentStreamRecord;
 import org.opensearch.migrations.reindexer.faileddocumentstream.FailedDocumentStreamSink;
 import org.opensearch.migrations.reindexer.faileddocumentstream.FailureClass;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.netty.handler.timeout.ReadTimeoutException;
 import lombok.extern.slf4j.Slf4j;
 import reactor.core.publisher.Mono;
 import reactor.util.retry.Retry;
 
+/**
+ * Public facade for target administration and bulk document writes.
+ *
+ * <p>The administrative, bulk execution, and failed-document implementations live in focused collaborators. This
+ * class retains the existing API, version-specific routing hooks, and collection-bound client behavior.
+ */
 @Slf4j
 public abstract class OpenSearchClient {
     protected static final ObjectMapper OBJECT_MAPPER = ObjectMapperFactory.createDefaultMapper();
-    private static final int DEFAULT_MAX_RETRY_ATTEMPTS = 3;
-    private static final Duration DEFAULT_BACKOFF = Duration.ofSeconds(1);
-    private static final Duration DEFAULT_MAX_BACKOFF = Duration.ofSeconds(10);
-    private static final Retry SNAPSHOT_RETRY_STRATEGY = Retry.backoff(DEFAULT_MAX_RETRY_ATTEMPTS, DEFAULT_BACKOFF)
-        .maxBackoff(DEFAULT_MAX_BACKOFF);
-    public static final Retry CHECK_IF_ITEM_EXISTS_RETRY_STRATEGY =
-        Retry.backoff(DEFAULT_MAX_RETRY_ATTEMPTS, DEFAULT_BACKOFF)
-            .maxBackoff(DEFAULT_MAX_BACKOFF);
-    private static final Retry CREATE_ITEM_EXISTS_RETRY_STRATEGY =
-        Retry.backoff(DEFAULT_MAX_RETRY_ATTEMPTS, DEFAULT_BACKOFF)
-            .maxBackoff(DEFAULT_MAX_BACKOFF)
-            .filter(throwable -> !(throwable instanceof InvalidResponse)); // Do not retry on this exception
 
-    private static final int BULK_MAX_RETRY_ATTEMPTS = 15;
-    private static final Duration BULK_BACKOFF = Duration.ofSeconds(2);
-    private static final Duration BULK_MAX_BACKOFF = Duration.ofSeconds(60);
-    /** Retries for up 10 minutes */
-    private static final Retry BULK_RETRY_STRATEGY = Retry.backoff(BULK_MAX_RETRY_ATTEMPTS, BULK_BACKOFF)
-        .maxBackoff(BULK_MAX_BACKOFF);
+    public static final String INVALID_SOURCE_FORMAT = "invalid_source_format";
+    public static final Retry CHECK_IF_ITEM_EXISTS_RETRY_STRATEGY =
+        OpenSearchAdminClient.CHECK_IF_ITEM_EXISTS_RETRY_STRATEGY;
+    public static final int MAX_UNKNOWN_FAILURE_RETRIES = 3;
+    public static final int MAX_NO_RESPONSE_RETRIES = 5;
+    public static final int MAX_ITEM_FAILURE_RETRIES = 3;
+    static final int FAILED_ATTEMPTS_BEFORE_SPLIT = 2;
     public static final int BULK_TRUNCATED_RESPONSE_MAX_LENGTH = 1500;
-    public static final String SNAPSHOT_PREFIX_STR = "_snapshot/";
+    public static final String BULK_REQUEST_TRACE_LOGGER = "BulkRequestTrace";
+    public static final int DEFAULT_BULK_TRACE_MAX_BYTES = 1024 * 1024;
+    public static final String SNAPSHOT_PREFIX_STR = OpenSearchAdminClient.SNAPSHOT_PREFIX_STR;
+    static final Duration OVERSIZED_OPERATION_WARNING_INTERVAL = Duration.ofMinutes(1);
+    public static final String DOCUMENT_TOO_LARGE = "document_too_large";
+    public static final String MEASURED_REQUEST_BODY = "requestBody";
+    static final String RAW_PATH = "raw";
+    static final String TRANSFORMED_PATH = "transformed";
+    static final java.util.Set<String> REPORTED_ITEM_ERROR_TYPES = BulkRequestExecutor.REPORTED_ITEM_ERROR_TYPES;
+    static final String OTHER_ITEM_ERROR = BulkRequestExecutor.OTHER_ITEM_ERROR;
 
     protected final RestClient client;
     protected final FailedRequestsLogger failedRequestsLogger;
     private final Version version;
     private final CompressionMode compressionMode;
+    private final int maxDocsPerBulkRequest;
+    private final long maxBytesPerBulkRequest;
+    /** Maximum request or response body bytes included in each bulk trace entry; 0 logs the complete body. */
+    private volatile int bulkTraceMaxBytes = DEFAULT_BULK_TRACE_MAX_BYTES;
+    private final FailedDocumentReporter failedDocumentReporter;
+    private final BulkRuntime bulkRuntime;
+    private final OpenSearchAdminClient adminClient;
+    private final BulkRequestExecutor bulkRequestExecutor;
+    private final BulkRequestPreparer bulkRequestPreparer;
 
-    // failed document stream context — null when no failed document stream is configured. The bootstrap in RfsMigrateDocuments
-    // calls setFailedDocumentStreamContext(...) to install an S3FailedDocumentStreamSink when a bucket is provided.
-    // volatile: emitFailedDocumentStreamRecord runs on concurrent bulk-write threads (batchConcurrency defaults
-    // to 10) while setFailedDocumentStreamContext/setFailedDocumentStreamWorkItem are written from the pipeline thread, so these
-    // need safe publication across threads.
-    private volatile FailedDocumentStreamSink failedDocumentStreamSink;
-    private volatile String failedDocumentStreamSessionId = "unknown-session";
-    private volatile String failedDocumentStreamWorkerId = "unknown-worker";
-    // Canonical work-item id (index + shard + checkpoint) for the work item currently being
-    // processed. Updated per work item via setFailedDocumentStreamWorkItem; null until the first work item starts.
-    private volatile String failedDocumentStreamWorkItemId;
-
-    protected OpenSearchClient(ConnectionContext connectionContext, Version version, CompressionMode compressionMode) {
-        this(new RestClient(connectionContext), new FailedRequestsLogger(), version, compressionMode);
+    protected OpenSearchClient(
+        RestClient client,
+        FailedRequestsLogger failedRequestsLogger,
+        Version version,
+        CompressionMode compressionMode,
+        int maxDocsPerBulkRequest,
+        long maxBytesPerBulkRequest
+    ) {
+        this(
+            client,
+            failedRequestsLogger,
+            version,
+            compressionMode,
+            maxDocsPerBulkRequest,
+            maxBytesPerBulkRequest,
+            new FailedDocumentReporter(),
+            new BulkRuntime()
+        );
     }
 
-    protected OpenSearchClient(RestClient client, FailedRequestsLogger failedRequestsLogger, Version version, CompressionMode compressionMode) {
+    private OpenSearchClient(
+        RestClient client,
+        FailedRequestsLogger failedRequestsLogger,
+        Version version,
+        CompressionMode compressionMode,
+        int maxDocsPerBulkRequest,
+        long maxBytesPerBulkRequest,
+        FailedDocumentReporter failedDocumentReporter,
+        BulkRuntime bulkRuntime
+    ) {
+        if (maxDocsPerBulkRequest < 1 || maxBytesPerBulkRequest < 1) {
+            throw new IllegalArgumentException("Bulk request count and byte limits must be positive");
+        }
         this.client = client;
         this.failedRequestsLogger = failedRequestsLogger;
         this.version = version;
         this.compressionMode = compressionMode;
+        this.maxDocsPerBulkRequest = maxDocsPerBulkRequest;
+        this.maxBytesPerBulkRequest = maxBytesPerBulkRequest;
+        this.failedDocumentReporter = failedDocumentReporter;
+        this.bulkRuntime = bulkRuntime;
+        this.adminClient = new OpenSearchAdminClient(client, version, this::getCreateIndexPath);
+        this.bulkRequestExecutor = new BulkRequestExecutor(
+            client,
+            failedRequestsLogger,
+            compressionMode,
+            failedDocumentReporter,
+            bulkRuntime,
+            this::getBulkRequestPath,
+            this::getBulkTraceMaxBytes
+        );
+        this.bulkRequestPreparer = new BulkRequestPreparer(
+            maxDocsPerBulkRequest,
+            maxBytesPerBulkRequest,
+            failedDocumentReporter,
+            bulkRuntime,
+            bulkRequestExecutor
+        );
     }
 
-    /**
-     * Install the failed document stream sink and identifiers used to tag records. Called by the bootstrap
-     * once the session/worker identifiers are known. Safe to call before any bulk
-     * requests are issued.
-     */
-    public void setFailedDocumentStreamContext(FailedDocumentStreamSink failedDocumentStreamSink, String sessionId, String workerId) {
-        this.failedDocumentStreamSink = failedDocumentStreamSink;
-        this.failedDocumentStreamSessionId = sessionId;
-        this.failedDocumentStreamWorkerId = workerId;
+    public OpenSearchClient forCollection(String serverlessCollection) {
+        return new CollectionBoundClient(this, serverlessCollection);
     }
 
-    /**
-     * Update the work-coordination work item id stamped on subsequent failed document stream records. The target
-     * client is long-lived and processes many work items over its lifetime, so the bootstrap
-     * calls this at the start of each work item. The id is the canonical
-     * {@code IWorkCoordinator.WorkItemAndDuration.WorkItem#toString()} form
-     * ({@code base64url(index)__shard__startingDocId}), so a failed document stream record round-trips back to the
-     * exact work item that produced it.
-     */
-    public void setFailedDocumentStreamWorkItem(String workItemId) {
-        this.failedDocumentStreamWorkItemId = workItemId;
-    }
-
-    public FailedDocumentStreamSink getFailedDocumentStreamSink() {
-        return failedDocumentStreamSink;
+    public boolean isCollectionRouted() {
+        return client.getConnectionContext().isCollectionRouted();
     }
 
     public Version getClusterVersion() {
         return version;
     }
 
-    private JsonNode getSettingFromPersistentOrDefaults(String path, ObjectNode settings) {
-        return settings.get("persistent").has(path) ?
-            settings.get("persistent").get(path) : settings.get("defaults").get(path);
+    public void setFailedDocumentStreamContext(
+        FailedDocumentStreamSink failedDocumentStreamSink,
+        String sessionId,
+        String workerId
+    ) {
+        failedDocumentReporter.setContext(failedDocumentStreamSink, sessionId, workerId);
+    }
+
+    public void setFailedDocumentStreamWorkItem(String workItemId) {
+        failedDocumentReporter.setWorkItem(workItemId);
+    }
+
+    public FailedDocumentStreamSink getFailedDocumentStreamSink() {
+        return failedDocumentReporter.getSink();
+    }
+
+    public void setMaxDocumentSizeBytes(long maxDocumentSizeBytes) {
+        if (maxDocumentSizeBytes < 0) {
+            throw new IllegalArgumentException("maxDocumentSizeBytes must be >= 0, got " + maxDocumentSizeBytes);
+        }
+        bulkRuntime.maxDocumentSizeBytes = maxDocumentSizeBytes;
+    }
+
+    public long getMaxDocumentSizeBytes() {
+        return bulkRuntime.maxDocumentSizeBytes;
+    }
+
+    public void setBulkTraceMaxBytes(int bulkTraceMaxBytes) {
+        if (bulkTraceMaxBytes < 0) {
+            throw new IllegalArgumentException("bulkTraceMaxBytes must be >= 0, got " + bulkTraceMaxBytes);
+        }
+        this.bulkTraceMaxBytes = bulkTraceMaxBytes;
+    }
+
+    private int getBulkTraceMaxBytes() {
+        return bulkTraceMaxBytes;
+    }
+
+    public void rejectOversizedDocument(
+        String indexName,
+        BulkOperationSpec op,
+        long size,
+        String measured,
+        IRfsContexts.IRequestContext context
+    ) {
+        failedDocumentReporter.rejectOversizedDocument(
+            indexName,
+            op,
+            size,
+            bulkRuntime.maxDocumentSizeBytes,
+            measured,
+            context
+        );
     }
 
     public AwarenessAttributeSettings getAwarenessAttributeSettings() {
-        // OpenSearch Serverless does not support _cluster/settings API, return default disabled settings
-        if (version.getFlavor() == Flavor.AMAZON_SERVERLESS_OPENSEARCH) {
-            log.info("Serverless target detected, skipping awareness attribute settings (not supported)");
-            return new AwarenessAttributeSettings(false, 0);
-        }
-
-        String settingsPath = "_cluster/settings?flat_settings&include_defaults";
-        log.info("Starting getAwarenessAttributeSettings call to path={}", settingsPath);
-        long startTime = System.currentTimeMillis();
-        var getResponse = client.getAsync(settingsPath, null)
-            .flatMap(resp -> {
-                if (resp.statusCode == HttpURLConnection.HTTP_OK)
-                {
-                    return Mono.just(resp);
-                } else {
-                    String errorMessage = "Could not retrieve cluster settings: " + settingsPath + ". " + getString(resp);
-                    return Mono.error(new OperationFailed(errorMessage, resp));
-                }
-            })
-            .doOnError(e -> log.error(e.getMessage()))
-            .retryWhen(CHECK_IF_ITEM_EXISTS_RETRY_STRATEGY)
-            .block();
-        long duration = System.currentTimeMillis() - startTime;
-        log.info("Completed getAwarenessAttributeSettings in {} ms with statusCode={}",
-                    duration,
-                    getResponse != null ? getResponse.statusCode : "null");
-        assert getResponse != null : ("getResponse should not be null; it should either be a valid response or " +
-            "an exception should have been thrown.");
-        ObjectNode settings;
-
-        String balanceIsEnabledSetting = "cluster.routing.allocation.awareness.balance";
-
-        try {
-            settings = OBJECT_MAPPER.readValue(getResponse.body, ObjectNode.class);
-        } catch (Exception e) {
-            throw new OperationFailed("Could not parse settings values", getResponse);
-        }
-        boolean balanceIsEnabled = Optional.ofNullable(getSettingFromPersistentOrDefaults(balanceIsEnabledSetting, settings))
-            .map(JsonNode::asBoolean)
-            .orElse(false);
-
-        if (!balanceIsEnabled) {
-            return new org.opensearch.migrations.AwarenessAttributeSettings(false, 0);
-        }
-        AtomicInteger attributeValues = new AtomicInteger(1);
-
-        String balanceAttributeSetting = "cluster.routing.allocation.awareness.attributes";
-        String balanceAttributeValues = "cluster.routing.allocation.awareness.force.";
-
-        Optional.ofNullable(getSettingFromPersistentOrDefaults(balanceAttributeSetting, settings))
-            .ifPresent(attributes -> {
-                attributes.forEach(attributeName -> {
-                    Optional.ofNullable(getSettingFromPersistentOrDefaults(
-                            balanceAttributeValues + attributeName.asText() + ".values", settings))
-                        .map(JsonNode::asText)
-                        .map(text -> text.split(","))
-                        .ifPresent(values -> attributeValues.getAndAccumulate(
-                            values.length,
-                            Math::max
-                        ));
-                });
-            });
-        return new AwarenessAttributeSettings(true, attributeValues.get());
+        return adminClient.getAwarenessAttributeSettings();
     }
 
-    /*
-     * Create a legacy template if it does not already exist.  Returns an Optional; if the template was created, it
-     * will be the created object and empty otherwise.
-     */
     public Optional<ObjectNode> createLegacyTemplate(
         String templateName,
         ObjectNode settings,
         IRfsContexts.ICheckedIdempotentPutRequestContext context
     ) {
-        String targetPath = "_template/" + templateName;
-        return createObjectIdempotent(targetPath, settings, context);
+        return adminClient.createLegacyTemplate(templateName, settings, context);
     }
 
-    /*
-     * Create a component template if it does not already exist.  Returns an Optional; if the template was created, it
-     * will be the created object and empty otherwise.
-     */
     public Optional<ObjectNode> createComponentTemplate(
         String templateName,
         ObjectNode settings,
         IRfsContexts.ICheckedIdempotentPutRequestContext context
     ) {
-        String targetPath = "_component_template/" + templateName;
-        return createObjectIdempotent(targetPath, settings, context);
+        return adminClient.createComponentTemplate(templateName, settings, context);
     }
 
-    /*
-     * Create an index template if it does not already exist.  Returns an Optional; if the template was created, it
-     * will be the created object and empty otherwise.
-     */
     public Optional<ObjectNode> createIndexTemplate(
         String templateName,
         ObjectNode settings,
         IRfsContexts.ICheckedIdempotentPutRequestContext context
     ) {
-        String targetPath = "_index_template/" + templateName;
-        return createObjectIdempotent(targetPath, settings, context);
+        return adminClient.createIndexTemplate(templateName, settings, context);
     }
 
-    /** Returns true if this template already exists */
     public boolean hasLegacyTemplate(String templateName) {
-        var targetPath = "_template/" + templateName;
-        return hasObjectCheck(targetPath, null);
+        return adminClient.hasLegacyTemplate(templateName);
     }
 
-    /** Returns true if this template already exists */
     public boolean hasComponentTemplate(String templateName) {
-        var targetPath = "_component_template/" + templateName;
-        return hasObjectCheck(targetPath, null);
+        return adminClient.hasComponentTemplate(templateName);
     }
 
-    /** Returns true if this template already exists */
     public boolean hasIndexTemplate(String templateName) {
-        var targetPath = "_index_template/" + templateName;
-        return hasObjectCheck(targetPath, null);
+        return adminClient.hasIndexTemplate(templateName);
     }
 
-    /** Returns true if this index already exists */
     public boolean hasIndex(String indexName) {
-        return hasObjectCheck(indexName, null);
+        return adminClient.hasIndex(indexName);
     }
 
     protected abstract String getCreateIndexPath(String indexName);
 
-    /*
-     * Create an index if it does not already exist.  Returns an Optional; if the index was created, it
-     * will be the created object and empty otherwise.
-     */
     public Optional<ObjectNode> createIndex(
         String indexName,
         ObjectNode settings,
         IRfsContexts.ICheckedIdempotentPutRequestContext context
     ) {
-        var targetPath = getCreateIndexPath(indexName);
-        return createObjectIdempotent(targetPath, settings, context);
+        return adminClient.createIndex(indexName, settings, context);
     }
 
-    private Optional<ObjectNode> createObjectIdempotent(
-        String objectPath,
-        ObjectNode settings,
-        IRfsContexts.ICheckedIdempotentPutRequestContext context
-    ) {
-        log.info("Starting createObjectIdempotent for path={} with settings={}", objectPath, settings);
-        var objectDoesNotExist = !hasObjectCheck(objectPath, context);
-        if (objectDoesNotExist) {
-            long startTime = System.currentTimeMillis();
-            var putRequestContext = context == null ? null : context.createCheckRequestContext();
-            var putResponse = client.putAsync(objectPath, settings.toString(), putRequestContext).flatMap(resp -> {
-                if (resp.statusCode == HttpURLConnection.HTTP_OK) {
-                    return Mono.just(resp);
-                } else if (resp.statusCode == HttpURLConnection.HTTP_BAD_REQUEST) {
-                    return Mono.error(
-                        new InvalidResponse("Create object failed for " + objectPath + "\r\n" + resp.body, resp)
-                    );
-                } else {
-                    String errorMessage = "Could not create object: " + objectPath + ". " + getString(resp);
-                    return Mono.error(new OperationFailed(errorMessage, resp));
-                }
-            })
-                .doOnError(e -> log.error(e.getMessage()))
-                .retryWhen(CREATE_ITEM_EXISTS_RETRY_STRATEGY)
-                .block();
-            
-            long duration = System.currentTimeMillis() - startTime;
-            log.info("Completed createObjectIdempotent for path={} in {} ms with statusCode={}",
-                        objectPath, duration, putResponse != null ? putResponse.statusCode : "null");
-
-            return Optional.of(settings);
-        } else {
-            log.debug("Object at path {} already exists, not attempting to create.", objectPath);
-        }
-        // The only response code that can end up here is HTTP_OK, which means the object already existed
-        return Optional.empty();
-    }
-
-    private static String getString(HttpResponse resp) {
-        return "Response Code: "
-            + resp.statusCode
-            + ", Response Message: "
-            + resp.statusText
-            + ", Response Body: "
-            + resp.body;
-    }
-
-    private boolean hasObjectCheck(
-        String objectPath,
-        IRfsContexts.ICheckedIdempotentPutRequestContext context
-    ) {
-        log.info("Starting hasObjectCheck for path={}", objectPath);
-        long startTime = System.currentTimeMillis();
-        var requestContext = Optional.ofNullable(context)
-            .map(IRfsContexts.ICheckedIdempotentPutRequestContext::createCheckRequestContext)
-            .orElse(null);
-        var getResponse = client.getAsync(objectPath, requestContext)
-            .flatMap(resp -> {
-                if (resp.statusCode == HttpURLConnection.HTTP_NOT_FOUND ||
-                    resp.statusCode == HttpURLConnection.HTTP_OK)
-                {
-                    return Mono.just(resp);
-                } else {
-                    String errorMessage = "Could not create object: " + objectPath + ". " + getString(resp);
-                    return Mono.error(new OperationFailed(errorMessage, resp));
-                }
-            })
-            .doOnError(e -> log.error(e.getMessage()))
-            .retryWhen(CHECK_IF_ITEM_EXISTS_RETRY_STRATEGY)
-            .block();
-
-        long duration = System.currentTimeMillis() - startTime;
-        log.info("Completed hasObjectCheck for path={} with status={} in {} ms",
-                    objectPath, getResponse.statusCode, duration);
-        assert getResponse != null : ("getResponse should not be null; it should either be a valid response or " +
-            "an exception should have been thrown.");
-        return getResponse.statusCode == HttpURLConnection.HTTP_OK;
-    }
-
-    /*
-     * Attempts to register a snapshot repository; no-op if the repo already exists.
-     */
     public void registerSnapshotRepo(
         String repoName,
         ObjectNode settings,
         IRfsContexts.ICreateSnapshotContext context
     ) {
-        String targetPath = SNAPSHOT_PREFIX_STR + repoName;
-        log.info("Starting registerSnapshotRepo for repoName={}", repoName);
-        long startTime = System.currentTimeMillis();
-        var putResponse = client.putAsync(targetPath, settings.toString(), context.createRegisterRequest()).flatMap(resp -> {
-            if (resp.statusCode == HttpURLConnection.HTTP_OK) {
-                return Mono.just(resp);
-            } else {
-                String errorMessage = "Could not register snapshot repo: " + targetPath + ". " + getString(resp);
-                return Mono.error(new OperationFailed(errorMessage, resp));
-            }
-        })
-            .doOnError(e -> log.error(e.getMessage()))
-            .retryWhen(SNAPSHOT_RETRY_STRATEGY)
-            .block();
-        long duration = System.currentTimeMillis() - startTime;
-        log.info("Completed registerSnapshotRepo for repoName={} in {} ms with statusCode={}",
-                    repoName, duration, putResponse != null ? putResponse.statusCode : "null");
+        adminClient.registerSnapshotRepo(repoName, settings, context, true);
     }
 
-    /*
-     * Attempts to create a snapshot; no-op if the snapshot already exists.
-     */
+    public void registerSnapshotRepo(
+        String repoName,
+        ObjectNode settings,
+        IRfsContexts.ICreateSnapshotContext context,
+        boolean verify
+    ) {
+        adminClient.registerSnapshotRepo(repoName, settings, context, verify);
+    }
+
     public void createSnapshot(
         String repoName,
         String snapshotName,
         ObjectNode settings,
         IRfsContexts.ICreateSnapshotContext context
     ) {
-        String targetPath = SNAPSHOT_PREFIX_STR + repoName + "/" + snapshotName;
-        log.info("Starting createSnapshot for repoName={}, snapshotName={}", repoName, snapshotName);
-        long startTime = System.currentTimeMillis();
-        var putResponse = client.putAsync(targetPath, settings.toString(), context.createSnapshotContext()).flatMap(resp -> {
-            if (resp.statusCode == HttpURLConnection.HTTP_OK) {
-                return Mono.just(resp);
-            } else {
-                String errorMessage = "Could not create snapshot: " + targetPath + "." + getString(resp);
-                return Mono.error(new OperationFailed(errorMessage, resp));
-            }
-        })
-            .doOnError(e -> log.error(e.getMessage()))
-            .retryWhen(SNAPSHOT_RETRY_STRATEGY)
-            .block();
-        long duration = System.currentTimeMillis() - startTime;
-        log.info("Completed createSnapshot for repoName={}, snapshotName={} in {} ms with statusCode={}",
-                    repoName, snapshotName, duration, putResponse != null ? putResponse.statusCode : "null");
+        adminClient.createSnapshot(repoName, snapshotName, settings, context);
     }
 
-    /*
-     * Get the status of a snapshot.  Returns an Optional; if the snapshot was found, it will be the snapshot status
-     * and empty otherwise.
-     */
     public Optional<ObjectNode> getSnapshotStatus(
         String repoName,
         String snapshotName,
         IRfsContexts.ICreateSnapshotContext context
     ) {
-        String targetPath = SNAPSHOT_PREFIX_STR + repoName + "/" + snapshotName;
-        log.info("Starting getSnapshotStatus for repoName={}, snapshotName={}", repoName, snapshotName);
-        long startTime = System.currentTimeMillis();
-        var getResponse = client.getAsync(targetPath, context.createGetSnapshotContext()).flatMap(resp -> {
-            if (resp.statusCode == HttpURLConnection.HTTP_OK || resp.statusCode == HttpURLConnection.HTTP_NOT_FOUND) {
-                return Mono.just(resp);
-            } else {
-                String errorMessage = "Could get status of snapshot: "
-                    + targetPath
-                    + ". Response Code: "
-                    + resp.statusCode
-                    + ", Response Body: "
-                    + resp.body;
-                return Mono.error(new OperationFailed(errorMessage, resp));
-            }
-        })
-            .doOnError(e -> log.error(e.getMessage()))
-            .retryWhen(SNAPSHOT_RETRY_STRATEGY)
-            .block();
-
-        long duration = System.currentTimeMillis() - startTime;
-        log.info("Completed getSnapshotStatus for repoName={}, snapshotName={} in {} ms with statusCode={}",
-                    repoName, snapshotName, duration, getResponse != null ? getResponse.statusCode : "null");
-
-        assert getResponse != null : ("getResponse should not be null; it should either be a valid response or an "
-            + "exception should have been thrown.");
-        if (getResponse.statusCode == HttpURLConnection.HTTP_OK) {
-            try {
-                return Optional.of(OBJECT_MAPPER.readValue(getResponse.body, ObjectNode.class));
-            } catch (Exception e) {
-                String errorMessage = "Could not parse response for: _snapshot/" + repoName + "/" + snapshotName;
-                throw new OperationFailed(errorMessage, getResponse);
-            }
-        } else if (getResponse.statusCode == HttpURLConnection.HTTP_NOT_FOUND) {
-            return Optional.empty();
-        } else {
-            String errorMessage = "Should not have gotten here while parsing response for: _snapshot/"
-                + repoName
-                + "/"
-                + snapshotName;
-            throw new OperationFailed(errorMessage, getResponse);
-        }
+        return adminClient.getSnapshotStatus(repoName, snapshotName, context);
     }
 
     protected abstract String getBulkRequestPath(String indexName);
 
-    protected Retry getBulkRetryStrategy() {
-        return BULK_RETRY_STRATEGY;
+    protected Retry getBulkRetryStrategy(BulkRetryPolicy.Batch batch) {
+        return bulkRuntime.bulkRetryPolicy.retryFor(batch, BulkRetryPolicy.DEFAULT_MAX_BACKOFF);
     }
 
-    private BulkOperationSpec stripDocumentId(BulkOperationSpec original) {
-        if (original instanceof IndexOp indexOp) {
-            var metadata = indexOp.getOperation();
-            var newMetadata = IndexOperationMeta.builder()
-                .index(metadata.getIndex())
-                .type(metadata.getType())
-                .routing(metadata.getRouting())
-                .write(metadata.getWrite())
-                .versioning(metadata.getVersioning())
-                .opType(metadata.getOpType())
-                .build();
-            
-            return IndexOp.builder()
-                .operation(newMetadata)
-                .document(original.getDocument())
-                .includeDocument(original.isIncludeDocument())
-                .originalSource(original.getOriginalSource())
-                .build();
-        }
-        return original;
+    public void setBulkRetryBudget(RetryBudget budget) {
+        bulkRequestExecutor.setBulkRetryBudget(budget);
     }
 
-    private static String truncateMessageIfNeeded(String input, int maxCharacters) {
-        if (input == null || input.length() <= maxCharacters) {
-            return input;
-        }
-        int partLength = maxCharacters / 2;
-        String head = input.substring(0, partLength);
-        String tail = input.substring(input.length() - partLength);
-        return head + "... [truncated] ..." + tail;
+    public void setBulkFlowMetrics(BulkFlowMetrics metrics) {
+        bulkRequestExecutor.setBulkFlowMetrics(metrics);
     }
 
-    public Mono<BulkResponse> sendBulkRequest(String indexName, List<? extends BulkOperationSpec> docs,
-                                              IRfsContexts.IRequestContext context) {
-        return sendBulkRequest(indexName, docs, context, false, DocumentExceptionAllowlist.empty());
+    public BulkFlowStats.Summary getBulkFlowSummary() {
+        return bulkRequestExecutor.getBulkFlowSummary();
     }
 
-    public Mono<BulkResponse> sendBulkRequest(String indexName, List<? extends BulkOperationSpec> docs,
-                                              IRfsContexts.IRequestContext context,
-                                              boolean allowServerGeneratedIds,
-                                              DocumentExceptionAllowlist allowlist)
-    {
-        final var pendingDocs = new ArrayList<BulkOperationSpec>(docs);
-        return executeBulkWithRetry(
-            indexName,
-            () -> {
-                List<BulkOperationSpec> operationsToSend = allowServerGeneratedIds
-                    ? pendingDocs.stream().map(this::stripDocumentId).collect(Collectors.toList())
-                    : pendingDocs;
-                return BulkNdjson.toBulkNdjsonBytes(operationsToSend, OBJECT_MAPPER);
-            },
-            pendingDocs,
-            () -> {},
-            context,
-            allowlist
-        );
+    public RetryBudget getBulkRetryBudget() {
+        return bulkRequestExecutor.getBulkRetryBudget();
     }
 
-    /**
-     * Send a bulk request using raw document bytes, skipping the BulkOperationSpec deserialization.
-     * Builds NDJSON directly from Document raw source bytes — avoids byte[]→Map→byte[] round-trip.
-     */
-    public Mono<BulkResponse> sendBulkRequestRaw(String indexName, List<Document> docs,
-                                                  IRfsContexts.IRequestContext context,
-                                                  boolean allowServerGeneratedIds,
-                                                  DocumentExceptionAllowlist allowlist) {
-        final var pendingRawDocs = new ArrayList<>(docs);
-        final var pendingOps = new ArrayList<BulkOperationSpec>();
-
-        // On first error, convert raw docs to ops for compaction tracking
-        Runnable lazyConvert = () -> {
-            if (pendingOps.isEmpty() && !pendingRawDocs.isEmpty()) {
-                for (var doc : pendingRawDocs) {
-                    pendingOps.add(docToBulkOp(doc, indexName));
-                }
-                pendingRawDocs.clear();
-            }
-        };
-
-        return executeBulkWithRetry(
-            indexName,
-            () -> {
-                if (pendingOps.isEmpty() && !pendingRawDocs.isEmpty()) {
-                    return buildRawNdjsonBytes(pendingRawDocs, indexName, allowServerGeneratedIds);
-                }
-                List<BulkOperationSpec> operationsToSend = allowServerGeneratedIds
-                    ? pendingOps.stream().map(this::stripDocumentId).collect(Collectors.toList())
-                    : pendingOps;
-                return BulkNdjson.toBulkNdjsonBytes(operationsToSend, OBJECT_MAPPER);
-            },
-            pendingOps,
-            lazyConvert,
-            context,
-            allowlist
-        );
+    public void setBulkResponseTimeout(Duration bulkResponseTimeout) {
+        bulkRequestExecutor.setBulkResponseTimeout(bulkResponseTimeout);
     }
 
-    /**
-     * Shared bulk request execution with retry, error handling, and compaction.
-     *
-     * @param indexName         target index
-     * @param bodyBuilder       builds the NDJSON body bytes for each attempt
-     * @param pendingOps        mutable list of pending operations (compacted on partial success)
-     * @param preCompactHook    called before compaction to allow lazy initialization of pendingOps
-     * @param context           request context for metrics
-     * @param allowlist         exception types to treat as success
-     */
-    private Mono<BulkResponse> executeBulkWithRetry(
+    public Mono<BulkResponse> sendBulkRequest(
         String indexName,
-        java.util.function.Supplier<byte[]> bodyBuilder,
-        ArrayList<BulkOperationSpec> pendingOps,
-        Runnable preCompactHook,
+        List<? extends BulkOperationSpec> docs,
+        IRfsContexts.IRequestContext context
+    ) {
+        return bulkRequestPreparer.sendBulkRequest(indexName, docs, context, this::getBulkRetryStrategy);
+    }
+
+    public Mono<BulkResponse> sendBulkRequest(
+        String indexName,
+        List<? extends BulkOperationSpec> docs,
         IRfsContexts.IRequestContext context,
+        boolean allowServerGeneratedIds,
         DocumentExceptionAllowlist allowlist
     ) {
-        final AtomicInteger attemptCounter = new AtomicInteger(0);
-
-        return Mono.defer(() -> {
-            var bodyBytes = bodyBuilder.get();
-            return postBulkRequest(indexName, bodyBytes, context)
-                .flatMap(response -> {
-                    var resp = new BulkResponse(response.statusCode, response.statusText, response.headers, response.body);
-
-                    if (!resp.hasBadStatusCode() && !resp.hasFailedOperations()) {
-                        return Mono.just(resp);
-                    }
-                    log.atInfo()
-                        .setMessage("Bulk response on index '{}' contains errors: {}")
-                        .addArgument(indexName)
-                        .addArgument(() -> truncateMessageIfNeeded(response.body, BULK_TRUNCATED_RESPONSE_MAX_LENGTH))
-                        .log();
-
-                    // Allow lazy initialization of pendingOps (e.g., raw→ops conversion)
-                    preCompactHook.run();
-
-                    int successCount = compactPendingDocs(indexName, pendingOps, resp, allowlist);
-
-                    if (pendingOps.isEmpty()) {
-                        return Mono.just(resp);
-                    }
-                    log.atWarn()
-                        .setMessage("After bulk request attempt {} on index '{}', {} more documents have succeeded, {} remain. The error response message was: {}")
-                        .addArgument(attemptCounter.incrementAndGet())
-                        .addArgument(indexName)
-                        .addArgument(successCount)
-                        .addArgument(pendingOps::size)
-                        .addArgument(truncateMessageIfNeeded(response.body, BULK_TRUNCATED_RESPONSE_MAX_LENGTH))
-                        .log();
-                    return Mono.error(new OperationFailed(resp.getFailureMessage(), resp));
-                });
-        })
-        .retryWhen(getBulkRetryStrategy())
-        .doOnError(error -> {
-            if (!pendingOps.isEmpty()) {
-                emitRetryExhaustedToFailedDocumentStream(indexName, pendingOps, error, allowlist);
-                failedRequestsLogger.logBulkFailure(
-                    indexName,
-                    pendingOps::size,
-                    () -> BulkNdjson.toBulkNdjson(pendingOps, OBJECT_MAPPER),
-                    error
-                );
-            } else {
-                log.atError()
-                    .setCause(error)
-                    .setMessage("Unexpected empty document list for bulk request on index {}")
-                    .addArgument(indexName)
-                    .log();
-            }
-        });
+        return bulkRequestPreparer.sendBulkRequest(
+            indexName,
+            docs,
+            context,
+            allowServerGeneratedIds,
+            allowlist,
+            this::getBulkRetryStrategy
+        );
     }
 
-    private Mono<HttpResponse> postBulkRequest(String indexName, byte[] bodyBytes,
-                                                       IRfsContexts.IRequestContext context) {
-        var additionalHeaders = new HashMap<String, List<String>>();
-        if (CompressionMode.GZIP_BODY_COMPRESSION.equals(compressionMode)) {
-            RestClient.addGzipRequestHeaders(additionalHeaders);
-            RestClient.addGzipResponseHeaders(additionalHeaders);
-        }
-        return client.postAsyncBytes(getBulkRequestPath(indexName), bodyBytes, additionalHeaders, context);
-    }
-
-    private byte[] buildRawNdjsonBytes(List<Document> docs, String indexName, boolean stripIds) {
-        return BulkNdjson.toRawNdjsonBytes(docs, indexName, stripIds, OBJECT_MAPPER);
-    }
-
-    private static BulkOperationSpec docToBulkOp(Document doc, String indexName) {
-        return BulkOperationConverter.fromDocument(doc, indexName);
-    }
-    
-    /**
-     * Partitions the bulk response into success / non-retryable / retryable buckets,
-     * emits one failed document stream record per non-retryable failure, and compacts {@code pendingDocs}
-     * in place so it contains only the items that should be retried.
-     *
-     * <p>Behavior change vs. the previous BitSet-based compactor: items whose error
-     * type is in {@link org.opensearch.migrations.BulkDocErrorTypes#NON_RETRYABLE}
-     * are written to the failed document stream immediately and removed from {@code pendingDocs} so the
-     * retry loop does not keep hammering them.
-     *
-     * @return number of documents removed because they succeeded (or were allowlisted)
-     */
-    private int compactPendingDocs(
+    public Mono<BulkResponse> sendBulkRequest(
         String indexName,
-        ArrayList<BulkOperationSpec> pendingDocs,
-        BulkResponse resp,
-        DocumentExceptionAllowlist allowlist
+        List<? extends BulkOperationSpec> docs,
+        IRfsContexts.IRequestContext context,
+        boolean allowServerGeneratedIds,
+        DocumentExceptionAllowlist allowlist,
+        int splitRequestConcurrency
     ) {
-        ItemPartition partition = BulkResponseParser.partitionItems(resp.body, allowlist);
-        if (partition == null) {
-            // Can't parse response - assume all failed, retry all
-            return 0;
-        }
-
-        // Snapshot the ops we're about to drop so we can emit failed document stream records before mutating.
-        for (ItemFailure failure : partition.getNonRetryableFailures()) {
-            BulkOperationSpec op = failure.getPosition() < pendingDocs.size()
-                ? pendingDocs.get(failure.getPosition())
-                : null;
-            emitFailedDocumentStreamRecord(indexName, op, failure, FailureClass.NON_RETRYABLE);
-        }
-
-        // Keep only retryable failures in pendingDocs, in original order.
-        BitSet keep = new BitSet(pendingDocs.size());
-        for (ItemFailure failure : partition.getRetryableFailures()) {
-            keep.set(failure.getPosition());
-        }
-        int writeIdx = 0;
-        for (int i = keep.nextSetBit(0); i >= 0; i = keep.nextSetBit(i + 1)) {
-            pendingDocs.set(writeIdx++, pendingDocs.get(i));
-        }
-        int removed = pendingDocs.size() - writeIdx;
-        pendingDocs.subList(writeIdx, pendingDocs.size()).clear();
-        // removed = successes + non-retryable; return only the success count for the existing log line.
-        return removed - partition.getNonRetryableFailures().size();
+        return bulkRequestPreparer.sendBulkRequest(
+            indexName,
+            docs,
+            context,
+            allowServerGeneratedIds,
+            allowlist,
+            splitRequestConcurrency,
+            this::getBulkRetryStrategy
+        );
     }
 
-    /**
-     * Emit one failed document stream record per item still in {@code pendingOps} after all retries were
-     * exhausted. Best-effort correlation with per-item response details from the last
-     * failing response (carried on {@link OperationFailed}); falls back to null
-     * responseItem when the error is not an {@code OperationFailed} (e.g. a network
-     * failure that never produced a bulk response).
-     *
-     * <p>The configured {@code allowlist} is honored when classifying the last response:
-     * allowlisted items are routed to {@code successPositions} and are therefore absent from the
-     * retryable-failure list used for correlation, so an allowlisted item's {@code failureType} or
-     * documentId can never be attached to a real retryable failure's failed document stream record.
-     *
-     * <p><b>Correlation is by retryable-failure index, not by raw response position.</b> By the time
-     * this runs, {@code compactPendingDocs} has already compacted {@code pendingOps} down to exactly
-     * the last response's retryable failures, kept in ascending-position order.
-     * {@code partitionItems(...).getRetryableFailures()} recomputes that same list in that same order,
-     * so {@code pendingOps.get(k)} and {@code retryableFailures.get(k)} are the same k-th retryable
-     * item. This alignment is stable across compaction and — unlike a document-id lookup — works for
-     * server-generated ids (the id was stripped from the request), for which it also recovers the
-     * cluster-assigned id carried on the response item.
-     *
-     * <p>If the last response can't be parsed (no {@code OperationFailed}, e.g. a network failure, or
-     * an unparseable body) there is no failure list to align against, so every pending op is emitted
-     * with a null failure (null failureType/responseItem); the document body is still preserved.
-     */
-    private void emitRetryExhaustedToFailedDocumentStream(
+    public Mono<BulkResponse> sendBulkRequestRaw(
         String indexName,
-        ArrayList<BulkOperationSpec> pendingOps,
-        Throwable error,
+        List<Document> docs,
+        IRfsContexts.IRequestContext context,
+        boolean allowServerGeneratedIds,
         DocumentExceptionAllowlist allowlist
     ) {
-        // Retry exhausted by Reactor wraps the underlying OperationFailed inside a
-        // RetryExhausted/RuntimeException — unwrap the cause chain to recover the
-        // per-item response details from the last attempt.
-        OperationFailed opFailed = null;
-        Throwable cursor = error;
-        while (cursor != null) {
-            if (cursor instanceof OperationFailed) {
-                opFailed = (OperationFailed) cursor;
-                break;
-            }
-            cursor = cursor.getCause();
-        }
-        HttpResponse lastResponse = opFailed != null ? opFailed.response : null;
-        List<ItemFailure> retryableFailures = List.of();
-        if (lastResponse != null && lastResponse.body != null) {
-            ItemPartition partition = BulkResponseParser.partitionItems(lastResponse.body, allowlist);
-            if (partition != null) {
-                retryableFailures = partition.getRetryableFailures();
-            }
-        }
-        // pendingOps and retryableFailures are the same retryable items in the same order (see javadoc);
-        // when they can't be aligned (unparseable response, or a size mismatch that should never happen)
-        // the failure is left null rather than risking a cross-item mis-attribution.
-        boolean aligned = retryableFailures.size() == pendingOps.size();
-        if (!aligned && !retryableFailures.isEmpty()) {
-            log.atWarn()
-                .setMessage("Retry-exhausted failed-document-stream correlation skipped for index '{}': "
-                    + "{} pending ops vs {} retryable failures in the last response")
-                .addArgument(indexName)
-                .addArgument(pendingOps.size())
-                .addArgument(retryableFailures.size())
-                .log();
-        }
-        for (int i = 0; i < pendingOps.size(); i++) {
-            ItemFailure failure = aligned ? retryableFailures.get(i) : null;
-            emitFailedDocumentStreamRecord(indexName, pendingOps.get(i), failure, FailureClass.RETRYABLE_EXHAUSTED);
+        return bulkRequestPreparer.sendBulkRequestRaw(
+            indexName,
+            docs,
+            context,
+            allowServerGeneratedIds,
+            allowlist,
+            this::getBulkRetryStrategy
+        );
+    }
+
+    public Mono<BulkResponse> sendBulkRequestRaw(
+        String indexName,
+        List<Document> docs,
+        IRfsContexts.IRequestContext context,
+        boolean allowServerGeneratedIds,
+        DocumentExceptionAllowlist allowlist,
+        int splitRequestConcurrency
+    ) {
+        return bulkRequestPreparer.sendBulkRequestRaw(
+            indexName,
+            docs,
+            context,
+            allowServerGeneratedIds,
+            allowlist,
+            splitRequestConcurrency,
+            this::getBulkRetryStrategy
+        );
+    }
+
+    public void reportInvalidDocumentSource(String indexName, String docId, byte[] source, Exception cause) {
+        reportInvalidDocumentSource(indexName, docId, source, cause, null);
+    }
+
+    public void reportInvalidDocumentSource(
+        String indexName,
+        String docId,
+        byte[] source,
+        Exception cause,
+        IRfsContexts.IRequestContext context
+    ) {
+        failedDocumentReporter.reportInvalidDocumentSource(indexName, docId, source, cause, context);
+    }
+
+    public record PreparedRawDocument(Document document, BulkNdjson.EncodedOperation prepared) {
+        public PreparedRawDocument {
+            Objects.requireNonNull(document);
+            Objects.requireNonNull(prepared);
         }
     }
 
-    void emitFailedDocumentStreamRecord(String indexName, BulkOperationSpec op, ItemFailure failure, FailureClass cls) {
-        if (failedDocumentStreamSink == null) {
-            return;
-        }
-        try {
-            String docId = failure != null && failure.getDocumentId() != null
-                ? failure.getDocumentId()
-                : extractDocumentId(op);
-            JsonNode requestItem = op != null ? OBJECT_MAPPER.valueToTree(op) : null;
-            // Persist the original source-index document rather than the transformed one.
-            // The transformed body is what was actually sent, but the failed document stream is meant to let
-            // operators inspect/replay the source document, so swap it in when available.
-            if (requestItem instanceof ObjectNode && op != null && op.getOriginalSource() != null) {
-                ((ObjectNode) requestItem).set("document", OBJECT_MAPPER.valueToTree(op.getOriginalSource()));
-            }
-            JsonNode responseItem = failure != null && failure.getResponseItemJson() != null
-                ? OBJECT_MAPPER.readTree(failure.getResponseItemJson()) : null;
-            String failureType = failure != null ? failure.getErrorType() : null;
-            FailedDocumentStreamRecord failedDocumentStreamRecord = FailedDocumentStreamRecord.builder()
-                .sessionId(failedDocumentStreamSessionId)
-                .workerId(failedDocumentStreamWorkerId)
-                .workItemId(failedDocumentStreamWorkItemId)
-                .targetIndex(indexName)
-                .documentId(docId)
-                .failureType(failureType)
-                .failureClass(cls)
-                .timestamp(Instant.now().toString())
-                .requestItem(requestItem)
-                .responseItem(responseItem)
-                .build();
-            failedDocumentStreamSink.write(failedDocumentStreamRecord).subscribe(
-                v -> {},
-                err -> log.atError().setCause(err)
-                    .setMessage("Failed to buffer failed document stream record for index {}: {}")
-                    .addArgument(indexName)
-                    .addArgument(err.getMessage())
-                    .log()
-            );
-        } catch (Exception e) {
-            log.atError().setCause(e)
-                .setMessage("Unexpected error while emitting failed document stream record for index {}").addArgument(indexName).log();
-        }
+    public Mono<BulkResponse> sendBulkRequestPreparedRaw(
+        String indexName,
+        List<PreparedRawDocument> docs,
+        IRfsContexts.IRequestContext context,
+        DocumentExceptionAllowlist allowlist,
+        int splitRequestConcurrency
+    ) {
+        return bulkRequestPreparer.sendBulkRequestPreparedRaw(
+            indexName,
+            docs,
+            context,
+            allowlist,
+            splitRequestConcurrency,
+            this::getBulkRetryStrategy
+        );
     }
 
-    static String extractDocumentId(BulkOperationSpec op) {
-        if (op == null) return null;
-        try {
-            // The bulk operation Jackson tree wraps the request payload under an
-            // "operation" object that has an "_id" field; the bulk-API action key
-            // ("index"/"create"/"update") is also a fallback when callers pass
-            // pre-shaped nodes through Jackson.
-            JsonNode tree = OBJECT_MAPPER.valueToTree(op);
-            if (tree == null) return null;
-            JsonNode meta = tree.path("operation").path("_id");
-            if (meta.isMissingNode() || meta.isNull()) {
-                meta = tree.path("index").path("_id");
-            }
-            if (meta.isMissingNode() || meta.isNull()) {
-                meta = tree.path("create").path("_id");
-            }
-            if (meta.isMissingNode() || meta.isNull()) {
-                meta = tree.path("update").path("_id");
-            }
-            return meta.isMissingNode() || meta.isNull() ? null : meta.asText();
-        } catch (Exception e) {
-            return null;
-        }
+    public void setBulkInFlightLimit(AdaptiveLimit limit) {
+        bulkRequestExecutor.setBulkInFlightLimit(limit);
+    }
+
+    public AdaptiveLimit getBulkInFlightLimit() {
+        return bulkRequestExecutor.getBulkInFlightLimit();
     }
 
     public HttpResponse refresh(IRfsContexts.IRequestContext context) {
-        String targetPath = "_refresh";
-        return client.get(targetPath, context);
+        return adminClient.refresh(context);
+    }
+
+    void emitFailedDocumentStreamRecord(
+        String indexName,
+        BulkOperationSpec op,
+        ItemFailure failure,
+        FailureClass failureClass
+    ) {
+        failedDocumentReporter.emit(indexName, op, failure, failureClass);
+    }
+
+    static String traceBody(byte[] body, int limit) {
+        return BulkAttemptSender.traceBody(body, limit);
+    }
+
+    static String traceBody(ByteBuffer[] body, int limit) {
+        return BulkAttemptSender.traceBody(body, limit);
+    }
+
+    static AdaptiveLimit.Signal limitSignal(HttpResponse response) {
+        return BulkAttemptSender.limitSignal(response);
+    }
+
+    static AdaptiveLimit.Signal limitSignal(Throwable error) {
+        return BulkAttemptSender.limitSignal(error);
+    }
+
+    static BulkFlowMetrics.AttemptOutcome attemptOutcome(HttpResponse response) {
+        return BulkAttemptSender.attemptOutcome(response);
+    }
+
+    static BulkFlowMetrics.AttemptOutcome attemptOutcome(Throwable error) {
+        return BulkAttemptSender.attemptOutcome(error);
+    }
+
+    static ItemFailure wholeRequestFailure(HttpResponse response, Throwable error) {
+        return BulkRequestExecutor.wholeRequestFailure(response, error);
+    }
+
+    public static MigrationMetrics.Failures failuresOf(FailureClass failureClass, long count) {
+        return FailedDocumentReporter.failuresOf(failureClass, count);
+    }
+
+    static String effectiveIndexOf(BulkOperationSpec op, String requestIndex) {
+        return FailedDocumentReporter.effectiveIndexOf(op, requestIndex);
+    }
+
+    static String extractDocumentId(BulkOperationSpec op) {
+        return FailedDocumentReporter.extractDocumentId(op);
     }
 
     public static class BulkResponse extends HttpResponse {
+        private static final Pattern FAILED_OPERATIONS = Pattern.compile("\"errors\"\\s*:\\s*true");
+        private static final Pattern NO_FAILED_OPERATIONS = Pattern.compile("\"errors\"\\s*:\\s*false");
+        public final MigrationMetrics.Operations target;
+        public final MigrationMetrics.Requests requests;
+        public final MigrationMetrics.Failures failures;
+
         public BulkResponse(int statusCode, String statusText, Map<String, String> headers, String body) {
+            this(
+                statusCode,
+                statusText,
+                headers,
+                body,
+                MigrationMetrics.Operations.ZERO,
+                MigrationMetrics.Requests.ZERO
+            );
+        }
+
+        public BulkResponse(
+            int statusCode,
+            String statusText,
+            Map<String, String> headers,
+            String body,
+            MigrationMetrics.Operations target,
+            MigrationMetrics.Requests requests
+        ) {
+            this(statusCode, statusText, headers, body, target, requests, MigrationMetrics.Failures.ZERO);
+        }
+
+        public BulkResponse(
+            int statusCode,
+            String statusText,
+            Map<String, String> headers,
+            String body,
+            MigrationMetrics.Operations target,
+            MigrationMetrics.Requests requests,
+            MigrationMetrics.Failures failures
+        ) {
             super(statusCode, statusText, headers, body);
+            this.target = target;
+            this.requests = requests;
+            this.failures = failures;
+        }
+
+        BulkResponse plusFailures(MigrationMetrics.Failures more) {
+            return more.total() == 0
+                ? this
+                : new BulkResponse(statusCode, statusText, headers, body, target, requests, failures.plus(more));
         }
 
         public boolean hasBadStatusCode() {
@@ -858,14 +556,11 @@ public abstract class OpenSearchClient {
         }
 
         public boolean hasFailedOperations() {
-            // The OpenSearch Bulk API response body is JSON and contains a top-level "errors" field that indicates
-            // whether any of the individual operations in the bulk request failed. Rather than marshalling the entire
-            // response as JSON, just check for the string value.
+            return body != null && FAILED_OPERATIONS.matcher(body).find();
+        }
 
-            String regexPattern = "\"errors\"\\s*:\\s*true";
-            Pattern pattern = Pattern.compile(regexPattern);
-            Matcher matcher = pattern.matcher(body);
-            return matcher.find();
+        public boolean reportsNoFailedOperations() {
+            return body != null && !hasFailedOperations() && NO_FAILED_OPERATIONS.matcher(body).find();
         }
 
         public List<String> getSuccessfulDocs() {
@@ -882,14 +577,10 @@ public abstract class OpenSearchClient {
         }
 
         public String getFailureMessage() {
-            String failureMessage;
             if (hasBadStatusCode()) {
-                failureMessage = "Bulk request failed.  Status code: " + statusCode + ", Response body: " + body;
-            } else {
-                failureMessage = "Bulk request succeeded, but some operations failed.  Response body: " + body;
+                return "Bulk request failed.  Status code: " + statusCode + ", Response body: " + body;
             }
-
-            return failureMessage;
+            return "Bulk request succeeded, but some operations failed.  Response body: " + body;
         }
     }
 
@@ -897,15 +588,80 @@ public abstract class OpenSearchClient {
         public final transient HttpResponse response;
 
         public OperationFailed(String message, HttpResponse response) {
-            super(message +"\nBody:\n" + response);
-
+            super(message + "\nBody:\n" + response);
             this.response = response;
         }
     }
 
-    public static class UnexpectedStatusCode extends OperationFailed {
+    public static class UnexpectedStatusCode extends OperationFailed implements HttpRetryClassifier.StatusCodeFailure {
         public UnexpectedStatusCode(HttpResponse response) {
             super("Unexpected status code " + response.statusCode, response);
+        }
+
+        @Override
+        public int statusCode() {
+            return response.statusCode;
+        }
+    }
+
+    public static class TargetAuthenticationFailed extends RuntimeException {
+        public TargetAuthenticationFailed(int statusCode, OperationFailed failure) {
+            super("The target refused the credentials (status " + statusCode + ")", failure);
+        }
+    }
+
+    public static class NoResponseException extends RuntimeException {
+        public final Duration elapsed;
+
+        public NoResponseException(Throwable cause) {
+            this(cause, Duration.ZERO);
+        }
+
+        public NoResponseException(Throwable cause, Duration elapsed) {
+            super("No response to bulk request after " + elapsed.toMillis() + " ms: " + cause, cause);
+            this.elapsed = elapsed;
+        }
+
+        public boolean isResponseTimeout() {
+            for (var cursor = getCause(); cursor != null; cursor = cursor.getCause()) {
+                if (cursor instanceof ReadTimeoutException || cursor instanceof TimeoutException) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    private static final class CollectionBoundClient extends OpenSearchClient {
+        private final OpenSearchClient unbound;
+
+        private CollectionBoundClient(OpenSearchClient unbound, String serverlessCollection) {
+            super(
+                unbound.client.withDefaultHeaders(ServerlessCollectionRouting.headersFor(serverlessCollection)),
+                unbound.failedRequestsLogger,
+                unbound.version,
+                unbound.compressionMode,
+                unbound.maxDocsPerBulkRequest,
+                unbound.maxBytesPerBulkRequest,
+                unbound.failedDocumentReporter,
+                unbound.bulkRuntime
+            );
+            this.unbound = unbound;
+        }
+
+        @Override
+        protected String getCreateIndexPath(String indexName) {
+            return unbound.getCreateIndexPath(indexName);
+        }
+
+        @Override
+        protected String getBulkRequestPath(String indexName) {
+            return unbound.getBulkRequestPath(indexName);
+        }
+
+        @Override
+        protected Retry getBulkRetryStrategy(BulkRetryPolicy.Batch batch) {
+            return unbound.getBulkRetryStrategy(batch);
         }
     }
 }

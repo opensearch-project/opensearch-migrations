@@ -4,6 +4,9 @@
 
 This directory contains Jenkins pipeline "cover" files that serve as entry points for migration integration tests. These files are thin wrappers that load shared library functions from the `vars/` directory.
 
+Source build stages use a shared Maven/Gradle dependency cache. See
+[provisioning, configuration, validation, and rollback](../DEPENDENCY_CACHE.md).
+
 ## Job Name Override Pattern
 
 ### Purpose
@@ -90,7 +93,6 @@ functionName(jobName: jobNameOverride ?: null)
 | eksCreateVPCSolutionsCFNTestCover.groovy | eksSolutionsCFNTest | JOB_NAME_OVERRIDE |
 | eksImportVPCSolutionsCFNTestCover.groovy | eksSolutionsCFNTest | JOB_NAME_OVERRIDE |
 | eksIntegTestCover.groovy | eksIntegPipeline | JOB_NAME_OVERRIDE |
-| fullES68SourceE2ETestCover.groovy | fullES68SourceE2ETest | JOB_NAME_OVERRIDE |
 | k8sLocalElasticsearch1xTestCover.groovy | k8sLocalElasticsearch1xTest | JOB_NAME_OVERRIDE |
 | k8sLocalElasticsearch2xTestCover.groovy | k8sLocalElasticsearch2xTest | JOB_NAME_OVERRIDE |
 | k8sLocalElasticsearch5xTestCover.groovy | k8sLocalElasticsearch5xTest | JOB_NAME_OVERRIDE |
@@ -98,11 +100,10 @@ functionName(jobName: jobNameOverride ?: null)
 | k8sLocalElasticsearch7xTestCover.groovy | k8sLocalElasticsearch7xTest | JOB_NAME_OVERRIDE |
 | k8sLocalElasticsearch8xTestCover.groovy | k8sLocalElasticsearch8xTest | JOB_NAME_OVERRIDE |
 | k8sLocalOpensearch1xTestCover.groovy | k8sLocalOpensearch1xTest | JOB_NAME_OVERRIDE |
+| k8sLocalRfsBackpressureTestCover.groovy | k8sLocalRfsBackpressureTest | JOB_NAME_OVERRIDE |
 | k8sLocalSolr8xTestCover.groovy | k8sLocalSolr8xTest | JOB_NAME_OVERRIDE |
 | k8sLocalSolrOtherTestCover.groovy | k8sLocalSolrOtherTest | JOB_NAME_OVERRIDE |
 | k8sMatrixTestCover.groovy | k8sMatrixTest | JOB_NAME_OVERRIDE |
-| rfsDefaultE2ETestCover.groovy | rfsDefaultE2ETest | JOB_NAME_OVERRIDE |
-| solutionsCFNTestCover.groovy | solutionsCFNTest | JOB_NAME_OVERRIDE |
 
 The time-series and vector AOSS cover files are retained as manual compatibility entry points. Their periodic schedules are disabled; the search cover file runs the combined three-collection suite.
 
@@ -112,20 +113,31 @@ The `.github/workflows/jenkins_tests.yml` workflow handles both PR and post-merg
 
 Jobs triggered:
 
-- `full-es68source-e2e-test` (PR and main)
 - `k8s-local-elasticsearch1x-test` through `k8s-local-elasticsearch8x-test` (PR and main)
 - `k8s-local-opensearch1x-test` (PR and main)
 - `k8s-local-solr8x-test` (PR and main)
 - `k8s-local-solr-other-test` (PR and main)
+- `docker-compose-e2e-test` (PR and main)
 - `eks-integ-test` (PR with `run-eks-tests` label, and main)
 - `eks-cdc-*` (PR with `run-eks-tests` label, and main). This includes `eks-cdc-k6-load-test`, which
   runs test `0080` — a CDC migration whose traffic comes from a k6 load test. The test runner installs
   the standalone k6LoadTest chart for any `008x` ID, so the job needs no extra flag
-- `eks-aoss-integ-test` (PR with `run-eks-tests` label, and main; deploys and tests all three collection types)
+- `eks-aoss-integ-test` (PR with `run-eks-tests` label, and main; deploys and tests all three Classic collection
+  types in test `0021`, then routes through the per-account endpoint to NextGen collections in test `0024`)
 - `eks-byos-integ-test` (PR with `run-eks-byos-tests` label, and main)
 - `eks-cfn-*` (PR with `run-cfn-tests` label, and main)
+- `eks-full-e2e-isolated-vpc-test` (PR with `run-eks-isolated-tests` label, and main)
 
 This ensures PR-triggered jobs don't conflict with post-merge jobs using the same pipeline code.
+
+#### Running label-gated tests on a PR
+
+To run the label-gated tests on a PR (e.g. while reviewing it), add the matching `run-*` label:
+
+- The label's jobs start immediately. The always-on jobs are not re-run, and no in-progress job is cancelled.
+- If that label's jobs are already running for the PR, the new jobs wait and run after the current ones finish.
+- Labels that don't start with `run-` (e.g. `dependencies` added by Dependabot) don't start any jobs.
+- Once a label is on the PR, its jobs also run on every later push.
 
 ### Jenkins Folder Structure
 

@@ -28,6 +28,7 @@
 
 * This [Kubernetes Guide](deployment/k8s/README.md) shows you how to create a minikube cluster locally and deploy the Migration Assistant to it.
 * This [AWS EKS Guide](deployment/k8s/aws/README.md) shows you how to deploy an EKS cluster and deploy the Migration Assistant to it.
+* New to the team? This [end-to-end walkthrough](deployment/k8s/aws/quickstarts/selfManagedEsToAmazonOpenSearch/README.md) deploys the Migration Assistant on EKS, creates a self-managed Elasticsearch source and an Amazon OpenSearch Service domain or Serverless collection target, runs capture and replay, and shows how to observe it.
 
 See the [project wiki](https://github.com/opensearch-project/opensearch-migrations/wiki)
 to learn more about how to use the migration console and its workflow commands.
@@ -47,7 +48,7 @@ to learn more about how to use the migration console and its workflow commands.
 - `dev-tools`: Development utilities and API request templates.
 - `docs`: Project documentation and architecture diagrams.
 - `libraries`: Shared libraries used across the project.
-- [`test`](test/README.md): End-to-end testing scripts and configurations.
+- `test`: End-to-end testing scripts and configurations.
 - `transformation`: Data transformation utilities for migration processes.
 - [`dashboardsSanitizer`](dashboardsSanitizer/README.md): CLI tool for sanitizing dashboard configurations.
 - `testHelperFixtures`: Test utilities including HTTP client for testing.
@@ -58,7 +59,7 @@ The migration console CLI provides users with a centralized interface to execute
 - Controlling traffic replay
 - Monitoring migration progress through metrics
 - Handling snapshots and metadata
-- Integrating with various deployment environments (Docker locally, AWS ECS, EKS, K8s)
+- Integrating with Docker and Kubernetes deployment environments
 
 Users can interact with the migration process through the CLI, which orchestrates the different components of the migration toolkit to perform a seamless migration between Elasticsearch and OpenSearch clusters.
 
@@ -67,6 +68,10 @@ Users can interact with the migration process through the CLI, which orchestrate
 ```bash
 ./gradlew build
 ```
+
+Builds use Maven Central and the Gradle Plugin Portal by default. To use a shared
+dependency cache, including for Spotless and `buildSrc`, see
+[dependency repository configuration](jenkins/DEPENDENCY_CACHE.md#use-another-repository-manager).
 
 ## Running Tests
 

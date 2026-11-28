@@ -6,7 +6,14 @@ deployments, certificate provisioning is handled automatically by
 
 ## How it works
 
-When you configure `tls` in your proxy config, the migration workflow will:
+TLS is on by default. When a proxy's config has no `tls` block, the workflow gives it a
+cert-manager certificate from the built-in `migrations-ca` issuer, valid for `<proxy name>`,
+`<proxy name>.ma` and `<proxy name>.ma.svc.cluster.local` (plus `*.elb.<region>.amazonaws.com` on
+EKS, so clients can verify the load balancer's hostname), lasting 90 days and renewed 15 days before
+expiry. Set `tls.mode: "plaintext"` to run the proxy without TLS.
+
+For a certManager or existingSecret configuration, whether written or defaulted, the migration
+workflow will:
 
 1. Create a cert-manager `Certificate` resource referencing your chosen issuer
 2. Wait for the certificate to be issued and the TLS secret to be created
@@ -45,7 +52,9 @@ traffic:
 |---|---|---|
 | cert-manager | `certManager` | Workflow creates a Certificate resource and waits for it to be issued |
 | Existing secret | `existingSecret` | Workflow mounts a pre-existing K8s TLS secret (no cert-manager needed) |
-| No TLS | *(omit `tls`)* | Proxy runs without TLS |
+| No TLS | `plaintext` | Proxy runs without TLS |
+
+Omitting `tls` is the same as `certManager` with the built-in `migrations-ca` issuer (see above).
 
 For `existingSecret` mode:
 
@@ -163,6 +172,37 @@ from PEM files via CLI flags:
 
 The legacy `--sslConfigFile` flag (OpenSearch security plugin YAML format) is still
 supported for backward compatibility but is not recommended for new deployments.
+
+## TLS protocol versions
+
+When TLS is loaded from PEM files (`--sslCertChainFile`), the proxy accepts TLS 1.3 and
+TLS 1.2 from clients by default. TLS 1.1 and TLS 1.0 are not offered, regardless of the
+JVM's own security policy.
+
+In a workflow configuration, set `sslProtocols` under the proxy's `proxyConfig`. It
+defaults to `TLSv1.3,TLSv1.2`, and values other than the supported ones are rejected when
+the configuration is validated:
+
+```yaml
+proxyConfig:
+  listenPort: 9201
+  sslProtocols: "TLSv1.3,TLSv1.2"
+```
+
+When running the proxy directly, pass a comma-separated list to the command line:
+
+```
+--sslProtocols TLSv1.3,TLSv1.2,TLSv1.1
+```
+
+Supported values are `TLSv1.3`, `TLSv1.2`, `TLSv1.1` and `TLSv1`. Any other value, or an
+empty list, fails at startup. The proxy logs a warning when `TLSv1.1` or `TLSv1` is
+enabled.
+
+TLS 1.1 and TLS 1.0 are insecure and should only be enabled for clients that cannot be
+upgraded. The JVM also blocks them through the `jdk.tls.disabledAlgorithms` security
+property, so they only work if that property is relaxed as well, for example with a
+`java.security` override file passed using `-Djava.security.properties`.
 
 ## Sample configurations
 

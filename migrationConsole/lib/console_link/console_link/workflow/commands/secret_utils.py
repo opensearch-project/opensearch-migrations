@@ -45,6 +45,7 @@ def validate_and_find_secrets(raw_yaml: str) -> dict:
         the config that pass naming rules
       - ``invalidSecrets``: optional list of basic-auth secret names that fail
         naming rules
+      - ``azureSecrets``: optional list of Azure storage credential secret names
     """
     runner = ScriptRunner()
     result = runner.get_basic_creds_secrets_in_config(raw_yaml)
@@ -62,6 +63,8 @@ def process_secrets(secret_store: SecretStore, result: dict, interactive: bool =
     if invalid_secrets:
         raise click.ClickException(f"Invalidly named secret{'s' if len(invalid_secrets) > 1 else ''} found:"
                                    f" {invalid_secrets}")
+
+    _verify_azure_secrets(secret_store, result.get('azureSecrets') or [])
 
     valid_secrets = result.get('validSecrets', [])
     if not valid_secrets:
@@ -84,6 +87,40 @@ def verify_configured_secrets_exist(secret_store: SecretStore, raw_yaml: str) ->
     """
     result = validate_and_find_secrets(raw_yaml)
     process_secrets(secret_store, result, interactive=False)
+
+
+AZURE_CREDENTIAL_KEYS = frozenset({"accountKey", "sasToken"})
+
+
+def find_unusable_azure_secrets(secret_store: SecretStore, names):
+    """Return (missing, both): names that are absent or have neither key, and names that have both."""
+    missing, both = [], []
+    for name in sorted(set(names)):
+        present = AZURE_CREDENTIAL_KEYS & set(secret_store.get_secret_keys(name) or [])
+        if not present:
+            missing.append(name)
+        elif present == AZURE_CREDENTIAL_KEYS:
+            both.append(name)
+    return missing, both
+
+
+def _verify_azure_secrets(secret_store: SecretStore, names) -> None:
+    missing, both = find_unusable_azure_secrets(secret_store, names)
+    if missing:
+        raise click.ClickException(
+            f"Found {len(missing)} Azure storage credential secret{'s' if len(missing) > 1 else ''} "
+            f"that {'do' if len(missing) > 1 else 'does'} not exist or {'have' if len(missing) > 1 else 'has'} "
+            f"neither an 'accountKey' nor a 'sasToken' key:\n  " + "\n  ".join(missing) +
+            "\n\nCreate each one with `workflow configure credentials create --azure <name> --account-key` "
+            "(or `--sas-token`), or with `kubectl create secret generic <name> --from-literal=accountKey=<key>`."
+        )
+    if both:
+        # The migration tools accept one credential and fail at startup when given both.
+        raise click.ClickException(
+            f"Found {len(both)} Azure storage credential secret{'s' if len(both) > 1 else ''} "
+            f"with both an 'accountKey' and a 'sasToken' key:\n  " + "\n  ".join(both) +
+            "\n\nKeep only one of the two keys in each."
+        )
 
 
 def _notify_existing_secrets(existing, interactive: bool) -> None:
