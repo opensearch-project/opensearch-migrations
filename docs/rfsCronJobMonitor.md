@@ -2,7 +2,7 @@
 
 ## Objective
 
-Move RFS document-backfill monitoring, `SnapshotMigration` status commit, and RFS runtime cleanup out of the Argo workflow and into a Kubernetes `CronJob` owned by `SnapshotMigration`. After this change:
+Move RFS document-backfill monitoring, `SnapshotMigration` (SM) status commit, and RFS runtime cleanup out of the Argo workflow and into a Kubernetes `CronJob` owned by `SnapshotMigration`. After this change:
 
 - Workflow lifetime is decoupled from backfill duration. The workflow may exit (or die) while RFS keeps running.
 - A re-submitted workflow (e.g., after a Gated tuning approval) seamlessly inherits the in-flight backfill rather than restarting it.
@@ -67,7 +67,7 @@ The design rests on nine invariants. Each carries a one-line *why* tag identifyi
 
 | # | Invariant | Why |
 | --- | --- | --- |
-| INV-1 | The CronJob is the **sole writer** of `SM.status.{phase, configChecksum, checksumForReplayer}` for RFS-enabled migrations. The workflow never patches any of these three fields. (Metadata-only path keeps the workflow-side patch.) Patches are field-scoped (JSON patch `add` of those fields and `documentBackfill`, or JSON-merge before `status` exists); never full-status replacement. | Single committer; lets other controllers update other `status.*` subtrees safely. |
+| INV-1 | The CronJob is the **sole writer** of `SM.status.{phase, configChecksum, checksumForReplayer}` for RFS-enabled migrations. The workflow never patches any of these three fields. (Metadata-only path keeps the workflow-side patch.) Its patches touch only the status fields it owns (these three and `documentBackfill`) and leave the rest of `SM.status`, such as the `rfsSessionName` and `outputs` the workflow writes, alone; never a full-status replacement. | Single committer; lets other controllers update other `status.*` subtrees safely. |
 | INV-2 | The CronJob is the **sole application-level deleter** of session resources (RFS `Deployment`, coordinator `StatefulSet`/`Service`/`Secret`, the CronJob itself). Kubernetes garbage collection via `ownerReferences` cascade (when the SM is deleted) is the only other deletion path. | Avoids the workflow tearing down work the CronJob is still managing. |
 | INV-3 | Names are deterministic by `workloadIdentityChecksum` (INV-9). At most one of each session resource exists at any time. All apply paths use UPSERT semantics: try-create-then-patch+drain for the CronJob; `kubectl apply` (or server-side apply) for runtime resources. | Removes resource-multiplicity races; lets two workflow runs share one session. |
 | INV-4 | Every Job pod carries `WORKFLOW_UID`, `CONFIG_CHECKSUM`, and `CHECKSUM_FOR_REPLAYER` in its env, snapshotted at the moment its parent workflow last applied the CronJob. The Job script's first action is `GET cronjob`; if `metadata.labels[workflow-uid] != env.WORKFLOW_UID`, the script is **superseded** and exits 0 with no mutations. The supersession check happens before any mutating call. | A pod from a prior claim, surviving past drain, must self-arrest before mutating. |
@@ -539,7 +539,7 @@ The failed-document counts cover the whole SnapshotMigration. They are recompute
 
 If a poll can't count, the CronJob doesn't wait or fail: it keeps the previous count, whose `countedAt` stays older than `updatedAt`, and records `countError`. Counts only grow, so the kept count is a lower bound, and `workflow status` shows it as "at least N". The final status is held to a stricter rule: a backfill whose shards are all done but whose failures couldn't be counted reports `Running`, not `Completed`, so the CronJob doesn't commit it and tries again on its next run. Once counted, a positive count makes it `CompletedWithErrors`, with or without a failed document stream.
 
-The mapping from the console's JSON to this object is `rfsBackfillStatus.jq`. The CronJob, and the workflow's seed of the initial `Pending` value during CronJob apply, replace `documentBackfill` whole with a JSON patch (`rfsBackfillStatusLib.sh`), so no field outlives the refresh or the run that wrote it. The CronJob is the only writer after that seed. `workflow status` and `workflow manage` read it for RFS wait nodes instead of rerunning live checks.
+The mapping from the console's JSON to this object is `rfsBackfillStatus.jq`. The CronJob, and the workflow's seed of the initial `Pending` value during CronJob apply, replace `documentBackfill` whole with a JSON patch (`rfsBackfillStatusLib.sh`), so no field outlives the refresh or the run that wrote it. (A JSON patch can't add to `status` before it exists, so that first write is the equivalent merge patch, which has nothing to merge with.) The CronJob is the only writer after that seed. `workflow status` and `workflow manage` read it for RFS wait nodes instead of rerunning live checks.
 
 ## Workflow Wait
 
@@ -596,7 +596,7 @@ Organized by invariant.
 **INV-1, INV-2 (sole writer / sole deleter):**
 - RFS-enabled workflow path runs no `patchSnapshotMigrationCompleted` and no runtime delete.
 - Metadata-only path still runs the workflow-side `patchSnapshotMigrationCompleted`.
-- CronJob's `SM.status` patch touches only `phase`/`configChecksum`/`checksumForReplayer` and `documentBackfill`; never a full-status replacement. `documentBackfill` itself is replaced whole (JSON patch `add`, with a merge-patch fallback before `status` exists).
+- CronJob's `SM.status` patches touch only the fields it owns (`phase`, `configChecksum`, `checksumForReplayer`, `documentBackfill`) and leave the rest of `SM.status` (`rfsSessionName`, `outputs`, …, written by the workflow) alone. It replaces `documentBackfill` whole on every refresh, so nothing from an earlier refresh survives in it.
 - CronJob owner-ref points to `SnapshotMigration`; same for RFS Deployment and coordinator.
 
 **INV-3 (deterministic naming, UPSERT):**
