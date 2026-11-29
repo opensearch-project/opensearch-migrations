@@ -379,16 +379,14 @@ def get_detailed_status_obj(target_cluster: Cluster,
 
     # Counted after the progress queries, against the same copy, so a status that reports every shard
     # done includes the failures those shards' last work items committed.
-    try:
-        failures, count_error = get_failed_document_counts(target_cluster, index_to_check), None
-    except FailedDocumentCountUnavailable as e:
-        failures, count_error = None, str(e)
+    failure_fields = _failed_document_fields(target_cluster, index_to_check)
+    failed_documents = failure_fields.get("documents_failed")
 
     # finished: only if everything is done, take max completedAt
     finished_iso, percentage_completed, eta_ms, status = compute_dervived_values(
         target_cluster, index_to_check, counts.total, counts.completed, started_epoch, active_workers,
-        has_failed_documents, failed_documents=failures.total if failures else None,
-        failed_documents_counted=failures is not None)
+        has_failed_documents, failed_documents=failed_documents,
+        failed_documents_counted=failed_documents is not None)
 
     return BackfillOverallStatus(
         status=status,
@@ -400,11 +398,7 @@ def get_detailed_status_obj(target_cluster: Cluster,
         shard_complete=counts.completed,
         shard_in_progress=counts.in_progress,
         shard_waiting=counts.unclaimed,
-        documents_failed=failures.total if failures else None,
-        documents_failed_non_retryable=failures.non_retryable if failures else None,
-        documents_failed_retries_exhausted=failures.retries_exhausted if failures else None,
-        shards_with_failures=failures.shards if failures else None,
-        failed_documents_count_error=count_error,
+        **failure_fields,
     )
 
 
@@ -417,32 +411,32 @@ def compute_dervived_values(target_cluster, index_to_check, total, completed, st
     stream is configured. ``failed_documents_counted`` is False when that count couldn't be read."""
     # Consider it completed if there's nothing to do (total = 0) or we've completed all shards
     if total == 0 or (total > 0 and completed >= total):
-        max_completed_epoch = _get_max_completed_epoch(target_cluster, index_to_check)
-        finished_iso = (
-            datetime.fromtimestamp(max_completed_epoch, tz=timezone.utc).isoformat()
-            if max_completed_epoch
-            else datetime.now(timezone.utc).isoformat()
-        )
-        percentage_completed = 100.0
-        eta_ms = None
         if not failed_documents_counted:
             # Every shard is done, but whether it finished with errors isn't known yet. Report it still running,
             # so nothing records it finished (the RFS monitor commits only Completed/CompletedWithErrors).
-            return None, percentage_completed, eta_ms, StepStateWithPause.RUNNING
-        # Only a definite True or a positive count downgrades to CompletedWithErrors; None means not consulted.
-        status = (StepStateWithPause.COMPLETED_WITH_ERRORS
-                  if has_failed_documents is True or (failed_documents or 0) > 0
-                  else StepStateWithPause.COMPLETED)
-    else:
-        finished_iso = None
-        percentage_completed = (completed / total * 100.0) if total > 0 else 0.0
-        if active_workers:
-            eta_ms = _estimate_eta_ms_from_shards(started_epoch, percentage_completed)
-            status = StepStateWithPause.RUNNING
-        else:
-            eta_ms = None
-            status = StepStateWithPause.PAUSED
-    return finished_iso, percentage_completed, eta_ms, status
+            return None, 100.0, None, StepStateWithPause.RUNNING
+        return (_finished_iso(target_cluster, index_to_check), 100.0, None,
+                _finished_status(has_failed_documents, failed_documents))
+    percentage_completed = (completed / total * 100.0) if total > 0 else 0.0
+    if not active_workers:
+        return None, percentage_completed, None, StepStateWithPause.PAUSED
+    return (None, percentage_completed, _estimate_eta_ms_from_shards(started_epoch, percentage_completed),
+            StepStateWithPause.RUNNING)
+
+
+def _finished_iso(target_cluster, index_to_check) -> str:
+    """When the last shard completed, or now if no shard records it."""
+    max_completed_epoch = _get_max_completed_epoch(target_cluster, index_to_check)
+    finished = (datetime.fromtimestamp(max_completed_epoch, tz=timezone.utc) if max_completed_epoch
+                else datetime.now(timezone.utc))
+    return finished.isoformat()
+
+
+def _finished_status(has_failed_documents: Optional[bool], failed_documents: Optional[int]) -> StepStateWithPause:
+    # Only a definite True or a positive count downgrades to CompletedWithErrors; None means not consulted.
+    if has_failed_documents is True or (failed_documents or 0) > 0:
+        return StepStateWithPause.COMPLETED_WITH_ERRORS
+    return StepStateWithPause.COMPLETED
 
 
 # Each work item RFS commits records, under committed_metrics, the documents it gave up on. A work item
@@ -484,6 +478,18 @@ def get_failed_document_counts(cluster: Cluster, index_name: str) -> FailedDocum
     return FailedDocumentCounts(non_retryable=_sum_value(totals, "non_retryable"),
                                 retries_exhausted=_sum_value(totals, "retries_exhausted"),
                                 shards=shards)
+
+
+def _failed_document_fields(cluster: Cluster, index_name: str) -> dict:
+    """BackfillOverallStatus's failed-document fields: the counts, or, when they couldn't be taken, only why."""
+    try:
+        failures = get_failed_document_counts(cluster, index_name)
+    except FailedDocumentCountUnavailable as e:
+        return {"failed_documents_count_error": str(e)}
+    return {"documents_failed": failures.total,
+            "documents_failed_non_retryable": failures.non_retryable,
+            "documents_failed_retries_exhausted": failures.retries_exhausted,
+            "shards_with_failures": failures.shards}
 
 
 def _refresh_working_state(cluster: Cluster, index_name: str) -> None:

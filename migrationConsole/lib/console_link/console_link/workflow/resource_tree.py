@@ -498,8 +498,9 @@ def _format_failed_documents(backfill: Dict[str, Any]):
         details.extend(_format_failed_shards(failures))
     if error:
         details.append(f"couldn't count failed documents at {backfill.get('updatedAt')}: {error}")
-    part = (f"failed at least {failed}" if as_of else f"failed {failed}") if failed > 0 else None
-    return part, details
+    if failed <= 0:
+        return None, details
+    return (f"failed at least {failed}" if as_of else f"failed {failed}"), details
 
 
 def _format_failed_shards(failures: Dict[str, Any]) -> List[str]:
