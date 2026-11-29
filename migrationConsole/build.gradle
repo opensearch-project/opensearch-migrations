@@ -21,7 +21,7 @@ def workflowTemplatesP = orchestrationP.dir("packages/migration-workflow-templat
 def argoWorkflowBuildersP = orchestrationP.dir("packages/argo-workflow-builders")
 def schemasP           = orchestrationP.dir("packages/schemas")
 def cloudWatchDashboardsP = rootProject.layout.projectDirectory.dir(
-        "deployment/k8s/charts/aggregates/migrationAssistantWithArgo/files/cloudwatch-dashboards")
+        "deployment/k8s/build/helm-staging/migrationAssistantWithArgo/files/cloudwatch-dashboards")
 def configProcessorStagingP =
         layout.buildDirectory.dir("dockerContext/nodeStaging/configProcessor")
 def workflowTemplatesStagingP =
@@ -119,6 +119,7 @@ tasks.register('typeCheckWorkflowTemplates', NpmTask) {
 }
 
 tasks.register('testWorkflowTemplates', NpmTask) {
+    dependsOn ':deployment:k8s:stageMigrationAssistantHelmChart'
     description = 'Check the workflow templates from their TypeScript definitions'
     workingDir = workflowTemplatesP.asFile
     args = ['run', 'test-all']

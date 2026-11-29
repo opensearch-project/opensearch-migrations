@@ -106,13 +106,6 @@ tasks.register('testCaptureReplayGamedayScript', Exec) {
     commandLine 'bash', layout.projectDirectory.file('scripts/capture-replay-gameday.sh').asFile, 'self-test'
 }
 
-tasks.register('test', Exec) {
-    description = 'Runs the Kubernetes deployment helper unit tests'
-    group = 'verification'
-    workingDir layout.projectDirectory
-    commandLine 'python3', '-m', 'unittest', 'discover', '-s', 'scripts/tests', '-p', 'test_*.py', '-v'
-}
-
 // The verification tasks below render the chart with `helm template`. Rather than requiring a local install, resolve
 // a pinned Helm release through Gradle, as the node plugin does for Node, so it is downloaded once into the Gradle
 // cache and works offline afterward. The version matches migrationConsole/Dockerfile, whose Jobs run the chart.
@@ -170,6 +163,15 @@ tasks.register('installHelmClient', Sync) {
     into helmClientDir
 }
 
+tasks.register('test', Exec) {
+    description = 'Runs the Kubernetes deployment helper unit tests'
+    group = 'verification'
+    dependsOn 'installHelmClient', 'stageMigrationAssistantHelmChart'
+    environment 'HELM', helmExecutable.get().asFile
+    workingDir layout.projectDirectory
+    commandLine 'python3', '-m', 'unittest', 'discover', '-s', 'scripts/tests', '-p', 'test_*.py', '-v'
+}
+
 tasks.register('verifyCaptureReplayObservability', Exec) {
     description = 'Smoke-tests Grafana and ACK dashboard wiring through the Helm chart'
     group = 'verification'
@@ -178,11 +180,11 @@ tasks.register('verifyCaptureReplayObservability', Exec) {
             layout.projectDirectory.file(
                     'scripts/verify-capture-replay-observability.py'
             ).asFile,
-            chartSourceDir.asFile,
+            stagedChartDirProvider.get().asFile,
             '--helm',
             helmExecutable.get().asFile
     )
-    dependsOn 'installHelmClient'
+    dependsOn 'installHelmClient', 'stageMigrationAssistantHelmChart'
 }
 
 tasks.register('verifyKafkaObservability', Exec) {
@@ -191,11 +193,11 @@ tasks.register('verifyKafkaObservability', Exec) {
     commandLine(
             'python3',
             layout.projectDirectory.file('scripts/verify-kafka-observability.py').asFile,
-            chartSourceDir.asFile,
+            stagedChartDirProvider.get().asFile,
             '--helm',
             helmExecutable.get().asFile
     )
-    dependsOn 'installHelmClient'
+    dependsOn 'installHelmClient', 'stageMigrationAssistantHelmChart'
 }
 
 tasks.register('verifyHelmUninstallTeardown', Exec) {
@@ -204,11 +206,11 @@ tasks.register('verifyHelmUninstallTeardown', Exec) {
     commandLine(
             'python3',
             layout.projectDirectory.file('scripts/verify-helm-uninstall-teardown.py').asFile,
-            chartSourceDir.asFile,
+            stagedChartDirProvider.get().asFile,
             '--helm',
             helmExecutable.get().asFile
     )
-    dependsOn 'installHelmClient'
+    dependsOn 'installHelmClient', 'stageMigrationAssistantHelmChart'
 }
 
 tasks.register('verifyWorkloadZoneSpread', Exec) {
@@ -217,11 +219,11 @@ tasks.register('verifyWorkloadZoneSpread', Exec) {
     commandLine(
             'python3',
             layout.projectDirectory.file('scripts/verify-workload-zone-spread.py').asFile,
-            chartSourceDir.asFile,
+            stagedChartDirProvider.get().asFile,
             '--helm',
             helmExecutable.get().asFile
     )
-    dependsOn 'installHelmClient'
+    dependsOn 'installHelmClient', 'stageMigrationAssistantHelmChart'
 }
 
 tasks.register('verifyAzureMonitorLogs', Exec) {
@@ -230,11 +232,11 @@ tasks.register('verifyAzureMonitorLogs', Exec) {
     commandLine(
             'python3',
             layout.projectDirectory.file('scripts/verify-azure-monitor-logs.py').asFile,
-            chartSourceDir.asFile,
+            stagedChartDirProvider.get().asFile,
             '--helm',
             helmExecutable.get().asFile
     )
-    dependsOn 'installHelmClient'
+    dependsOn 'installHelmClient', 'stageMigrationAssistantHelmChart'
 }
 
 tasks.register('verifyStrimziCrdUpgrade', Exec) {
@@ -243,11 +245,11 @@ tasks.register('verifyStrimziCrdUpgrade', Exec) {
     commandLine(
             'python3',
             layout.projectDirectory.file('scripts/verify-strimzi-crd-upgrade.py').asFile,
-            chartSourceDir.asFile,
+            stagedChartDirProvider.get().asFile,
             '--helm',
             helmExecutable.get().asFile
     )
-    dependsOn 'installHelmClient'
+    dependsOn 'installHelmClient', 'stageMigrationAssistantHelmChart'
 }
 
 tasks.register('verifyFluentBitPipeline', Exec) {
@@ -256,11 +258,11 @@ tasks.register('verifyFluentBitPipeline', Exec) {
     commandLine(
             'python3',
             layout.projectDirectory.file('scripts/verify-fluent-bit-pipeline.py').asFile,
-            chartSourceDir.asFile,
+            stagedChartDirProvider.get().asFile,
             '--helm',
             helmExecutable.get().asFile
     )
-    dependsOn 'installHelmClient'
+    dependsOn 'installHelmClient', 'stageMigrationAssistantHelmChart'
 }
 
 tasks.named('check') {
