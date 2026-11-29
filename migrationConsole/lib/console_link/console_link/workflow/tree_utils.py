@@ -632,8 +632,6 @@ def get_node_phase(node: dict) -> str:
 
 
 def _format_number(value: Any) -> Optional[str]:
-    """A count or percentage as status text: whole numbers in full (``:g`` would print 1234567 as
-    1.23457e+06), anything else to at most four decimal places."""
     if isinstance(value, bool) or value is None:
         return None
     if isinstance(value, float) and value.is_integer():

@@ -126,8 +126,6 @@ class _RecordingCluster:
                       "_shards": {"failed": 0}}
         elif "max_completed" in aggs:
             result = {"aggregations": {"max_completed": {"value": 1700000000}}}
-        elif "_mapping" in path:
-            result = {}
         else:
             result = {"hits": {"total": {"value": 1}, "hits": [{"_source": {"completedAt": 1700000000}}]},
                       "_source": {"completedAt": 1700000000}}

@@ -140,6 +140,22 @@ public abstract class OpenSearchWorkCoordinator implements IWorkCoordinator {
     public static final String SUCCESSOR_ITEMS_FIELD_NAME = "successor_items";
     public static final String SUCCESSOR_ITEM_DELIMITER = ",";
 
+    /**
+     * The {@value #COMMITTED_METRICS_FIELD_NAME} fields that are searched, not just read back: the migration
+     * console sums each work item's failed documents and groups them by index and shard. Explicit so their types
+     * don't depend on the first value dynamic mapping sees; the rest of the committed metrics stays dynamic.
+     */
+    protected static final String COMMITTED_METRICS_MAPPING = "\"" + COMMITTED_METRICS_FIELD_NAME + "\": {\n"
+        + "  \"properties\": {\n"
+        + "    \"" + INDEX_NAME_FIELD_NAME + "\": { \"type\": \"keyword\" },\n"
+        + "    \"shardNumber\": { \"type\": \"integer\" },\n"
+        + "    \"metrics\": { \"properties\": { \"failures\": { \"properties\": {\n"
+        + "      \"nonRetryable\": { \"type\": \"long\" },\n"
+        + "      \"retryableExhausted\": { \"type\": \"long\" }\n"
+        + "    } } } }\n"
+        + "  }\n"
+        + "}\n";
+
     public static final int CREATED_RESPONSE_CODE = 201;
     public static final int CONFLICT_RESPONSE_CODE = 409;
 

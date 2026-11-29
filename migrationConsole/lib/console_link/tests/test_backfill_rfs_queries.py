@@ -23,7 +23,8 @@ TEST_VERSION = Version("OPENSEARCH", 2, 19, 1)
 
 
 def create_working_state_index(cluster: Cluster):
-    """Create the migrations working state index with appropriate mappings."""
+    """Create the migrations working state index with the mappings RFS gives it
+    (OpenSearchWorkCoordinator_OS_2_11.getCoordinationIndexSettingsBody)."""
     mapping = {
         "mappings": {
             "properties": {
@@ -31,7 +32,13 @@ def create_working_state_index(cluster: Cluster):
                 "completedAt": {"type": "long"},
                 "leaseHolderId": {"type": "keyword", "norms": False},
                 "successor_items": {"type": "keyword", "norms": False},
-                "status": {"type": "keyword", "norms": False}
+                "status": {"type": "keyword", "norms": False},
+                "committed_metrics": {"properties": {
+                    "indexName": {"type": "keyword"},
+                    "shardNumber": {"type": "integer"},
+                    "metrics": {"properties": {"failures": {"properties": {
+                        "nonRetryable": {"type": "long"},
+                        "retryableExhausted": {"type": "long"}}}}}}}
             }
         },
         "settings": {
@@ -359,16 +366,9 @@ def create_working_state_with_failures(cluster: Cluster):
 
 @pytest.mark.slow
 @pytest.mark.parametrize("env_with_cluster", [TEST_VERSION], indirect=True)
-@pytest.mark.parametrize("index_name_mapping", [None, {"type": "keyword"}], ids=["dynamic", "keyword"])
-def test_get_detailed_status_obj_sums_failed_documents_from_work_items(env_with_cluster: Environment,
-                                                                       index_name_mapping):
-    # The index name is aggregatable either way it can be mapped: dynamically (text + .keyword) or as keyword.
+def test_get_detailed_status_obj_sums_failed_documents_from_work_items(env_with_cluster: Environment):
     target_cluster = env_with_cluster.target_cluster
     create_working_state_index(target_cluster)
-    if index_name_mapping:
-        target_cluster.call_api(f"/{WORKING_STATE_INDEX}/_mapping", HttpMethod.PUT, data=json.dumps(
-            {"properties": {"committed_metrics": {"properties": {"indexName": index_name_mapping}}}}),
-            headers={"Content-Type": "application/json"})
     create_working_state_with_failures(target_cluster)
     # A shard still in flight: nothing committed yet, so nothing counted.
     put_work_item(target_cluster, "idx-b", 1, 0, 0, completed=False)

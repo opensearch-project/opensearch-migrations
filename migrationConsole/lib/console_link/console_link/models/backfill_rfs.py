@@ -523,34 +523,9 @@ def _sum_value(aggregations: dict, name: str) -> int:
     return int((aggregations.get(name) or {}).get("value") or 0)
 
 
-def _index_name_term_field(cluster: Cluster, index_name: str) -> Optional[str]:
-    """The aggregatable field holding a work item's index name. It's mapped dynamically, so it's text with a
-    .keyword subfield unless a template mapped it as keyword; None until some work item has committed."""
-    field = "committed_metrics.indexName"
-    response = cluster.call_api(f"/{index_name}/_mapping/field/{field},{field}.keyword").json()
-    types = {}
-
-    def collect(node):
-        if isinstance(node, dict):
-            for key, value in node.items():
-                if key in (field, f"{field}.keyword") and isinstance(value, dict):
-                    types[key] = next(iter((value.get("mapping") or {}).values()), {}).get("type")
-                else:
-                    collect(value)
-    collect(response)
-    if types.get(field) == "keyword":
-        return field
-    if types.get(f"{field}.keyword") == "keyword":
-        return f"{field}.keyword"
-    return None
-
-
 def _shards_with_failures(cluster: Cluster, index_name: str) -> List[ShardFailedDocuments]:
     """Every shard with a failed document, most failures first. Only work items that failed something are
     grouped, so this stays small however many shards the migration has."""
-    index_field = _index_name_term_field(cluster, index_name)
-    if index_field is None:
-        return []
     query = {"bool": {"should": [{"range": {f"{FAILURE_METRICS}.nonRetryable": {"gt": 0}}},
                                  {"range": {f"{FAILURE_METRICS}.retryableExhausted": {"gt": 0}}}],
                       "minimum_should_match": 1}}
@@ -558,7 +533,7 @@ def _shards_with_failures(cluster: Cluster, index_name: str) -> List[ShardFailed
     after_key = None
     while True:
         composite = {"size": FAILED_SHARDS_PAGE_SIZE,
-                     "sources": [{"index": {"terms": {"field": index_field}}},
+                     "sources": [{"index": {"terms": {"field": "committed_metrics.indexName"}}},
                                  {"shard": {"terms": {"field": "committed_metrics.shardNumber"}}}]}
         if after_key:
             composite["after"] = after_key
