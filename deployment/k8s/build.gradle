@@ -15,45 +15,37 @@ def helmChartVersionProvider = providers.environmentVariable('HELM_CHART_VERSION
         .orElse(provider { project.version.toString() })
 
 def chartSourceDir = layout.projectDirectory.dir('charts/aggregates/migrationAssistantWithArgo')
+def generatedDashboards = layout.buildDirectory.dir('generated/helm-dashboards')
 def stagedChartDirProvider = layout.buildDirectory.dir('helm-staging/migrationAssistantWithArgo')
 def packagedChartDirProvider = layout.buildDirectory.dir('helm-package-staging/migration-assistant')
 def helmPackageDirProvider = layout.buildDirectory.dir('helm-package')
 def cfnTemplatesDir = rootProject.layout.projectDirectory.dir('deployment/migration-assistant-solution/cdk.out-minified')
 
-tasks.register('stageMigrationAssistantHelmChart', Sync) {
-    description = 'Stage the Migration Assistant Helm chart with release-only distribution assets'
+def generateHelmDashboards = tasks.register('generateHelmDashboards', Exec) {
+    description = 'Generate the CloudWatch and Grafana dashboards for the Helm chart'
     group = 'helm'
-    dependsOn ':deployment:migration-assistant-solution:cdkSynthMinified'
+    inputs.files(fileTree('scripts') { include 'generate-*.py', 'generate-helm-dashboards.sh' })
+    outputs.dir generatedDashboards
+    commandLine 'bash', 'scripts/generate-helm-dashboards.sh', generatedDashboards.get().asFile
+}
 
+tasks.register('stageMigrationAssistantHelmChart', Sync) {
+    description = 'Build the installable Migration Assistant Helm chart with its dashboards'
+    group = 'helm'
     into stagedChartDirProvider
 
     from(chartSourceDir) {
         exclude 'infra/cfn/**'
+        rename 'Chart.yaml.in', 'Chart.yaml'
     }
-    from(cfnTemplatesDir) {
-        include '*-eks.template.json'
-        into 'infra/cfn'
-    }
-    doLast {
-        def stagedDir = stagedChartDirProvider.get().asFile
-        def cfnFiles = fileTree(new File(stagedDir, 'infra/cfn')) {
-            include '*-eks.template.json'
-        }.files
-        if (cfnFiles.size() < 2) {
-            throw new GradleException("expected EKS CFN templates in ${new File(stagedDir, 'infra/cfn')}, found ${cfnFiles.size()}")
-        }
-        def mirrorManifest = new File(stagedDir, 'infra/mirror/private-ecr-manifest.yaml')
-        if (!mirrorManifest.isFile()) {
-            throw new GradleException("missing ECR mirror manifest in staged chart: ${mirrorManifest}")
-        }
-    }
+    from(generateHelmDashboards)
 }
 
 tasks.register('stageMigrationAssistantHelmPackage', Sync) {
-    description = 'Stage the Migration Assistant Helm chart with release chart metadata'
+    description = 'Stage the Migration Assistant Helm chart with release metadata and bootstrap templates'
     group = 'helm'
-    dependsOn 'stageMigrationAssistantHelmChart'
-
+    dependsOn 'stageMigrationAssistantHelmChart', ':deployment:migration-assistant-solution:cdkSynthMinified'
+    inputs.property 'chartVersion', helmChartVersionProvider
     into packagedChartDirProvider
 
     from(stagedChartDirProvider) {
@@ -68,6 +60,23 @@ tasks.register('stageMigrationAssistantHelmPackage', Sync) {
                 return "appVersion: \"${helmChartVersionProvider.get()}\""
             }
             return line
+        }
+    }
+    from(cfnTemplatesDir) {
+        include '*-eks.template.json'
+        into 'infra/cfn'
+    }
+    doLast {
+        def stagedDir = packagedChartDirProvider.get().asFile
+        def cfnFiles = fileTree(new File(stagedDir, 'infra/cfn')) {
+            include '*-eks.template.json'
+        }.files
+        if (cfnFiles.size() < 2) {
+            throw new GradleException("expected EKS CFN templates in ${new File(stagedDir, 'infra/cfn')}, found ${cfnFiles.size()}")
+        }
+        def mirrorManifest = new File(stagedDir, 'infra/mirror/private-ecr-manifest.yaml')
+        if (!mirrorManifest.isFile()) {
+            throw new GradleException("missing ECR mirror manifest in staged chart: ${mirrorManifest}")
         }
     }
 }
