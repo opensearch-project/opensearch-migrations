@@ -148,7 +148,13 @@ def k6Entry = [
     // through rather than naming a mirror here; empty is identical to unset, which is the Go
     // default. Networks that block proxy.golang.org set GOPROXY in the environment instead.
     buildArgs: [
-        GOPROXY: System.getenv("GOPROXY") ?: ""
+        GOPROXY: System.getenv("GOPROXY") ?: "",
+        BUILDER_IMAGE: ptc.rewrite(
+            "docker.io/grafana/xk6:1.5.1@sha256:d1a2b492dd587d3d6e16bae37ec13ee7cbe2d6de89a700965ec4f453ee4d8c4f"
+        ),
+        RUNTIME_IMAGE: ptc.rewrite(
+            "docker.io/grafana/k6:2.4.0@sha256:d41bb79cd8de5a7ad619b53570e3712633e8bff0937010a5c6c57a4747e7a276"
+        )
     ]
 ]
 
