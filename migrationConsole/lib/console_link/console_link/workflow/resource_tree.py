@@ -8,7 +8,8 @@ from rich.tree import Tree
 
 from .commands.crd_utils import list_migration_resources_full
 from .tree_utils import (
-    failed_count_as_of, get_node_input_parameter, get_step_rich_label, is_approval_node, get_node_phase,
+    failed_count_as_of, failed_documents_part, get_node_input_parameter, get_step_rich_label, is_approval_node,
+    get_node_phase,
 )
 
 
@@ -498,9 +499,7 @@ def _format_failed_documents(backfill: Dict[str, Any]):
         details.extend(_format_failed_shards(failures))
     if error:
         details.append(f"couldn't count failed documents at {backfill.get('updatedAt')}: {error}")
-    if failed <= 0:
-        return None, details
-    return (f"failed at least {failed}" if as_of else f"failed {failed}"), details
+    return failed_documents_part(backfill), details
 
 
 def _format_failed_shards(failures: Dict[str, Any]) -> List[str]:

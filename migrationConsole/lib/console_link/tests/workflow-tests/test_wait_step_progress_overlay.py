@@ -44,7 +44,7 @@ CR_STATUS = {
                     'dataProcessed': '12.3', 'dataProcessedUnit': 'mb', 'eta': '0h 1m 0s'}}}},
 }
 EXPECTED_TEXT = {
-    'SnapshotMigration': ['RFS: Running (50%, shards 2/4, in progress 1, waiting 1, failed 3)',
+    'SnapshotMigration': ['RFS: Running (50%, shards 2/4, in progress 1, waiting 1, failed docs 3)',
                           'updated 2026-05-14T10:05:00Z'],
     'DataSnapshot': ['Snapshot: Running (shards 2/4', 'failed 0, data 12.3 mb, ETA 0h 1m 0s)',
                      'updated 2026-05-14T10:05:00Z'],

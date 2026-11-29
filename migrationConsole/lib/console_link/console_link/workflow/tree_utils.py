@@ -652,6 +652,17 @@ def failed_count_as_of(backfill: Dict[str, Any]) -> Optional[str]:
     return counted_at if counted_at and counted_at != backfill.get('updatedAt') else None
 
 
+def failed_documents_part(backfill: Dict[str, Any]) -> Optional[str]:
+    """The failed-document count for a one-line backfill status, named as documents since the counts around it
+    are shards: "failed docs 3", or "failed docs at least 3" for a count kept from an earlier refresh. None
+    when there are none, or none were counted."""
+    failed = ((backfill.get('summary') or {}).get('documentsFailed')) or 0
+    if failed <= 0:
+        return None
+    at_least = "at least " if failed_count_as_of(backfill) else ""
+    return f"failed docs {at_least}{_format_number(failed)}"
+
+
 def _format_snapshot_migration_backfill_status(status: Dict[str, Any]) -> Optional[str]:
     summary = status.get('summary') if isinstance(status.get('summary'), dict) else {}
     phase = status.get('phase') or status.get('status')
@@ -676,9 +687,9 @@ def _format_snapshot_migration_backfill_status(status: Dict[str, Any]) -> Option
     if shards_waiting is not None:
         details.append(f"waiting {shards_waiting}")
 
-    if (summary.get('documentsFailed') or 0) > 0:
-        at_least = "at least " if failed_count_as_of(status) else ""
-        details.append(f"failed {at_least}{_format_number(summary['documentsFailed'])}")
+    failed_documents = failed_documents_part(status)
+    if failed_documents:
+        details.append(failed_documents)
 
     parts = [str(phase)] if phase else []
     if details:

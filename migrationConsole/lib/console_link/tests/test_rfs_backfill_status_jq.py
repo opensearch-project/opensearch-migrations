@@ -149,10 +149,10 @@ def test_views_mark_a_carried_count_as_a_lower_bound_and_say_why():
 
     summary, details = format_live_status(resource)
 
-    assert summary == "Backfill status: 60%, shards 3/5, failed at least 5"
+    assert summary == "Backfill status: 60%, shards 3/5, failed docs at least 5"
     assert f"failed documents: at least 5 as of {EARLIER} (non-retryable 5, retries exhausted 0)" in details
     assert f"couldn't count failed documents at {NOW}: ConnectionError: coordinator unreachable" in details
-    assert "failed at least 5)" in _format_snapshot_migration_backfill_status(backfill)
+    assert "failed docs at least 5)" in _format_snapshot_migration_backfill_status(backfill)
 
 
 def test_views_say_the_count_is_missing_rather_than_zero_before_any_count():
@@ -188,14 +188,14 @@ def test_both_views_show_the_failed_documents_the_monitor_writes():
 
     summary, details = format_live_status(resource)
 
-    assert summary == "Backfill status: 40%, shards 20/50, failed 319"
+    assert summary == "Backfill status: 40%, shards 20/50, failed docs 319"
     assert "failed documents: 319 (non-retryable 319, retries exhausted 0)" in details
     shard_lines = [d for d in details if d.startswith("failed in ")]
     assert (len(shard_lines), shard_lines[0], shard_lines[-1]) == (
         20, "failed in logs shard 0: 25", "failed in logs shard 19: 6")
     assert "... and 2 more shards with failures (console backfill status --deep-check lists them)" in details
     assert "failed document stream: s3://bucket/prefix/session=abc/" in details
-    assert "failed 319)" in _format_snapshot_migration_backfill_status(backfill)
+    assert "failed docs 319)" in _format_snapshot_migration_backfill_status(backfill)
 
 
 def test_both_views_show_large_counts_in_full():
@@ -211,8 +211,8 @@ def test_both_views_show_large_counts_in_full():
     resource = ResourceNode(name="sm-0", plural="snapshotmigrations", phase="Running", depends_on=[], spec={},
                             status={"documentBackfill": backfill})
 
-    assert format_live_status(resource)[0] == "Backfill status: 33%, shards 1000000/3000000, failed 1234567"
-    assert "(33.3333%, shards 1000000/3000000, in progress 0, waiting 0, failed 1234567)" in (
+    assert format_live_status(resource)[0] == "Backfill status: 33%, shards 1000000/3000000, failed docs 1234567"
+    assert "(33.3333%, shards 1000000/3000000, in progress 0, waiting 0, failed docs 1234567)" in (
         _format_snapshot_migration_backfill_status(backfill))
 
 
