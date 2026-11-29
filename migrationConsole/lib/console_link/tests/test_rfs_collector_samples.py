@@ -1,7 +1,10 @@
-"""Run with RFS_TEST_COLLECTOR=1 to exercise the chart's processors and EMF exporter in Docker."""
+"""Verify RFS resource rules and, with RFS_TEST_COLLECTOR=1, the chart's ADOT processors in Docker."""
+import base64
 import json
 import os
+import re
 import runpy
+import shutil
 import subprocess
 import time
 import urllib.error
@@ -14,7 +17,6 @@ import yaml
 
 REPO = Path(__file__).resolve().parents[4]
 CHART = REPO / "deployment/k8s/charts/aggregates/migrationAssistantWithArgo"
-GIB = 2 ** 30
 
 
 def attributes(labels):
@@ -28,7 +30,7 @@ def payload(metrics, writer=None):
 
 
 @pytest.mark.skipif(os.environ.get("RFS_TEST_COLLECTOR") != "1", reason="requires Docker and the chart's ADOT image")
-def test_fleet_snapshot_and_simultaneous_counter_writers(tmp_path):
+def test_tier_sweeps_and_simultaneous_counter_writers(tmp_path):
     source = yaml.safe_load(yaml.safe_load((CHART / "valuesEks.yaml").read_text())["metrics"]["collectorConfig"])
     image = yaml.safe_load((CHART / "values.yaml").read_text())["otelCollectorImage"]
     # Exercise the same filter, batch and EMF exporter as the deployed collector.
@@ -76,10 +78,6 @@ def test_fleet_snapshot_and_simultaneous_counter_writers(tmp_path):
         bindings_by_port = published_ports()
         wait_for_receiver()
         started = time.time_ns()
-        sampler = runpy.run_path(str(CHART / "files/metrics/rfs_fleet_resources.py"))
-        data = sampler["payload"](started // 10**9, [{("Workers", "12"): 2, ("MemoryUsed", "12"): 3 * GIB}],
-                                  {"0"}, "ma")
-        post("rfs-tier", data["resourceMetrics"])
         sweep = REPO / "orchestrationSpecs/packages/migration-workflow-templates/resources/scripts/rfsTierSweep.py"
         build_sweep = runpy.run_path(str(sweep))["build_fleet_metrics_payload"]
         for migration, desired in [("first", 4), ("second", 2)]:
@@ -112,8 +110,6 @@ def test_fleet_snapshot_and_simultaneous_counter_writers(tmp_path):
             labels["tier"] = "12"
             return [e[name] for e in events if name in e and all(e.get(k) == v for k, v in labels.items())]
 
-        assert values("rfsFleetWorkers") == [2]
-        assert values("rfsFleetMemoryUsed") == [3 * GIB]
         assert values("tierReplicasDesired", migration="first") == [4]
         assert values("tierReplicasDesired", migration="second") == [2]
         assert sum(values("workItemsEscalated")) == 5
@@ -121,39 +117,17 @@ def test_fleet_snapshot_and_simultaneous_counter_writers(tmp_path):
         subprocess.run(["docker", "rm", "-f", container], check=True, stdout=subprocess.DEVNULL)
 
 
-def test_churn_keeps_fresh_workers_and_reports_unmeasured_limits():
-    sampler = runpy.run_path(str(CHART / 'files/metrics/rfs_fleet_resources.py'))
-    stamp = '2026-01-01T00:01:00Z'
-    now = sampler['timestamp'](stamp)
-    worker = sampler['Worker']
-    limits = {'memory': '4Gi', 'cpu': '1500m'}
-    running = [worker('present', '0', 'node', now - 120, None, limits),
-               worker('restarted', '1', 'node', now - 3, now - 5, limits),
-               worker('new', '2', 'node', now - 1, None, limits)]
-    summary = {'startTime': '2025-12-31T23:58:59Z',
-               'memory': {'time': stamp, 'workingSetBytes': GIB},
-               'cpu': {'time': stamp, 'usageNanoCores': 0}}
-    stats = {uid: summary for uid in ['present', 'restarted', 'already-stopped']}
-    points = sampler['measure'](running, stats, now)
-    assert points['MemoryUsed', '0'] == GIB
-    assert points['MemoryUnused', None] == 3 * GIB
-    assert points['MemoryAwaitingSample', None] == 8 * GIB
-    assert points['CpuUnused', None] == 1.5
-    assert points['CpuMissingWorkers', None] == 2
-    assert points['Workers', '1'] == 1
-    assert not sampler['measure']([], stats, now)
-    assert sampler['fresh_usage'](summary, 'memory', 'workingSetBytes', running[0], now + 61) is None
-
-    tiers = {'0'}
-
-    def values(snapshots):
-        data = sampler['payload'](int(now), snapshots, tiers, 'ma')['resourceMetrics'][0]['scopeMetrics'][0]
-        return {(m['name'], tuple(a['value']['stringValue'] for a in d['attributes'])): d['asDouble']
-                for m in data['metrics'] for d in m['gauge']['dataPoints']}
-    snapshot = values([{}, {}, points, {}])
-    assert snapshot['rfsFleetCensusSamples', ('ma',)] == 4
-    assert snapshot['rfsFleetMemoryUsed', ('ma', '0')] == GIB / 4
-    assert snapshot['rfsFleetWorkers', ('ma', '2')] == 0.25
-    idle = values([{}, {}, {}, {}])
-    assert idle['rfsFleetWorkers', ('ma', '2')] == 0
-    assert idle['rfsFleetMemoryAwaitingSample', ('ma',)] == 0
+@pytest.mark.skipif(not shutil.which("helm") or not shutil.which("promtool"), reason="requires Helm and promtool")
+def test_fleet_memory_rules_under_worker_churn_and_inventory_outage(tmp_path):
+    rendered = subprocess.check_output([
+        "helm", "template", "verify", str(CHART), "--namespace", "ma", "--kube-version", "1.35.0",
+        "-f", str(CHART / "valuesEks.yaml"),
+        "--set-string", "stageName=verify,aws.region=us-east-2,aws.account=123456789012,aws.eksClusterName=verify",
+        "--show-only", "templates/childrenChartInstaller/installJob.yaml",
+    ], text=True)
+    encoded = re.search(r'Preparing chart: kube-prometheus-stack"\s+VALUES_B64="([^"]+)"', rendered).group(1)
+    rules = yaml.safe_load(base64.b64decode(encoded))["additionalPrometheusRulesMap"]["rfs-fleet-memory"]
+    (tmp_path / "rules.yaml").write_text(yaml.safe_dump(rules))
+    fixture = Path(__file__).with_name("fixtures") / "rfs-fleet-memory.test.yaml"
+    shutil.copy(fixture, tmp_path)
+    subprocess.run(["promtool", "test", "rules", fixture.name], cwd=tmp_path, check=True)

@@ -499,9 +499,9 @@ class LimitUtilizationBands:
 
 
 def _cw_container_row(w, name, stat):
-    """One exact, node-summed [container, namespace] cadvisor row for the RFS bulk loader."""
+    """One exact [container, namespace] cAdvisor metric for the RFS bulk loader."""
     i = w._id("m")
-    w.rows.append([NS, name, "container", CONTAINER, "namespace", "ma",
+    w.rows.append([NS, name, "container", CONTAINER, "namespace", "placeholder-namespace",
                    {"id": i, "stat": stat, "visible": False, "region": R}])
     return i
 
@@ -523,35 +523,26 @@ def _by_pod_tier(pods):
     return f'label_replace({with_default}, "tier", "$1", "pod", "{TIER_POD_PATTERN}")'
 
 
-def _fleet_tiers(name, tier_filter=""):
-    return (f"SEARCH('{{{NS},namespace,tier}} MetricName=\"rfsFleet{name}\" "
-            f"namespace=\"placeholder-namespace\"{tier_filter}', 'Sum', 60)")
+class FleetCpu:
+    def cw(self, w):
+        # Five-minute deltas smooth out cAdvisor counter updates during worker turnover.
+        cpu = _cw_container_row(w, "container_cpu_usage_seconds_total", "Sum")
+        return [w.e(f"{cpu} / PERIOD({cpu})", "Fleet CPU (5 min)")]
 
 
-def _observed_tiers(w, name, scale=1):
-    census = _fleet_metric(w, "CensusSamples")
-    # CloudWatch's interactive stacked legend reads metric rows from last to first.
-    # An exact SEARCH contributes no line for a tier that hasn't reported. Keep an
-    # open-ended search for larger ladders as well, disjoint from the ordered rows.
-    tiers = [f'tier="{tier}"' for tier in ORDERED_CW_TIERS]
-    filters = [f" NOT ({' OR '.join(tiers)})", *(f" {term}" for term in reversed(tiers))]
-    lines = []
-    for tier_filter in filters:
-        values = _fleet_tiers(name, tier_filter)
-        if scale != 1:
-            values += f" / {scale}"
-        # Backfill a newly observed tier with zeros only when the fleet census ran.
-        lines.append(w.e(f"FILL({values}, IF({census} > 0, 0))", CW_TIER_LABEL))
-    return lines
+class WorkerMemory:
+    def cw(self, w):
+        for stat, label in [("Average", "Average observed"), ("Maximum", "Highest observed")]:
+            memory = _cw_container_row(w, "container_memory_working_set_bytes", stat)
+            w.e(f"{memory} / {GIB}", label)
 
 
-def _fleet_metric(w, name, label=""):
-    key = w._id("m")
-    options = {"id": key, "stat": "Sum", "visible": bool(label), "region": R}
-    if label:
-        options["label"] = label
-    w.rows.append([NS, "rfsFleet" + name, "namespace", "placeholder-namespace", options])
-    return key
+class FleetMemoryTotals:
+    def cw(self, w):
+        for name, label in [("rfs_fleet_memory_measured_gib", "Measured use"),
+                            ("rfs_fleet_memory_limit_gib", "Running-container limits")]:
+            w.rows.append([NS, name, "namespace", "placeholder-namespace", "qualifier", "placeholder-qualifier",
+                           {"id": w._id("m"), "stat": "Average", "label": label, "region": R}])
 
 
 class FleetUsedVsAllocated:
@@ -584,17 +575,6 @@ class FleetUsedVsAllocated:
         remainder = f"clamp_min(({limits}) - on (pod) ({usage}), 0) or on (pod) ({limits})"
         return [(f"sum by (tier) ({_by_pod_tier(running_usage)}) / {self.scale}", "tier {{tier}} used"),
                 (f"sum({remainder}) / {self.scale}", LIMIT_ABOVE_USAGE)]
-
-    def cw(self, w):
-        resource = self.resource.capitalize()
-        tiers = _observed_tiers(w, resource + "Used", self.scale)
-        unused = _fleet_metric(w, resource + "Unused")
-        awaiting = _fleet_metric(w, resource + "AwaitingSample")
-        # Both inputs come from the same fleet census. Draw the band only for a complete pair.
-        remainder = f"IF(DATAPOINT_COUNT([{unused},{awaiting}]) == 2, ({unused} + {awaiting}) / {self.scale})"
-        band = w.e(remainder, LIMIT_ABOVE_USAGE)
-        w.rows[-1][0]["color"] = LIMIT_COLOR
-        return [*tiers, band]
 
 
 class HottestPod(FleetUsedVsAllocated):
@@ -660,15 +640,18 @@ class WorkersByTier:
         running = f'max by (pod) (kube_pod_container_status_running{{namespace="$namespace",container="{CONTAINER}"}})'
         return [(f"sum by (tier) ({_by_pod_tier(running)})", "tier {{tier}}")]
 
-    def cw(self, w):
-        return _observed_tiers(w, "Workers")
 
-
-class FleetSampling:
+class ReportingWorkersByTier:
     def cw(self, w):
-        return [_fleet_metric(w, "CensusSamples", "fleet snapshots"),
-                _fleet_metric(w, "CpuMissingWorkers", "workers awaiting CPU"),
-                _fleet_metric(w, "MemoryMissingWorkers", "workers awaiting memory")]
+        # Each JVM exports every phase once a second, including phases whose gauge is zero.
+        # Count one phase's samples. Keep the stacked legend in ascending numeric tier order.
+        tiers = [f'tier="{tier}"' for tier in ORDERED_CW_TIERS]
+        filters = [f"NOT ({' OR '.join(tiers)})", *reversed(tiers)]
+        for tier_filter in filters:
+            query = (f"SEARCH('{{{NS},OTelLib,phase,qualifier,tier}} "
+                     f'MetricName="rfsWorkerPhase" OTelLib="{RFS}" phase="starting" '
+                     f"qualifier=\"placeholder-qualifier\" {tier_filter}', 'SampleCount', 60)")
+            w.e(f"{query} / 60", CW_TIER_LABEL)
 
 
 # --- panels --------------------------------------------------------------------------------------------------
@@ -777,7 +760,9 @@ SECTIONS = [
               "Average CPU cores consumed by workers in each tier. The gray band adds the portion of each "
               "running worker’s CPU limit above its measured usage. CPU requests determine placement. Compare throttling and "
               "throughput to diagnose a CPU bottleneck.",
-              "cores", [FleetUsedVsAllocated("cpu")], stacked=True),
+              "cores", [FleetUsedVsAllocated("cpu")], stacked=True, grafana_only=True),
+        Panel("RFS fleet CPU used (cores)", "Average cores consumed by all reporting RFS containers over five minutes.",
+              "cores", [FleetCpu()], cw_only=True),
         Panel("Bulk request size",
               "Mean documents per bulk request and mean KiB per request before and after compression. Falling request "
               "sizes can explain lower MiB/s even when request rate is steady; retries and batch splits can change "
@@ -803,11 +788,18 @@ SECTIONS = [
         Panel("RFS memory used vs allocated (GiB)",
               "Sampled container working set by tier. The gray band adds the portion of each running worker’s "
               "memory limit above its measured working set. A short-lived peak or a single OOM can occur between samples.",
-              "GiB", [FleetUsedVsAllocated("memory")], stacked=True),
+              "GiB", [FleetUsedVsAllocated("memory")], stacked=True, grafana_only=True),
+        Panel("RFS worker memory (GiB)", "Average and highest observed container working set in each minute.",
+              "GiB", [WorkerMemory()], cw_only=True),
         Panel("Workers by memory tier",
               "Running bulk-loader containers, including supervisors between JVM launches. A pending container "
               "appears when it starts. Workers without memory scaling contribute to tier 0.",
-              "count", [WorkersByTier()], stacked=True),
+              "count", [WorkersByTier()], stacked=True, grafana_only=True),
+        Panel("Reporting RFS workers by memory tier", "Average number of JVMs reporting per second in each minute.",
+              "count", [ReportingWorkersByTier()], stacked=True, cw_only=True),
+        Panel("Fleet memory used vs. running-container limits (GiB)",
+              "Measured working set and the combined configured memory limits of running RFS containers.",
+              "GiB", [FleetMemoryTotals()], cw_only=True),
     ]),
     ("Target health and response", False, [
         Panel("Bulk request duration seen by RFS (s)",
@@ -1023,10 +1015,6 @@ SECTIONS = [
                   Gauge("pipelinePreparationConcurrency", "Preparation rails", "avg"),
                   Gauge("pipelinePreparationChunkDocuments", "Documents per preparation chunk", "avg"),
               ]),
-        Panel("Fleet resource sampling per minute",
-              "The sampler takes up to four fleet snapshots per minute. Worker counts show the average number "
-              "awaiting a fresh CPU or memory sample during those snapshots.",
-              "count", [FleetSampling()], cw_only=True),
     ]),
     ("Flow-control internals", True, [
         Panel("Target request detail: first vs retry by outcome",
@@ -1076,9 +1064,8 @@ SECTION_HEADERS = {
 READING_GUIDE = (
     "**Migration progress.** Source processed includes recorded failures. Failed documents are final outcomes. "
     "Retries can produce several item errors for one document.  \n"
-    "**Worker resources.** Colored bands show measured usage by tier. Gray fills the remaining container limit, "
-    "including workers awaiting a reading. CloudWatch averages up to four fleet snapshots per minute. An idle "
-    "fleet reads zero. Gray baselines on application charts mark an idle fleet or missing application samples.")
+    "**Worker resources.** CPU and memory measure container use. A running container's limit is its configured "
+    "maximum. A worker can run out of memory even when the fleet has spare capacity.")
 
 PANEL_W, PANEL_H, COLUMNS = 8, 6, 3
 
@@ -1122,7 +1109,7 @@ CW_VARIABLES = [
 
 
 def add_application_sample_status(w, panel):
-    """Keep the absence of measurements distinct from a measured zero, including during shutdown."""
+    """Mark missing application samples only while a JVM reports its phase heartbeat."""
     # Counter panels with an explicit zero already cover observed idle periods.
     if any("FILL(" in row[-1].get("expression", "") for row in w.rows if row[-1].get("visible", True)):
         return
@@ -1139,10 +1126,7 @@ def add_application_sample_status(w, panel):
         observed = f"SUM({w.search('rfsWorkerPhase', 'SampleCount')})"
     else:
         observed = f"DATAPOINT_COUNT([{','.join(visible)}])"
-    workers = w.e(f"SUM({_fleet_tiers('Workers')})", "", visible=False)
-    # -1 makes an absent census ineligible for either marker.
-    w.e(f"IF(FILL({workers}, -1) == 0, 0)", "Fleet idle")
-    w.rows[-1][0]["color"] = "#879596"
+    workers = w.e(f"SUM({w.search('rfsWorkerPhase', 'SampleCount', {'phase': 'starting'})})", "", visible=False)
     w.e(f"IF((FILL({workers}, -1) > 0) AND (FILL({observed}, 0) == 0), 0)", missing_label)
     w.rows[-1][0]["color"] = "#60676D"
 
@@ -1164,14 +1148,15 @@ def cloudwatch():
             s.cw(w)
         if not w.rows:
             continue
-        if not isinstance(item.series[0], (Domain, FleetUsedVsAllocated, WorkersByTier, FleetSampling)):
+        if not isinstance(item.series[0], (Domain, FleetCpu, WorkerMemory, ReportingWorkersByTier, FleetMemoryTotals)):
             add_application_sample_status(w, item)
+        period = 300 if isinstance(item.series[0], FleetCpu) else 60
         y_axis = {"left": {"label": item.unit, "showUnits": False, "min": 0}}
         if item.right_unit:
             y_axis["right"] = {"label": item.right_unit, "showUnits": False, "min": 0}
         widgets.append({"type": "metric", "x": x, "y": y, "width": PANEL_W, "height": PANEL_H,
                         "properties": {"title": item.title, "view": "timeSeries", "stacked": item.stacked,
-                                       "region": R, "period": 60, "stat": "Sum", "metrics": w.rows,
+                                       "region": R, "period": period, "stat": "Sum", "metrics": w.rows,
                                        "yAxis": y_axis}})
     return {"periodOverride": "inherit", "variables": CW_VARIABLES, "widgets": widgets}
 

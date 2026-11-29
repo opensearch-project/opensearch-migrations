@@ -86,7 +86,7 @@ data:
           },
           "options": {
             "mode": "markdown",
-            "content": "**Migration progress.** Source processed includes recorded failures. Failed documents are final outcomes. Retries can produce several item errors for one document.  \n**Worker resources.** Colored bands show measured usage by tier. Gray fills the remaining container limit, including workers awaiting a reading. CloudWatch averages up to four fleet snapshots per minute. An idle fleet reads zero. Gray baselines on application charts mark an idle fleet or missing application samples."
+            "content": "**Migration progress.** Source processed includes recorded failures. Failed documents are final outcomes. Retries can produce several item errors for one document.  \n**Worker resources.** CPU and memory measure container use. A running container's limit is its configured maximum. A worker can run out of memory even when the fleet has spare capacity."
           }
         },
         {

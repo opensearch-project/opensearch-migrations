@@ -312,11 +312,11 @@ class GeneratedDashboardTest(unittest.TestCase):
         )
         self.assertEqual(
             "cores",
-            self.cloudwatch_widget("RFS CPU used vs allocated (cores)")["properties"]["yAxis"]["left"]["label"],
+            self.cloudwatch_widget("RFS fleet CPU used (cores)")["properties"]["yAxis"]["left"]["label"],
         )
         self.assertEqual(
             "GiB",
-            self.cloudwatch_widget("RFS memory used vs allocated (GiB)")["properties"]["yAxis"]["left"]["label"],
+            self.cloudwatch_widget("RFS worker memory (GiB)")["properties"]["yAxis"]["left"]["label"],
         )
 
     def test_limit_cuts_explain_fleet_wide_steady_sawtooth(self):
@@ -510,7 +510,14 @@ class GeneratedDashboardTest(unittest.TestCase):
                 "RFS memory used vs allocated (GiB)",
                 "Workers by memory tier",
             ],
-            [panel.title for panel in throughput],
+            [panel.title for panel in throughput if not panel.cw_only],
+        )
+
+        self.assertEqual(
+            ["Document and bulk request bytes (MiB/s)", "RFS fleet CPU used (cores)", "Bulk request size",
+             "Shards completed (cumulative)", "RFS worker memory (GiB)", "Reporting RFS workers by memory tier",
+             "Fleet memory used vs. running-container limits (GiB)"],
+            [panel.title for panel in throughput if not panel.grafana_only],
         )
 
         byte_title = "Document and bulk request bytes (MiB/s)"
@@ -574,8 +581,8 @@ class GeneratedDashboardTest(unittest.TestCase):
         self.assertNotIn("MA_QUALIFIER", dashboard_text)
 
         for title in (
-            "RFS CPU used vs allocated (cores)",
-            "RFS memory used vs allocated (GiB)",
+            "RFS fleet CPU used (cores)",
+            "RFS worker memory (GiB)",
             "RFS CPU throttled periods (%)",
         ):
             widget = self.cloudwatch_widget(title)
@@ -649,7 +656,8 @@ class GeneratedDashboardTest(unittest.TestCase):
             self.assertIsNone(self.grafana_panel(title))
         worker = "Workers by memory tier"
         memory = "RFS memory used vs allocated (GiB)"
-        for workers, usage in ((self.cloudwatch_widget(worker), self.cloudwatch_widget(memory)),
+        for workers, usage in ((self.cloudwatch_widget("Reporting RFS workers by memory tier"),
+                                self.cloudwatch_widget("RFS worker memory (GiB)")),
                                (self.grafana_panel(worker)["gridPos"], self.grafana_panel(memory)["gridPos"])):
             self.assertEqual(workers["y"], usage["y"])
             self.assertGreater(workers["x"], usage["x"])
@@ -663,49 +671,42 @@ class GeneratedDashboardTest(unittest.TestCase):
     def test_resource_stacks_show_measured_usage_and_one_band_to_the_limit(self):
         for title, unit in (("RFS CPU used vs allocated (cores)", "cores"),
                             ("RFS memory used vs allocated (GiB)", "GiB")):
-            widget = self.cloudwatch_widget(title)
-            self.assertTrue(widget["properties"]["stacked"], title)
-            labels = [row[-1]["label"] for row in widget["properties"]["metrics"]
-                      if row[-1].get("visible", True)]
-            self.assertEqual({"tier ${PROP('Dim.tier')}"}, set(labels[:-1]), title)
-            self.assertEqual("Limit above measured usage", labels[-1], title)
-            rows, expressions = self._cw_rows_and_expressions(title)
-            unused, awaiting = [next(key for key, row in rows.items() if row[1].endswith(suffix))
-                                for suffix in ("Unused", "AwaitingSample")]
-            self.assertIn(f"DATAPOINT_COUNT([{unused},{awaiting}]) == 2", expressions[-1]["expression"])
-            self.assertIn(f"({unused} + {awaiting})", expressions[-1]["expression"])
             grafana = self.grafana_panel(title)
             self.assertEqual(["tier {{tier}} used", "Limit above measured usage"],
                              [target["legendFormat"] for target in grafana["targets"]], title)
             self.assertEqual(f"suffix: {unit}", grafana["fieldConfig"]["defaults"]["unit"], title)
             self.assertIn("sum by (tier)", grafana["targets"][0]["expr"])
             self.assertIn("or on (pod)", grafana["targets"][-1]["expr"])
-            self.assertNotIn("kube_pod_container_info", str(widget))
+            self.assertIn("kube_pod_container_status_running", grafana["targets"][-1]["expr"])
 
-    def test_cloudwatch_stacked_legends_show_observed_tiers_in_ascending_order(self):
-        for title in ("Workers by memory tier", "RFS CPU used vs allocated (cores)",
-                      "RFS memory used vs allocated (GiB)"):
-            _, expressions = self._cw_rows_and_expressions(title)
-            tier_lines = [e["expression"] for e in expressions if e["label"] == "tier ${PROP('Dim.tier')}"]
-            overflow, *ordered = tier_lines
-            self.assertIn(" NOT (", overflow, title)
-            tiers = re.findall(r'tier="(\d+)"', overflow)
-            self.assertEqual([str(tier) for tier in range(10)], tiers, title)
-            self.assertEqual([[tier] for tier in tiers],
-                             [re.findall(r'tier="(\d+)"', expr) for expr in reversed(ordered)], title)
+    def test_cloudwatch_reporting_workers_count_one_phase_per_jvm(self):
+        _, expressions = self._cw_rows_and_expressions("Reporting RFS workers by memory tier")
+        overflow, *ordered = [e["expression"] for e in expressions]
+        self.assertIn(" NOT (", overflow)
+        tiers = re.findall(r'tier="(\d+)"', overflow)
+        self.assertEqual([str(tier) for tier in range(10)], tiers)
+        self.assertEqual([[tier] for tier in tiers],
+                         [re.findall(r'tier="(\d+)"', expr) for expr in reversed(ordered)])
+        for row in expressions:
+            for term in ('MetricName="rfsWorkerPhase"', 'phase="starting"', 'qualifier="placeholder-qualifier"',
+                         "'SampleCount', 60) / 60"):
+                self.assertIn(term, row["expression"])
+            self.assertNotIn("FILL", row["expression"])
 
-    def test_resource_charts_use_matched_samples_without_dividing_by_coverage(self):
-        for resource, name, unit in [("CPU", "Cpu", "cores"), ("memory", "Memory", "GiB")]:
-            title = f"RFS {resource} used vs allocated ({unit})"
-            rows, expressions = self._cw_rows_and_expressions(title)
-            used = expressions[0]["expression"]
-            self.assertIn(f'MetricName="rfsFleet{name}Used"', used)
-            self.assertEqual({"rfsFleet" + name + suffix for suffix in ["AwaitingSample", "Unused"]},
-                             {r[1] for r in rows.values()} - {"rfsFleetCensusSamples"})
-            self.assertNotRegex(used, r"/ [em]\d+")
-            self.assertIn("FILL(", used)
-            self.assertIn(" > 0, 0)", used)
-            self.assertIn("kube_pod_container_status_running", self.grafana_panel(title)["targets"][-1]["expr"])
+    def test_cloudwatch_resource_panels_read_existing_container_metrics(self):
+        cpu = self.cloudwatch_widget("RFS fleet CPU used (cores)")["properties"]
+        self.assertEqual(300, cpu["period"])
+        rows, expressions = self._cw_rows_and_expressions(cpu["title"])
+        counter, = rows.values()
+        self.assertEqual("container_cpu_usage_seconds_total", counter[1])
+        self.assertEqual("Sum", counter[-1]["stat"])
+        self.assertEqual("m1 / PERIOD(m1)", expressions[0]["expression"])
+        rows, expressions = self._cw_rows_and_expressions("RFS worker memory (GiB)")
+        self.assertEqual({"Average", "Maximum"}, {row[-1]["stat"] for row in rows.values()})
+        for row in rows.values():
+            self.assertEqual(["container_memory_working_set_bytes", "container", "bulk-loader",
+                              "namespace", "placeholder-namespace"], row[1:-1])
+        self.assertTrue(all(e["expression"].endswith(" / 1073741824") for e in expressions))
 
     def test_hottest_pod_is_paired_with_its_own_running_limit_in_grafana(self):
         for resource in ["CPU", "memory"]:
@@ -724,11 +725,36 @@ class GeneratedDashboardTest(unittest.TestCase):
         name = "example-rfs-t12-7467b44f5f-ct9jm"
         self.assertEqual("12", re.fullmatch(dashboard_generator.TIER_POD_PATTERN, name).group(1))
 
-    def test_fleet_census_has_one_writer_during_rollouts(self):
-        template = (CHART_DIRECTORY / "templates/resources/otel/rfsFleetResources.yaml").read_text()
-        self.assertIn("replicas: 1", template)
-        self.assertIn("type: Recreate", template)
-        self.assertNotIn("prometheus/ksm-cloudwatch", (CHART_DIRECTORY / "valuesEks.yaml").read_text())
+    @unittest.skipUnless(shutil.which("helm"), "requires Helm")
+    def test_optional_fleet_memory_uses_the_same_dashboard_slot_with_or_without_prometheus(self):
+        title = "Fleet memory used vs. running-container limits (GiB)"
+        slot = self.cloudwatch_widget(title)
+        for enabled in (True, False):
+            with self.subTest(prometheus=enabled):
+                rendered = subprocess.check_output([
+                    "helm", "template", "verify", str(CHART_DIRECTORY), "--namespace", "worker-ns",
+                    "--kube-version", "1.35.0", "-f", str(CHART_DIRECTORY / "valuesEks.yaml"),
+                    "--set-string", "stageName=my-stage,aws.region=us-east-2,aws.account=123456789012,aws.eksClusterName=verify",
+                    "--set", f"conditionalPackageInstalls.kube-prometheus-stack={str(enabled).lower()}",
+                ], text=True)
+                body = re.search(r'dashboardName: "[^"]*-ReindexFromSnapshot"\n\s+dashboardBody: (.+)', rendered)
+                widgets = json.loads(json.loads(body.group(1)))["widgets"]
+                at_slot = next(w for w in widgets if (w["x"], w["y"]) == (slot["x"], slot["y"]))
+                titles = {w["properties"].get("title") for w in widgets}
+                self.assertTrue({"RFS fleet CPU used (cores)", "RFS worker memory (GiB)",
+                                 "Reporting RFS workers by memory tier"}.issubset(titles))
+                self.assertNotIn("rfs-fleet-resource-sampler", rendered)
+                self.assertEqual(enabled, "metrics/rfs-fleet-memory:" in rendered)
+                if enabled:
+                    self.assertEqual(title, at_slot["properties"]["title"])
+                    rows = at_slot["properties"]["metrics"]
+                    self.assertEqual(["rfs_fleet_memory_measured_gib", "rfs_fleet_memory_limit_gib"],
+                                     [row[1] for row in rows])
+                    for row in rows:
+                        self.assertEqual(["namespace", "worker-ns", "qualifier", "my-stage"], row[2:-1])
+                else:
+                    self.assertEqual("text", at_slot["type"])
+                    self.assertIn("Enable `kube-prometheus-stack`", at_slot["properties"]["markdown"])
 
 
 if __name__ == "__main__":

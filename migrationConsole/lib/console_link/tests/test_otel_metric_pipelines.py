@@ -115,13 +115,21 @@ def test_tier_event_export_retains_writer_identity_outside_cloudwatch_dimensions
     assert exporter["log_stream_name"] == "rfs-tier"
 
 
-def test_eks_fleet_snapshots_have_one_series_per_tier_and_no_pod_dimensions():
+def test_fleet_memory_federates_only_the_two_gauges_through_the_existing_exporter():
     collector = _load_collector_config(CHART_DIR / "valuesEks.yaml")
-    declarations = collector["exporters"]["awsemf/rfs-tier"]["metric_declarations"]
-    assert declarations[1]["dimensions"] == [["namespace", "tier"]]
-    assert declarations[2]["dimensions"] == [["namespace"]]
-    assert "rfsFleetResources" in str(collector["processors"]["filter/only-rfs-tier-metrics"])
-    assert "rfsFleetResources" in str(collector["processors"]["filter/skip-rfs-tier-metrics"])
+    pipeline = collector["service"]["pipelines"]["metrics/rfs-fleet-memory"]
+    assert pipeline == {"receivers": ["prometheus/rfs-fleet-memory"], "processors": ["batch"],
+                        "exporters": ["awsemf/cadvisor"]}
+    scrape, = collector["receivers"][pipeline["receivers"][0]]["config"]["scrape_configs"]
+    assert scrape["metrics_path"] == "/federate"
+    assert scrape["honor_labels"] and scrape["honor_timestamps"]
+    assert scrape["kubernetes_sd_configs"][0]["selectors"][0]["label"] == "release=kube-prometheus-stack,self-monitor"
+    assert [r["regex"] for r in scrape["relabel_configs"]] == ["${K8S_NODE_NAME}", "prometheus;0;http-web"]
+    assert "rfs_fleet_memory_(measured|limit)_gib" in scrape["params"]["match[]"][0]
+    assert scrape["metric_relabel_configs"] == [{"target_label": "qualifier", "replacement": "${env:QUALIFIER}"}]
+    declarations = collector["exporters"]["awsemf/cadvisor"]["metric_declarations"]
+    assert {"dimensions": [["namespace", "qualifier"]],
+            "metric_name_selectors": ["^rfs_fleet_memory_(measured|limit)_gib$"]} in declarations
 
 
 def test_docker_awsemf_configs_remove_instance_identity_before_export():

@@ -1,0 +1,55 @@
+rule_files: [rules.yaml]
+evaluation_interval: 15s
+tests:
+  - interval: 15s
+    input_series:
+      - series: 'up{job="kube-state-metrics",instance="ksm",namespace="ma"}'
+        values: '1x5 0'
+      - series: 'kube_pod_container_status_running{job="kube-state-metrics",namespace="ma",instance="ksm",pod="a",uid="1",container="bulk-loader"}'
+        values: '1x4 0x1'
+      - series: 'kube_pod_container_status_running{job="kube-state-metrics",namespace="ma",instance="ksm",pod="b",uid="2",container="bulk-loader"}'
+        values: '1x4 0x1'
+      - series: 'kube_pod_container_status_running{job="kube-state-metrics",namespace="ma",instance="ksm",pod="pending",uid="3",container="bulk-loader"}'
+        values: '0x6'
+      - series: 'kube_pod_container_resource_limits{job="kube-state-metrics",namespace="ma",pod="a",uid="1",container="bulk-loader",resource="memory",unit="byte"}'
+        values: '4294967296x6'
+      - series: 'kube_pod_container_resource_limits{job="kube-state-metrics",namespace="ma",pod="b",uid="2",container="bulk-loader",resource="memory",unit="byte"}'
+        values: '8589934592x6'
+      - series: 'kube_pod_container_resource_limits{job="kube-state-metrics",namespace="ma",pod="pending",uid="3",container="bulk-loader",resource="memory",unit="byte"}'
+        values: '8589934592x6'
+      - series: 'kube_pod_container_info{job="kube-state-metrics",namespace="ma",pod="a",uid="1",container="bulk-loader",container_id="containerd://a-new"}'
+        values: '1x6'
+      - series: 'kube_pod_container_info{job="kube-state-metrics",namespace="ma",pod="b",uid="2",container="bulk-loader",container_id="containerd://b"}'
+        values: '1x6'
+      - series: 'container_memory_working_set_bytes{job="otel-collector",exported_job="cadvisor",namespace="ma",pod="a",container="bulk-loader",name="a-new",image="rfs"}'
+        values: '1073741824 _ _ _ _ _ _'
+      - series: 'container_memory_working_set_bytes{job="otel-collector",exported_job="cadvisor",namespace="ma",pod="a",container="bulk-loader",name="a-old",image="rfs"}'
+        values: '4294967296x6'
+      - series: 'container_memory_working_set_bytes{job="otel-collector",exported_job="cadvisor",namespace="ma",pod="b",container="bulk-loader",name="b",image="rfs"}'
+        values: '3221225472 stale _ _ _ _ _'
+    promql_expr_test:
+      # Two running containers, one restarted container and one pending pod.
+      - expr: '{__name__=~"rfs_fleet_memory_(measured|limit)_gib"}'
+        eval_time: 0s
+        exp_samples:
+          - {labels: 'rfs_fleet_memory_measured_gib{namespace="ma"}', value: 4}
+          - {labels: 'rfs_fleet_memory_limit_gib{namespace="ma"}', value: 12}
+      # Losing a worker's measurement leaves the other worker and both limits visible.
+      - expr: '{__name__=~"rfs_fleet_memory_(measured|limit)_gib"}'
+        eval_time: 45s
+        exp_samples:
+          - {labels: 'rfs_fleet_memory_measured_gib{namespace="ma"}', value: 1}
+          - {labels: 'rfs_fleet_memory_limit_gib{namespace="ma"}', value: 12}
+      - expr: '{__name__=~"rfs_fleet_memory_(measured|limit)_gib"}'
+        eval_time: 60s
+        exp_samples:
+          - {labels: 'rfs_fleet_memory_limit_gib{namespace="ma"}', value: 12}
+      # Confirmed idle, followed by an inventory outage.
+      - expr: '{__name__=~"rfs_fleet_memory_(measured|limit)_gib"}'
+        eval_time: 75s
+        exp_samples:
+          - {labels: 'rfs_fleet_memory_measured_gib{namespace="ma"}', value: 0}
+          - {labels: 'rfs_fleet_memory_limit_gib{namespace="ma"}', value: 0}
+      - expr: '{__name__=~"rfs_fleet_memory_(measured|limit)_gib"}'
+        eval_time: 90s
+        exp_samples: []

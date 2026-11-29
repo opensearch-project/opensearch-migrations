@@ -39,7 +39,7 @@
             "width": 24,
             "height": 2,
             "properties": {
-                "markdown": "**Migration progress.** Source processed includes recorded failures. Failed documents are final outcomes. Retries can produce several item errors for one document.  \n**Worker resources.** Colored bands show measured usage by tier. Gray fills the remaining container limit, including workers awaiting a reading. CloudWatch averages up to four fleet snapshots per minute. An idle fleet reads zero. Gray baselines on application charts mark an idle fleet or missing application samples.",
+                "markdown": "**Migration progress.** Source processed includes recorded failures. Failed documents are final outcomes. Retries can produce several item errors for one document.  \n**Worker resources.** CPU and memory measure container use. A running container's limit is its configured maximum. A worker can run out of memory even when the fleet has spare capacity.",
                 "background": "transparent"
             }
         },
@@ -190,7 +190,7 @@
                     ],
                     [
                         {
-                            "expression": "SUM(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetWorkers\" namespace=\"placeholder-namespace\"', 'Sum', 60))",
+                            "expression": "SUM(SEARCH('{OpenSearchMigrations,OTelLib,phase,tier,qualifier} MetricName=\"rfsWorkerPhase\" OTelLib=\"documentMigration\" phase=\"starting\"', 'SampleCount', 60))",
                             "label": "",
                             "id": "e6",
                             "visible": false,
@@ -199,19 +199,9 @@
                     ],
                     [
                         {
-                            "expression": "IF(FILL(e6, -1) == 0, 0)",
-                            "label": "Fleet idle",
-                            "id": "e7",
-                            "visible": true,
-                            "region": "REGION",
-                            "color": "#879596"
-                        }
-                    ],
-                    [
-                        {
                             "expression": "IF((FILL(e6, -1) > 0) AND (FILL(DATAPOINT_COUNT([e1,e2,e3,e4,e5]), 0) == 0), 0)",
                             "label": "Zero reported samples",
-                            "id": "e8",
+                            "id": "e7",
                             "visible": true,
                             "region": "REGION",
                             "color": "#60676D"
@@ -297,7 +287,7 @@
                     ],
                     [
                         {
-                            "expression": "SUM(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetWorkers\" namespace=\"placeholder-namespace\"', 'Sum', 60))",
+                            "expression": "SUM(SEARCH('{OpenSearchMigrations,OTelLib,phase,tier,qualifier} MetricName=\"rfsWorkerPhase\" OTelLib=\"documentMigration\" phase=\"starting\"', 'SampleCount', 60))",
                             "label": "",
                             "id": "e7",
                             "visible": false,
@@ -306,19 +296,9 @@
                     ],
                     [
                         {
-                            "expression": "IF(FILL(e7, -1) == 0, 0)",
-                            "label": "Fleet idle",
-                            "id": "e8",
-                            "visible": true,
-                            "region": "REGION",
-                            "color": "#879596"
-                        }
-                    ],
-                    [
-                        {
                             "expression": "IF((FILL(e7, -1) > 0) AND (FILL(SUM(SEARCH('{OpenSearchMigrations,OTelLib,phase,tier,qualifier} MetricName=\"rfsWorkerPhase\" OTelLib=\"documentMigration\"', 'SampleCount', 60)), 0) == 0), 0)",
                             "label": "Zero reported samples",
-                            "id": "e9",
+                            "id": "e8",
                             "visible": true,
                             "region": "REGION",
                             "color": "#60676D"
@@ -368,7 +348,7 @@
                     ],
                     [
                         {
-                            "expression": "SUM(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetWorkers\" namespace=\"placeholder-namespace\"', 'Sum', 60))",
+                            "expression": "SUM(SEARCH('{OpenSearchMigrations,OTelLib,phase,tier,qualifier} MetricName=\"rfsWorkerPhase\" OTelLib=\"documentMigration\" phase=\"starting\"', 'SampleCount', 60))",
                             "label": "",
                             "id": "e3",
                             "visible": false,
@@ -377,19 +357,9 @@
                     ],
                     [
                         {
-                            "expression": "IF(FILL(e3, -1) == 0, 0)",
-                            "label": "Fleet idle",
-                            "id": "e4",
-                            "visible": true,
-                            "region": "REGION",
-                            "color": "#879596"
-                        }
-                    ],
-                    [
-                        {
                             "expression": "IF((FILL(e3, -1) > 0) AND (FILL(DATAPOINT_COUNT([e1,e2]), 0) == 0), 0)",
                             "label": "Zero reported samples",
-                            "id": "e5",
+                            "id": "e4",
                             "visible": true,
                             "region": "REGION",
                             "color": "#60676D"
@@ -466,7 +436,7 @@
                     ],
                     [
                         {
-                            "expression": "SUM(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetWorkers\" namespace=\"placeholder-namespace\"', 'Sum', 60))",
+                            "expression": "SUM(SEARCH('{OpenSearchMigrations,OTelLib,phase,tier,qualifier} MetricName=\"rfsWorkerPhase\" OTelLib=\"documentMigration\" phase=\"starting\"', 'SampleCount', 60))",
                             "label": "",
                             "id": "e6",
                             "visible": false,
@@ -475,19 +445,9 @@
                     ],
                     [
                         {
-                            "expression": "IF(FILL(e6, -1) == 0, 0)",
-                            "label": "Fleet idle",
-                            "id": "e7",
-                            "visible": true,
-                            "region": "REGION",
-                            "color": "#879596"
-                        }
-                    ],
-                    [
-                        {
                             "expression": "IF((FILL(e6, -1) > 0) AND (FILL(DATAPOINT_COUNT([e1,e2,e3,e4,e5]), 0) == 0), 0)",
                             "label": "Zero reported samples",
-                            "id": "e8",
+                            "id": "e7",
                             "visible": true,
                             "region": "REGION",
                             "color": "#60676D"
@@ -546,7 +506,7 @@
                     ],
                     [
                         {
-                            "expression": "SUM(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetWorkers\" namespace=\"placeholder-namespace\"', 'Sum', 60))",
+                            "expression": "SUM(SEARCH('{OpenSearchMigrations,OTelLib,phase,tier,qualifier} MetricName=\"rfsWorkerPhase\" OTelLib=\"documentMigration\" phase=\"starting\"', 'SampleCount', 60))",
                             "label": "",
                             "id": "e4",
                             "visible": false,
@@ -555,19 +515,9 @@
                     ],
                     [
                         {
-                            "expression": "IF(FILL(e4, -1) == 0, 0)",
-                            "label": "Fleet idle",
-                            "id": "e5",
-                            "visible": true,
-                            "region": "REGION",
-                            "color": "#879596"
-                        }
-                    ],
-                    [
-                        {
                             "expression": "IF((FILL(e4, -1) > 0) AND (FILL(DATAPOINT_COUNT([e1,e2,e3]), 0) == 0), 0)",
                             "label": "Zero reported samples",
-                            "id": "e6",
+                            "id": "e5",
                             "visible": true,
                             "region": "REGION",
                             "color": "#60676D"
@@ -749,7 +699,7 @@
                     ],
                     [
                         {
-                            "expression": "SUM(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetWorkers\" namespace=\"placeholder-namespace\"', 'Sum', 60))",
+                            "expression": "SUM(SEARCH('{OpenSearchMigrations,OTelLib,phase,tier,qualifier} MetricName=\"rfsWorkerPhase\" OTelLib=\"documentMigration\" phase=\"starting\"', 'SampleCount', 60))",
                             "label": "",
                             "id": "e9",
                             "visible": false,
@@ -758,19 +708,9 @@
                     ],
                     [
                         {
-                            "expression": "IF(FILL(e9, -1) == 0, 0)",
-                            "label": "Fleet idle",
-                            "id": "e10",
-                            "visible": true,
-                            "region": "REGION",
-                            "color": "#879596"
-                        }
-                    ],
-                    [
-                        {
                             "expression": "IF((FILL(e9, -1) > 0) AND (FILL(DATAPOINT_COUNT([e2,e4,e6,e8]), 0) == 0), 0)",
                             "label": "Zero reported samples",
-                            "id": "e11",
+                            "id": "e10",
                             "visible": true,
                             "region": "REGION",
                             "color": "#60676D"
@@ -820,7 +760,7 @@
                     ],
                     [
                         {
-                            "expression": "SUM(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetWorkers\" namespace=\"placeholder-namespace\"', 'Sum', 60))",
+                            "expression": "SUM(SEARCH('{OpenSearchMigrations,OTelLib,phase,tier,qualifier} MetricName=\"rfsWorkerPhase\" OTelLib=\"documentMigration\" phase=\"starting\"', 'SampleCount', 60))",
                             "label": "",
                             "id": "e3",
                             "visible": false,
@@ -829,19 +769,9 @@
                     ],
                     [
                         {
-                            "expression": "IF(FILL(e3, -1) == 0, 0)",
-                            "label": "Fleet idle",
-                            "id": "e4",
-                            "visible": true,
-                            "region": "REGION",
-                            "color": "#879596"
-                        }
-                    ],
-                    [
-                        {
                             "expression": "IF((FILL(e3, -1) > 0) AND (FILL(DATAPOINT_COUNT([e2]), 0) == 0), 0)",
                             "label": "Zero reported samples",
-                            "id": "e5",
+                            "id": "e4",
                             "visible": true,
                             "region": "REGION",
                             "color": "#60676D"
@@ -953,16 +883,18 @@
             "width": 8,
             "height": 6,
             "properties": {
-                "title": "RFS CPU used vs allocated (cores)",
+                "title": "RFS fleet CPU used (cores)",
                 "view": "timeSeries",
-                "stacked": true,
+                "stacked": false,
                 "region": "REGION",
-                "period": 60,
+                "period": 300,
                 "stat": "Sum",
                 "metrics": [
                     [
                         "OpenSearchMigrations",
-                        "rfsFleetCensusSamples",
+                        "container_cpu_usage_seconds_total",
+                        "container",
+                        "bulk-loader",
                         "namespace",
                         "placeholder-namespace",
                         {
@@ -974,135 +906,11 @@
                     ],
                     [
                         {
-                            "expression": "FILL(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetCpuUsed\" namespace=\"placeholder-namespace\" NOT (tier=\"0\" OR tier=\"1\" OR tier=\"2\" OR tier=\"3\" OR tier=\"4\" OR tier=\"5\" OR tier=\"6\" OR tier=\"7\" OR tier=\"8\" OR tier=\"9\")', 'Sum', 60), IF(m1 > 0, 0))",
-                            "label": "tier ${PROP('Dim.tier')}",
+                            "expression": "m1 / PERIOD(m1)",
+                            "label": "Fleet CPU (5 min)",
                             "id": "e2",
                             "visible": true,
                             "region": "REGION"
-                        }
-                    ],
-                    [
-                        {
-                            "expression": "FILL(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetCpuUsed\" namespace=\"placeholder-namespace\" tier=\"9\"', 'Sum', 60), IF(m1 > 0, 0))",
-                            "label": "tier ${PROP('Dim.tier')}",
-                            "id": "e3",
-                            "visible": true,
-                            "region": "REGION"
-                        }
-                    ],
-                    [
-                        {
-                            "expression": "FILL(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetCpuUsed\" namespace=\"placeholder-namespace\" tier=\"8\"', 'Sum', 60), IF(m1 > 0, 0))",
-                            "label": "tier ${PROP('Dim.tier')}",
-                            "id": "e4",
-                            "visible": true,
-                            "region": "REGION"
-                        }
-                    ],
-                    [
-                        {
-                            "expression": "FILL(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetCpuUsed\" namespace=\"placeholder-namespace\" tier=\"7\"', 'Sum', 60), IF(m1 > 0, 0))",
-                            "label": "tier ${PROP('Dim.tier')}",
-                            "id": "e5",
-                            "visible": true,
-                            "region": "REGION"
-                        }
-                    ],
-                    [
-                        {
-                            "expression": "FILL(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetCpuUsed\" namespace=\"placeholder-namespace\" tier=\"6\"', 'Sum', 60), IF(m1 > 0, 0))",
-                            "label": "tier ${PROP('Dim.tier')}",
-                            "id": "e6",
-                            "visible": true,
-                            "region": "REGION"
-                        }
-                    ],
-                    [
-                        {
-                            "expression": "FILL(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetCpuUsed\" namespace=\"placeholder-namespace\" tier=\"5\"', 'Sum', 60), IF(m1 > 0, 0))",
-                            "label": "tier ${PROP('Dim.tier')}",
-                            "id": "e7",
-                            "visible": true,
-                            "region": "REGION"
-                        }
-                    ],
-                    [
-                        {
-                            "expression": "FILL(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetCpuUsed\" namespace=\"placeholder-namespace\" tier=\"4\"', 'Sum', 60), IF(m1 > 0, 0))",
-                            "label": "tier ${PROP('Dim.tier')}",
-                            "id": "e8",
-                            "visible": true,
-                            "region": "REGION"
-                        }
-                    ],
-                    [
-                        {
-                            "expression": "FILL(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetCpuUsed\" namespace=\"placeholder-namespace\" tier=\"3\"', 'Sum', 60), IF(m1 > 0, 0))",
-                            "label": "tier ${PROP('Dim.tier')}",
-                            "id": "e9",
-                            "visible": true,
-                            "region": "REGION"
-                        }
-                    ],
-                    [
-                        {
-                            "expression": "FILL(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetCpuUsed\" namespace=\"placeholder-namespace\" tier=\"2\"', 'Sum', 60), IF(m1 > 0, 0))",
-                            "label": "tier ${PROP('Dim.tier')}",
-                            "id": "e10",
-                            "visible": true,
-                            "region": "REGION"
-                        }
-                    ],
-                    [
-                        {
-                            "expression": "FILL(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetCpuUsed\" namespace=\"placeholder-namespace\" tier=\"1\"', 'Sum', 60), IF(m1 > 0, 0))",
-                            "label": "tier ${PROP('Dim.tier')}",
-                            "id": "e11",
-                            "visible": true,
-                            "region": "REGION"
-                        }
-                    ],
-                    [
-                        {
-                            "expression": "FILL(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetCpuUsed\" namespace=\"placeholder-namespace\" tier=\"0\"', 'Sum', 60), IF(m1 > 0, 0))",
-                            "label": "tier ${PROP('Dim.tier')}",
-                            "id": "e12",
-                            "visible": true,
-                            "region": "REGION"
-                        }
-                    ],
-                    [
-                        "OpenSearchMigrations",
-                        "rfsFleetCpuUnused",
-                        "namespace",
-                        "placeholder-namespace",
-                        {
-                            "id": "m13",
-                            "stat": "Sum",
-                            "visible": false,
-                            "region": "REGION"
-                        }
-                    ],
-                    [
-                        "OpenSearchMigrations",
-                        "rfsFleetCpuAwaitingSample",
-                        "namespace",
-                        "placeholder-namespace",
-                        {
-                            "id": "m14",
-                            "stat": "Sum",
-                            "visible": false,
-                            "region": "REGION"
-                        }
-                    ],
-                    [
-                        {
-                            "expression": "IF(DATAPOINT_COUNT([m13,m14]) == 2, (m13 + m14) / 1)",
-                            "label": "Limit above measured usage",
-                            "id": "e15",
-                            "visible": true,
-                            "region": "REGION",
-                            "color": "#879596"
                         }
                     ]
                 ],
@@ -1212,7 +1020,7 @@
                     ],
                     [
                         {
-                            "expression": "SUM(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetWorkers\" namespace=\"placeholder-namespace\"', 'Sum', 60))",
+                            "expression": "SUM(SEARCH('{OpenSearchMigrations,OTelLib,phase,tier,qualifier} MetricName=\"rfsWorkerPhase\" OTelLib=\"documentMigration\" phase=\"starting\"', 'SampleCount', 60))",
                             "label": "",
                             "id": "e10",
                             "visible": false,
@@ -1221,19 +1029,9 @@
                     ],
                     [
                         {
-                            "expression": "IF(FILL(e10, -1) == 0, 0)",
-                            "label": "Fleet idle",
-                            "id": "e11",
-                            "visible": true,
-                            "region": "REGION",
-                            "color": "#879596"
-                        }
-                    ],
-                    [
-                        {
                             "expression": "IF((FILL(e10, -1) > 0) AND (FILL(DATAPOINT_COUNT([e3,e6,e9]), 0) == 0), 0)",
                             "label": "Zero reported samples",
-                            "id": "e12",
+                            "id": "e11",
                             "visible": true,
                             "region": "REGION",
                             "color": "#60676D"
@@ -1298,156 +1096,57 @@
             "width": 8,
             "height": 6,
             "properties": {
-                "title": "RFS memory used vs allocated (GiB)",
+                "title": "RFS worker memory (GiB)",
                 "view": "timeSeries",
-                "stacked": true,
+                "stacked": false,
                 "region": "REGION",
                 "period": 60,
                 "stat": "Sum",
                 "metrics": [
                     [
                         "OpenSearchMigrations",
-                        "rfsFleetCensusSamples",
+                        "container_memory_working_set_bytes",
+                        "container",
+                        "bulk-loader",
                         "namespace",
                         "placeholder-namespace",
                         {
                             "id": "m1",
-                            "stat": "Sum",
+                            "stat": "Average",
                             "visible": false,
                             "region": "REGION"
                         }
                     ],
                     [
                         {
-                            "expression": "FILL(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetMemoryUsed\" namespace=\"placeholder-namespace\" NOT (tier=\"0\" OR tier=\"1\" OR tier=\"2\" OR tier=\"3\" OR tier=\"4\" OR tier=\"5\" OR tier=\"6\" OR tier=\"7\" OR tier=\"8\" OR tier=\"9\")', 'Sum', 60) / 1073741824, IF(m1 > 0, 0))",
-                            "label": "tier ${PROP('Dim.tier')}",
+                            "expression": "m1 / 1073741824",
+                            "label": "Average observed",
                             "id": "e2",
                             "visible": true,
                             "region": "REGION"
                         }
                     ],
                     [
+                        "OpenSearchMigrations",
+                        "container_memory_working_set_bytes",
+                        "container",
+                        "bulk-loader",
+                        "namespace",
+                        "placeholder-namespace",
                         {
-                            "expression": "FILL(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetMemoryUsed\" namespace=\"placeholder-namespace\" tier=\"9\"', 'Sum', 60) / 1073741824, IF(m1 > 0, 0))",
-                            "label": "tier ${PROP('Dim.tier')}",
-                            "id": "e3",
-                            "visible": true,
+                            "id": "m3",
+                            "stat": "Maximum",
+                            "visible": false,
                             "region": "REGION"
                         }
                     ],
                     [
                         {
-                            "expression": "FILL(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetMemoryUsed\" namespace=\"placeholder-namespace\" tier=\"8\"', 'Sum', 60) / 1073741824, IF(m1 > 0, 0))",
-                            "label": "tier ${PROP('Dim.tier')}",
+                            "expression": "m3 / 1073741824",
+                            "label": "Highest observed",
                             "id": "e4",
                             "visible": true,
                             "region": "REGION"
-                        }
-                    ],
-                    [
-                        {
-                            "expression": "FILL(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetMemoryUsed\" namespace=\"placeholder-namespace\" tier=\"7\"', 'Sum', 60) / 1073741824, IF(m1 > 0, 0))",
-                            "label": "tier ${PROP('Dim.tier')}",
-                            "id": "e5",
-                            "visible": true,
-                            "region": "REGION"
-                        }
-                    ],
-                    [
-                        {
-                            "expression": "FILL(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetMemoryUsed\" namespace=\"placeholder-namespace\" tier=\"6\"', 'Sum', 60) / 1073741824, IF(m1 > 0, 0))",
-                            "label": "tier ${PROP('Dim.tier')}",
-                            "id": "e6",
-                            "visible": true,
-                            "region": "REGION"
-                        }
-                    ],
-                    [
-                        {
-                            "expression": "FILL(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetMemoryUsed\" namespace=\"placeholder-namespace\" tier=\"5\"', 'Sum', 60) / 1073741824, IF(m1 > 0, 0))",
-                            "label": "tier ${PROP('Dim.tier')}",
-                            "id": "e7",
-                            "visible": true,
-                            "region": "REGION"
-                        }
-                    ],
-                    [
-                        {
-                            "expression": "FILL(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetMemoryUsed\" namespace=\"placeholder-namespace\" tier=\"4\"', 'Sum', 60) / 1073741824, IF(m1 > 0, 0))",
-                            "label": "tier ${PROP('Dim.tier')}",
-                            "id": "e8",
-                            "visible": true,
-                            "region": "REGION"
-                        }
-                    ],
-                    [
-                        {
-                            "expression": "FILL(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetMemoryUsed\" namespace=\"placeholder-namespace\" tier=\"3\"', 'Sum', 60) / 1073741824, IF(m1 > 0, 0))",
-                            "label": "tier ${PROP('Dim.tier')}",
-                            "id": "e9",
-                            "visible": true,
-                            "region": "REGION"
-                        }
-                    ],
-                    [
-                        {
-                            "expression": "FILL(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetMemoryUsed\" namespace=\"placeholder-namespace\" tier=\"2\"', 'Sum', 60) / 1073741824, IF(m1 > 0, 0))",
-                            "label": "tier ${PROP('Dim.tier')}",
-                            "id": "e10",
-                            "visible": true,
-                            "region": "REGION"
-                        }
-                    ],
-                    [
-                        {
-                            "expression": "FILL(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetMemoryUsed\" namespace=\"placeholder-namespace\" tier=\"1\"', 'Sum', 60) / 1073741824, IF(m1 > 0, 0))",
-                            "label": "tier ${PROP('Dim.tier')}",
-                            "id": "e11",
-                            "visible": true,
-                            "region": "REGION"
-                        }
-                    ],
-                    [
-                        {
-                            "expression": "FILL(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetMemoryUsed\" namespace=\"placeholder-namespace\" tier=\"0\"', 'Sum', 60) / 1073741824, IF(m1 > 0, 0))",
-                            "label": "tier ${PROP('Dim.tier')}",
-                            "id": "e12",
-                            "visible": true,
-                            "region": "REGION"
-                        }
-                    ],
-                    [
-                        "OpenSearchMigrations",
-                        "rfsFleetMemoryUnused",
-                        "namespace",
-                        "placeholder-namespace",
-                        {
-                            "id": "m13",
-                            "stat": "Sum",
-                            "visible": false,
-                            "region": "REGION"
-                        }
-                    ],
-                    [
-                        "OpenSearchMigrations",
-                        "rfsFleetMemoryAwaitingSample",
-                        "namespace",
-                        "placeholder-namespace",
-                        {
-                            "id": "m14",
-                            "stat": "Sum",
-                            "visible": false,
-                            "region": "REGION"
-                        }
-                    ],
-                    [
-                        {
-                            "expression": "IF(DATAPOINT_COUNT([m13,m14]) == 2, (m13 + m14) / 1073741824)",
-                            "label": "Limit above measured usage",
-                            "id": "e15",
-                            "visible": true,
-                            "region": "REGION",
-                            "color": "#879596"
                         }
                     ]
                 ],
@@ -1467,7 +1166,7 @@
             "width": 8,
             "height": 6,
             "properties": {
-                "title": "Workers by memory tier",
+                "title": "Reporting RFS workers by memory tier",
                 "view": "timeSeries",
                 "stacked": true,
                 "region": "REGION",
@@ -1475,20 +1174,17 @@
                 "stat": "Sum",
                 "metrics": [
                     [
-                        "OpenSearchMigrations",
-                        "rfsFleetCensusSamples",
-                        "namespace",
-                        "placeholder-namespace",
                         {
-                            "id": "m1",
-                            "stat": "Sum",
-                            "visible": false,
+                            "expression": "SEARCH('{OpenSearchMigrations,OTelLib,phase,qualifier,tier} MetricName=\"rfsWorkerPhase\" OTelLib=\"documentMigration\" phase=\"starting\" qualifier=\"placeholder-qualifier\" NOT (tier=\"0\" OR tier=\"1\" OR tier=\"2\" OR tier=\"3\" OR tier=\"4\" OR tier=\"5\" OR tier=\"6\" OR tier=\"7\" OR tier=\"8\" OR tier=\"9\")', 'SampleCount', 60) / 60",
+                            "label": "tier ${PROP('Dim.tier')}",
+                            "id": "e1",
+                            "visible": true,
                             "region": "REGION"
                         }
                     ],
                     [
                         {
-                            "expression": "FILL(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetWorkers\" namespace=\"placeholder-namespace\" NOT (tier=\"0\" OR tier=\"1\" OR tier=\"2\" OR tier=\"3\" OR tier=\"4\" OR tier=\"5\" OR tier=\"6\" OR tier=\"7\" OR tier=\"8\" OR tier=\"9\")', 'Sum', 60), IF(m1 > 0, 0))",
+                            "expression": "SEARCH('{OpenSearchMigrations,OTelLib,phase,qualifier,tier} MetricName=\"rfsWorkerPhase\" OTelLib=\"documentMigration\" phase=\"starting\" qualifier=\"placeholder-qualifier\" tier=\"9\"', 'SampleCount', 60) / 60",
                             "label": "tier ${PROP('Dim.tier')}",
                             "id": "e2",
                             "visible": true,
@@ -1497,7 +1193,7 @@
                     ],
                     [
                         {
-                            "expression": "FILL(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetWorkers\" namespace=\"placeholder-namespace\" tier=\"9\"', 'Sum', 60), IF(m1 > 0, 0))",
+                            "expression": "SEARCH('{OpenSearchMigrations,OTelLib,phase,qualifier,tier} MetricName=\"rfsWorkerPhase\" OTelLib=\"documentMigration\" phase=\"starting\" qualifier=\"placeholder-qualifier\" tier=\"8\"', 'SampleCount', 60) / 60",
                             "label": "tier ${PROP('Dim.tier')}",
                             "id": "e3",
                             "visible": true,
@@ -1506,7 +1202,7 @@
                     ],
                     [
                         {
-                            "expression": "FILL(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetWorkers\" namespace=\"placeholder-namespace\" tier=\"8\"', 'Sum', 60), IF(m1 > 0, 0))",
+                            "expression": "SEARCH('{OpenSearchMigrations,OTelLib,phase,qualifier,tier} MetricName=\"rfsWorkerPhase\" OTelLib=\"documentMigration\" phase=\"starting\" qualifier=\"placeholder-qualifier\" tier=\"7\"', 'SampleCount', 60) / 60",
                             "label": "tier ${PROP('Dim.tier')}",
                             "id": "e4",
                             "visible": true,
@@ -1515,7 +1211,7 @@
                     ],
                     [
                         {
-                            "expression": "FILL(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetWorkers\" namespace=\"placeholder-namespace\" tier=\"7\"', 'Sum', 60), IF(m1 > 0, 0))",
+                            "expression": "SEARCH('{OpenSearchMigrations,OTelLib,phase,qualifier,tier} MetricName=\"rfsWorkerPhase\" OTelLib=\"documentMigration\" phase=\"starting\" qualifier=\"placeholder-qualifier\" tier=\"6\"', 'SampleCount', 60) / 60",
                             "label": "tier ${PROP('Dim.tier')}",
                             "id": "e5",
                             "visible": true,
@@ -1524,7 +1220,7 @@
                     ],
                     [
                         {
-                            "expression": "FILL(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetWorkers\" namespace=\"placeholder-namespace\" tier=\"6\"', 'Sum', 60), IF(m1 > 0, 0))",
+                            "expression": "SEARCH('{OpenSearchMigrations,OTelLib,phase,qualifier,tier} MetricName=\"rfsWorkerPhase\" OTelLib=\"documentMigration\" phase=\"starting\" qualifier=\"placeholder-qualifier\" tier=\"5\"', 'SampleCount', 60) / 60",
                             "label": "tier ${PROP('Dim.tier')}",
                             "id": "e6",
                             "visible": true,
@@ -1533,7 +1229,7 @@
                     ],
                     [
                         {
-                            "expression": "FILL(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetWorkers\" namespace=\"placeholder-namespace\" tier=\"5\"', 'Sum', 60), IF(m1 > 0, 0))",
+                            "expression": "SEARCH('{OpenSearchMigrations,OTelLib,phase,qualifier,tier} MetricName=\"rfsWorkerPhase\" OTelLib=\"documentMigration\" phase=\"starting\" qualifier=\"placeholder-qualifier\" tier=\"4\"', 'SampleCount', 60) / 60",
                             "label": "tier ${PROP('Dim.tier')}",
                             "id": "e7",
                             "visible": true,
@@ -1542,7 +1238,7 @@
                     ],
                     [
                         {
-                            "expression": "FILL(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetWorkers\" namespace=\"placeholder-namespace\" tier=\"4\"', 'Sum', 60), IF(m1 > 0, 0))",
+                            "expression": "SEARCH('{OpenSearchMigrations,OTelLib,phase,qualifier,tier} MetricName=\"rfsWorkerPhase\" OTelLib=\"documentMigration\" phase=\"starting\" qualifier=\"placeholder-qualifier\" tier=\"3\"', 'SampleCount', 60) / 60",
                             "label": "tier ${PROP('Dim.tier')}",
                             "id": "e8",
                             "visible": true,
@@ -1551,7 +1247,7 @@
                     ],
                     [
                         {
-                            "expression": "FILL(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetWorkers\" namespace=\"placeholder-namespace\" tier=\"3\"', 'Sum', 60), IF(m1 > 0, 0))",
+                            "expression": "SEARCH('{OpenSearchMigrations,OTelLib,phase,qualifier,tier} MetricName=\"rfsWorkerPhase\" OTelLib=\"documentMigration\" phase=\"starting\" qualifier=\"placeholder-qualifier\" tier=\"2\"', 'SampleCount', 60) / 60",
                             "label": "tier ${PROP('Dim.tier')}",
                             "id": "e9",
                             "visible": true,
@@ -1560,7 +1256,7 @@
                     ],
                     [
                         {
-                            "expression": "FILL(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetWorkers\" namespace=\"placeholder-namespace\" tier=\"2\"', 'Sum', 60), IF(m1 > 0, 0))",
+                            "expression": "SEARCH('{OpenSearchMigrations,OTelLib,phase,qualifier,tier} MetricName=\"rfsWorkerPhase\" OTelLib=\"documentMigration\" phase=\"starting\" qualifier=\"placeholder-qualifier\" tier=\"1\"', 'SampleCount', 60) / 60",
                             "label": "tier ${PROP('Dim.tier')}",
                             "id": "e10",
                             "visible": true,
@@ -1569,18 +1265,9 @@
                     ],
                     [
                         {
-                            "expression": "FILL(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetWorkers\" namespace=\"placeholder-namespace\" tier=\"1\"', 'Sum', 60), IF(m1 > 0, 0))",
+                            "expression": "SEARCH('{OpenSearchMigrations,OTelLib,phase,qualifier,tier} MetricName=\"rfsWorkerPhase\" OTelLib=\"documentMigration\" phase=\"starting\" qualifier=\"placeholder-qualifier\" tier=\"0\"', 'SampleCount', 60) / 60",
                             "label": "tier ${PROP('Dim.tier')}",
                             "id": "e11",
-                            "visible": true,
-                            "region": "REGION"
-                        }
-                    ],
-                    [
-                        {
-                            "expression": "FILL(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetWorkers\" namespace=\"placeholder-namespace\" tier=\"0\"', 'Sum', 60), IF(m1 > 0, 0))",
-                            "label": "tier ${PROP('Dim.tier')}",
-                            "id": "e12",
                             "visible": true,
                             "region": "REGION"
                         }
@@ -1596,9 +1283,61 @@
             }
         },
         {
-            "type": "text",
+            "type": "metric",
             "x": 0,
             "y": 35,
+            "width": 8,
+            "height": 6,
+            "properties": {
+                "title": "Fleet memory used vs. running-container limits (GiB)",
+                "view": "timeSeries",
+                "stacked": false,
+                "region": "REGION",
+                "period": 60,
+                "stat": "Sum",
+                "metrics": [
+                    [
+                        "OpenSearchMigrations",
+                        "rfs_fleet_memory_measured_gib",
+                        "namespace",
+                        "placeholder-namespace",
+                        "qualifier",
+                        "placeholder-qualifier",
+                        {
+                            "id": "m1",
+                            "stat": "Average",
+                            "label": "Measured use",
+                            "region": "REGION"
+                        }
+                    ],
+                    [
+                        "OpenSearchMigrations",
+                        "rfs_fleet_memory_limit_gib",
+                        "namespace",
+                        "placeholder-namespace",
+                        "qualifier",
+                        "placeholder-qualifier",
+                        {
+                            "id": "m2",
+                            "stat": "Average",
+                            "label": "Running-container limits",
+                            "region": "REGION"
+                        }
+                    ]
+                ],
+                "yAxis": {
+                    "left": {
+                        "label": "GiB",
+                        "showUnits": false,
+                        "min": 0
+                    }
+                }
+            }
+        },
+        {
+            "type": "text",
+            "x": 0,
+            "y": 41,
             "width": 24,
             "height": 1,
             "properties": {
@@ -1609,7 +1348,7 @@
         {
             "type": "metric",
             "x": 0,
-            "y": 36,
+            "y": 42,
             "width": 8,
             "height": 6,
             "properties": {
@@ -1631,7 +1370,7 @@
                     ],
                     [
                         {
-                            "expression": "SUM(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetWorkers\" namespace=\"placeholder-namespace\"', 'Sum', 60))",
+                            "expression": "SUM(SEARCH('{OpenSearchMigrations,OTelLib,phase,tier,qualifier} MetricName=\"rfsWorkerPhase\" OTelLib=\"documentMigration\" phase=\"starting\"', 'SampleCount', 60))",
                             "label": "",
                             "id": "e2",
                             "visible": false,
@@ -1640,19 +1379,9 @@
                     ],
                     [
                         {
-                            "expression": "IF(FILL(e2, -1) == 0, 0)",
-                            "label": "Fleet idle",
-                            "id": "e3",
-                            "visible": true,
-                            "region": "REGION",
-                            "color": "#879596"
-                        }
-                    ],
-                    [
-                        {
                             "expression": "IF((FILL(e2, -1) > 0) AND (FILL(DATAPOINT_COUNT([e1]), 0) == 0), 0)",
                             "label": "Zero reported samples",
-                            "id": "e4",
+                            "id": "e3",
                             "visible": true,
                             "region": "REGION",
                             "color": "#60676D"
@@ -1671,7 +1400,7 @@
         {
             "type": "metric",
             "x": 8,
-            "y": 36,
+            "y": 42,
             "width": 8,
             "height": 6,
             "properties": {
@@ -1693,7 +1422,7 @@
                     ],
                     [
                         {
-                            "expression": "SUM(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetWorkers\" namespace=\"placeholder-namespace\"', 'Sum', 60))",
+                            "expression": "SUM(SEARCH('{OpenSearchMigrations,OTelLib,phase,tier,qualifier} MetricName=\"rfsWorkerPhase\" OTelLib=\"documentMigration\" phase=\"starting\"', 'SampleCount', 60))",
                             "label": "",
                             "id": "e2",
                             "visible": false,
@@ -1702,19 +1431,9 @@
                     ],
                     [
                         {
-                            "expression": "IF(FILL(e2, -1) == 0, 0)",
-                            "label": "Fleet idle",
-                            "id": "e3",
-                            "visible": true,
-                            "region": "REGION",
-                            "color": "#879596"
-                        }
-                    ],
-                    [
-                        {
                             "expression": "IF((FILL(e2, -1) > 0) AND (FILL(DATAPOINT_COUNT([e1]), 0) == 0), 0)",
                             "label": "Zero reported samples",
-                            "id": "e4",
+                            "id": "e3",
                             "visible": true,
                             "region": "REGION",
                             "color": "#60676D"
@@ -1733,7 +1452,7 @@
         {
             "type": "metric",
             "x": 16,
-            "y": 36,
+            "y": 42,
             "width": 8,
             "height": 6,
             "properties": {
@@ -1812,7 +1531,7 @@
         {
             "type": "metric",
             "x": 0,
-            "y": 42,
+            "y": 48,
             "width": 8,
             "height": 6,
             "properties": {
@@ -1868,7 +1587,7 @@
         {
             "type": "metric",
             "x": 8,
-            "y": 42,
+            "y": 48,
             "width": 8,
             "height": 6,
             "properties": {
@@ -1947,7 +1666,7 @@
         {
             "type": "metric",
             "x": 16,
-            "y": 42,
+            "y": 48,
             "width": 8,
             "height": 6,
             "properties": {
@@ -2027,7 +1746,7 @@
         {
             "type": "metric",
             "x": 0,
-            "y": 48,
+            "y": 54,
             "width": 8,
             "height": 6,
             "properties": {
@@ -2083,7 +1802,7 @@
         {
             "type": "text",
             "x": 0,
-            "y": 54,
+            "y": 60,
             "width": 24,
             "height": 1,
             "properties": {
@@ -2094,7 +1813,7 @@
         {
             "type": "metric",
             "x": 0,
-            "y": 55,
+            "y": 61,
             "width": 8,
             "height": 6,
             "properties": {
@@ -2144,7 +1863,7 @@
                     ],
                     [
                         {
-                            "expression": "SUM(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetWorkers\" namespace=\"placeholder-namespace\"', 'Sum', 60))",
+                            "expression": "SUM(SEARCH('{OpenSearchMigrations,OTelLib,phase,tier,qualifier} MetricName=\"rfsWorkerPhase\" OTelLib=\"documentMigration\" phase=\"starting\"', 'SampleCount', 60))",
                             "label": "",
                             "id": "e5",
                             "visible": false,
@@ -2153,19 +1872,9 @@
                     ],
                     [
                         {
-                            "expression": "IF(FILL(e5, -1) == 0, 0)",
-                            "label": "Fleet idle",
-                            "id": "e6",
-                            "visible": true,
-                            "region": "REGION",
-                            "color": "#879596"
-                        }
-                    ],
-                    [
-                        {
                             "expression": "IF((FILL(e5, -1) > 0) AND (FILL(DATAPOINT_COUNT([e3,e4]), 0) == 0), 0)",
                             "label": "Zero reported samples",
-                            "id": "e7",
+                            "id": "e6",
                             "visible": true,
                             "region": "REGION",
                             "color": "#60676D"
@@ -2189,7 +1898,7 @@
         {
             "type": "metric",
             "x": 8,
-            "y": 55,
+            "y": 61,
             "width": 8,
             "height": 6,
             "properties": {
@@ -2247,7 +1956,7 @@
                     ],
                     [
                         {
-                            "expression": "SUM(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetWorkers\" namespace=\"placeholder-namespace\"', 'Sum', 60))",
+                            "expression": "SUM(SEARCH('{OpenSearchMigrations,OTelLib,phase,tier,qualifier} MetricName=\"rfsWorkerPhase\" OTelLib=\"documentMigration\" phase=\"starting\"', 'SampleCount', 60))",
                             "label": "",
                             "id": "e6",
                             "visible": false,
@@ -2256,19 +1965,9 @@
                     ],
                     [
                         {
-                            "expression": "IF(FILL(e6, -1) == 0, 0)",
-                            "label": "Fleet idle",
-                            "id": "e7",
-                            "visible": true,
-                            "region": "REGION",
-                            "color": "#879596"
-                        }
-                    ],
-                    [
-                        {
                             "expression": "IF((FILL(e6, -1) > 0) AND (FILL(DATAPOINT_COUNT([e3,e5]), 0) == 0), 0)",
                             "label": "Zero reported samples",
-                            "id": "e8",
+                            "id": "e7",
                             "visible": true,
                             "region": "REGION",
                             "color": "#60676D"
@@ -2287,7 +1986,7 @@
         {
             "type": "metric",
             "x": 16,
-            "y": 55,
+            "y": 61,
             "width": 8,
             "height": 6,
             "properties": {
@@ -2371,7 +2070,7 @@
         {
             "type": "metric",
             "x": 0,
-            "y": 61,
+            "y": 67,
             "width": 8,
             "height": 6,
             "properties": {
@@ -2411,7 +2110,7 @@
                     ],
                     [
                         {
-                            "expression": "SUM(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetWorkers\" namespace=\"placeholder-namespace\"', 'Sum', 60))",
+                            "expression": "SUM(SEARCH('{OpenSearchMigrations,OTelLib,phase,tier,qualifier} MetricName=\"rfsWorkerPhase\" OTelLib=\"documentMigration\" phase=\"starting\"', 'SampleCount', 60))",
                             "label": "",
                             "id": "e4",
                             "visible": false,
@@ -2420,19 +2119,9 @@
                     ],
                     [
                         {
-                            "expression": "IF(FILL(e4, -1) == 0, 0)",
-                            "label": "Fleet idle",
-                            "id": "e5",
-                            "visible": true,
-                            "region": "REGION",
-                            "color": "#879596"
-                        }
-                    ],
-                    [
-                        {
                             "expression": "IF((FILL(e4, -1) > 0) AND (FILL(DATAPOINT_COUNT([e1,e2,e3]), 0) == 0), 0)",
                             "label": "Zero reported samples",
-                            "id": "e6",
+                            "id": "e5",
                             "visible": true,
                             "region": "REGION",
                             "color": "#60676D"
@@ -2451,7 +2140,7 @@
         {
             "type": "metric",
             "x": 8,
-            "y": 61,
+            "y": 67,
             "width": 8,
             "height": 6,
             "properties": {
@@ -2482,7 +2171,7 @@
                     ],
                     [
                         {
-                            "expression": "SUM(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetWorkers\" namespace=\"placeholder-namespace\"', 'Sum', 60))",
+                            "expression": "SUM(SEARCH('{OpenSearchMigrations,OTelLib,phase,tier,qualifier} MetricName=\"rfsWorkerPhase\" OTelLib=\"documentMigration\" phase=\"starting\"', 'SampleCount', 60))",
                             "label": "",
                             "id": "e3",
                             "visible": false,
@@ -2491,19 +2180,9 @@
                     ],
                     [
                         {
-                            "expression": "IF(FILL(e3, -1) == 0, 0)",
-                            "label": "Fleet idle",
-                            "id": "e4",
-                            "visible": true,
-                            "region": "REGION",
-                            "color": "#879596"
-                        }
-                    ],
-                    [
-                        {
                             "expression": "IF((FILL(e3, -1) > 0) AND (FILL(SUM(SEARCH('{OpenSearchMigrations,OTelLib,attempt,outcome,qualifier} MetricName=\"bulkAttempts\" OTelLib=\"documentMigration\"', 'Sum', 60)), 0) == 0), 0)",
                             "label": "No reported bulk attempts",
-                            "id": "e5",
+                            "id": "e4",
                             "visible": true,
                             "region": "REGION",
                             "color": "#60676D"
@@ -2522,7 +2201,7 @@
         {
             "type": "text",
             "x": 0,
-            "y": 67,
+            "y": 73,
             "width": 24,
             "height": 1,
             "properties": {
@@ -2533,7 +2212,7 @@
         {
             "type": "metric",
             "x": 0,
-            "y": 68,
+            "y": 74,
             "width": 8,
             "height": 6,
             "properties": {
@@ -2609,7 +2288,7 @@
                     ],
                     [
                         {
-                            "expression": "SUM(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetWorkers\" namespace=\"placeholder-namespace\"', 'Sum', 60))",
+                            "expression": "SUM(SEARCH('{OpenSearchMigrations,OTelLib,phase,tier,qualifier} MetricName=\"rfsWorkerPhase\" OTelLib=\"documentMigration\" phase=\"starting\"', 'SampleCount', 60))",
                             "label": "",
                             "id": "e8",
                             "visible": false,
@@ -2618,19 +2297,9 @@
                     ],
                     [
                         {
-                            "expression": "IF(FILL(e8, -1) == 0, 0)",
-                            "label": "Fleet idle",
-                            "id": "e9",
-                            "visible": true,
-                            "region": "REGION",
-                            "color": "#879596"
-                        }
-                    ],
-                    [
-                        {
                             "expression": "IF((FILL(e8, -1) > 0) AND (FILL(DATAPOINT_COUNT([e1,e2,e3,e4,e5,e6,e7]), 0) == 0), 0)",
                             "label": "Zero reported samples",
-                            "id": "e10",
+                            "id": "e9",
                             "visible": true,
                             "region": "REGION",
                             "color": "#60676D"
@@ -2649,7 +2318,7 @@
         {
             "type": "metric",
             "x": 8,
-            "y": 68,
+            "y": 74,
             "width": 8,
             "height": 6,
             "properties": {
@@ -2716,7 +2385,7 @@
                     ],
                     [
                         {
-                            "expression": "SUM(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetWorkers\" namespace=\"placeholder-namespace\"', 'Sum', 60))",
+                            "expression": "SUM(SEARCH('{OpenSearchMigrations,OTelLib,phase,tier,qualifier} MetricName=\"rfsWorkerPhase\" OTelLib=\"documentMigration\" phase=\"starting\"', 'SampleCount', 60))",
                             "label": "",
                             "id": "e7",
                             "visible": false,
@@ -2725,19 +2394,9 @@
                     ],
                     [
                         {
-                            "expression": "IF(FILL(e7, -1) == 0, 0)",
-                            "label": "Fleet idle",
-                            "id": "e8",
-                            "visible": true,
-                            "region": "REGION",
-                            "color": "#879596"
-                        }
-                    ],
-                    [
-                        {
                             "expression": "IF((FILL(e7, -1) > 0) AND (FILL(DATAPOINT_COUNT([e2,e4,e6]), 0) == 0), 0)",
                             "label": "Zero reported samples",
-                            "id": "e9",
+                            "id": "e8",
                             "visible": true,
                             "region": "REGION",
                             "color": "#60676D"
@@ -2756,7 +2415,7 @@
         {
             "type": "metric",
             "x": 16,
-            "y": 68,
+            "y": 74,
             "width": 8,
             "height": 6,
             "properties": {
@@ -2850,7 +2509,7 @@
                     ],
                     [
                         {
-                            "expression": "SUM(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetWorkers\" namespace=\"placeholder-namespace\"', 'Sum', 60))",
+                            "expression": "SUM(SEARCH('{OpenSearchMigrations,OTelLib,phase,tier,qualifier} MetricName=\"rfsWorkerPhase\" OTelLib=\"documentMigration\" phase=\"starting\"', 'SampleCount', 60))",
                             "label": "",
                             "id": "e10",
                             "visible": false,
@@ -2859,19 +2518,9 @@
                     ],
                     [
                         {
-                            "expression": "IF(FILL(e10, -1) == 0, 0)",
-                            "label": "Fleet idle",
-                            "id": "e11",
-                            "visible": true,
-                            "region": "REGION",
-                            "color": "#879596"
-                        }
-                    ],
-                    [
-                        {
                             "expression": "IF((FILL(e10, -1) > 0) AND (FILL(DATAPOINT_COUNT([e3,e6,e9]), 0) == 0), 0)",
                             "label": "Zero reported samples",
-                            "id": "e12",
+                            "id": "e11",
                             "visible": true,
                             "region": "REGION",
                             "color": "#60676D"
@@ -2890,7 +2539,7 @@
         {
             "type": "metric",
             "x": 0,
-            "y": 74,
+            "y": 80,
             "width": 8,
             "height": 6,
             "properties": {
@@ -2948,7 +2597,7 @@
                     ],
                     [
                         {
-                            "expression": "SUM(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetWorkers\" namespace=\"placeholder-namespace\"', 'Sum', 60))",
+                            "expression": "SUM(SEARCH('{OpenSearchMigrations,OTelLib,phase,tier,qualifier} MetricName=\"rfsWorkerPhase\" OTelLib=\"documentMigration\" phase=\"starting\"', 'SampleCount', 60))",
                             "label": "",
                             "id": "e6",
                             "visible": false,
@@ -2957,19 +2606,9 @@
                     ],
                     [
                         {
-                            "expression": "IF(FILL(e6, -1) == 0, 0)",
-                            "label": "Fleet idle",
-                            "id": "e7",
-                            "visible": true,
-                            "region": "REGION",
-                            "color": "#879596"
-                        }
-                    ],
-                    [
-                        {
                             "expression": "IF((FILL(e6, -1) > 0) AND (FILL(DATAPOINT_COUNT([e1,e2,e3,e4,e5]), 0) == 0), 0)",
                             "label": "Zero reported samples",
-                            "id": "e8",
+                            "id": "e7",
                             "visible": true,
                             "region": "REGION",
                             "color": "#60676D"
@@ -2988,7 +2627,7 @@
         {
             "type": "metric",
             "x": 8,
-            "y": 74,
+            "y": 80,
             "width": 8,
             "height": 6,
             "properties": {
@@ -3055,7 +2694,7 @@
                     ],
                     [
                         {
-                            "expression": "SUM(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetWorkers\" namespace=\"placeholder-namespace\"', 'Sum', 60))",
+                            "expression": "SUM(SEARCH('{OpenSearchMigrations,OTelLib,phase,tier,qualifier} MetricName=\"rfsWorkerPhase\" OTelLib=\"documentMigration\" phase=\"starting\"', 'SampleCount', 60))",
                             "label": "",
                             "id": "e7",
                             "visible": false,
@@ -3064,19 +2703,9 @@
                     ],
                     [
                         {
-                            "expression": "IF(FILL(e7, -1) == 0, 0)",
-                            "label": "Fleet idle",
-                            "id": "e8",
-                            "visible": true,
-                            "region": "REGION",
-                            "color": "#879596"
-                        }
-                    ],
-                    [
-                        {
                             "expression": "IF((FILL(e7, -1) > 0) AND (FILL(DATAPOINT_COUNT([e2,e4,e6]), 0) == 0), 0)",
                             "label": "Zero reported samples",
-                            "id": "e9",
+                            "id": "e8",
                             "visible": true,
                             "region": "REGION",
                             "color": "#60676D"
@@ -3095,7 +2724,7 @@
         {
             "type": "metric",
             "x": 16,
-            "y": 74,
+            "y": 80,
             "width": 8,
             "height": 6,
             "properties": {
@@ -3198,7 +2827,7 @@
                     ],
                     [
                         {
-                            "expression": "SUM(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetWorkers\" namespace=\"placeholder-namespace\"', 'Sum', 60))",
+                            "expression": "SUM(SEARCH('{OpenSearchMigrations,OTelLib,phase,tier,qualifier} MetricName=\"rfsWorkerPhase\" OTelLib=\"documentMigration\" phase=\"starting\"', 'SampleCount', 60))",
                             "label": "",
                             "id": "e11",
                             "visible": false,
@@ -3207,19 +2836,9 @@
                     ],
                     [
                         {
-                            "expression": "IF(FILL(e11, -1) == 0, 0)",
-                            "label": "Fleet idle",
-                            "id": "e12",
-                            "visible": true,
-                            "region": "REGION",
-                            "color": "#879596"
-                        }
-                    ],
-                    [
-                        {
                             "expression": "IF((FILL(e11, -1) > 0) AND (FILL(DATAPOINT_COUNT([e2,e4,e6,e8,e10]), 0) == 0), 0)",
                             "label": "Zero reported samples",
-                            "id": "e13",
+                            "id": "e12",
                             "visible": true,
                             "region": "REGION",
                             "color": "#60676D"
@@ -3238,7 +2857,7 @@
         {
             "type": "metric",
             "x": 0,
-            "y": 80,
+            "y": 86,
             "width": 8,
             "height": 6,
             "properties": {
@@ -3296,7 +2915,7 @@
                     ],
                     [
                         {
-                            "expression": "SUM(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetWorkers\" namespace=\"placeholder-namespace\"', 'Sum', 60))",
+                            "expression": "SUM(SEARCH('{OpenSearchMigrations,OTelLib,phase,tier,qualifier} MetricName=\"rfsWorkerPhase\" OTelLib=\"documentMigration\" phase=\"starting\"', 'SampleCount', 60))",
                             "label": "",
                             "id": "e6",
                             "visible": false,
@@ -3305,19 +2924,9 @@
                     ],
                     [
                         {
-                            "expression": "IF(FILL(e6, -1) == 0, 0)",
-                            "label": "Fleet idle",
-                            "id": "e7",
-                            "visible": true,
-                            "region": "REGION",
-                            "color": "#879596"
-                        }
-                    ],
-                    [
-                        {
                             "expression": "IF((FILL(e6, -1) > 0) AND (FILL(DATAPOINT_COUNT([e1,e4,e5]), 0) == 0), 0)",
                             "label": "Zero reported samples",
-                            "id": "e8",
+                            "id": "e7",
                             "visible": true,
                             "region": "REGION",
                             "color": "#60676D"
@@ -3336,7 +2945,7 @@
         {
             "type": "metric",
             "x": 8,
-            "y": 80,
+            "y": 86,
             "width": 8,
             "height": 6,
             "properties": {
@@ -3421,7 +3030,7 @@
                     ],
                     [
                         {
-                            "expression": "SUM(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetWorkers\" namespace=\"placeholder-namespace\"', 'Sum', 60))",
+                            "expression": "SUM(SEARCH('{OpenSearchMigrations,OTelLib,phase,tier,qualifier} MetricName=\"rfsWorkerPhase\" OTelLib=\"documentMigration\" phase=\"starting\"', 'SampleCount', 60))",
                             "label": "",
                             "id": "e9",
                             "visible": false,
@@ -3430,19 +3039,9 @@
                     ],
                     [
                         {
-                            "expression": "IF(FILL(e9, -1) == 0, 0)",
-                            "label": "Fleet idle",
-                            "id": "e10",
-                            "visible": true,
-                            "region": "REGION",
-                            "color": "#879596"
-                        }
-                    ],
-                    [
-                        {
                             "expression": "IF((FILL(e9, -1) > 0) AND (FILL(DATAPOINT_COUNT([e3,e6,e7,e8]), 0) == 0), 0)",
                             "label": "Zero reported samples",
-                            "id": "e11",
+                            "id": "e10",
                             "visible": true,
                             "region": "REGION",
                             "color": "#60676D"
@@ -3461,7 +3060,7 @@
         {
             "type": "metric",
             "x": 16,
-            "y": 80,
+            "y": 86,
             "width": 8,
             "height": 6,
             "properties": {
@@ -3528,7 +3127,7 @@
                     ],
                     [
                         {
-                            "expression": "SUM(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetWorkers\" namespace=\"placeholder-namespace\"', 'Sum', 60))",
+                            "expression": "SUM(SEARCH('{OpenSearchMigrations,OTelLib,phase,tier,qualifier} MetricName=\"rfsWorkerPhase\" OTelLib=\"documentMigration\" phase=\"starting\"', 'SampleCount', 60))",
                             "label": "",
                             "id": "e7",
                             "visible": false,
@@ -3537,19 +3136,9 @@
                     ],
                     [
                         {
-                            "expression": "IF(FILL(e7, -1) == 0, 0)",
-                            "label": "Fleet idle",
-                            "id": "e8",
-                            "visible": true,
-                            "region": "REGION",
-                            "color": "#879596"
-                        }
-                    ],
-                    [
-                        {
                             "expression": "IF((FILL(e7, -1) > 0) AND (FILL(SUM(SEARCH('{OpenSearchMigrations,OTelLib,attempt,outcome,qualifier} MetricName=\"bulkAttempts\" OTelLib=\"documentMigration\"', 'Sum', 60)), 0) == 0), 0)",
                             "label": "No reported bulk attempts",
-                            "id": "e9",
+                            "id": "e8",
                             "visible": true,
                             "region": "REGION",
                             "color": "#60676D"
@@ -3568,7 +3157,7 @@
         {
             "type": "metric",
             "x": 0,
-            "y": 86,
+            "y": 92,
             "width": 8,
             "height": 6,
             "properties": {
@@ -3585,7 +3174,7 @@
                         "container",
                         "bulk-loader",
                         "namespace",
-                        "ma",
+                        "placeholder-namespace",
                         {
                             "id": "m1",
                             "stat": "Sum",
@@ -3599,7 +3188,7 @@
                         "container",
                         "bulk-loader",
                         "namespace",
-                        "ma",
+                        "placeholder-namespace",
                         {
                             "id": "m2",
                             "stat": "Sum",
@@ -3618,7 +3207,7 @@
                     ],
                     [
                         {
-                            "expression": "SUM(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetWorkers\" namespace=\"placeholder-namespace\"', 'Sum', 60))",
+                            "expression": "SUM(SEARCH('{OpenSearchMigrations,OTelLib,phase,tier,qualifier} MetricName=\"rfsWorkerPhase\" OTelLib=\"documentMigration\" phase=\"starting\"', 'SampleCount', 60))",
                             "label": "",
                             "id": "e4",
                             "visible": false,
@@ -3627,19 +3216,9 @@
                     ],
                     [
                         {
-                            "expression": "IF(FILL(e4, -1) == 0, 0)",
-                            "label": "Fleet idle",
-                            "id": "e5",
-                            "visible": true,
-                            "region": "REGION",
-                            "color": "#879596"
-                        }
-                    ],
-                    [
-                        {
                             "expression": "IF((FILL(e4, -1) > 0) AND (FILL(DATAPOINT_COUNT([e3]), 0) == 0), 0)",
                             "label": "Zero reported samples",
-                            "id": "e6",
+                            "id": "e5",
                             "visible": true,
                             "region": "REGION",
                             "color": "#60676D"
@@ -3658,7 +3237,7 @@
         {
             "type": "metric",
             "x": 8,
-            "y": 86,
+            "y": 92,
             "width": 8,
             "height": 6,
             "properties": {
@@ -3761,7 +3340,7 @@
                     ],
                     [
                         {
-                            "expression": "SUM(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetWorkers\" namespace=\"placeholder-namespace\"', 'Sum', 60))",
+                            "expression": "SUM(SEARCH('{OpenSearchMigrations,OTelLib,phase,tier,qualifier} MetricName=\"rfsWorkerPhase\" OTelLib=\"documentMigration\" phase=\"starting\"', 'SampleCount', 60))",
                             "label": "",
                             "id": "e11",
                             "visible": false,
@@ -3770,19 +3349,9 @@
                     ],
                     [
                         {
-                            "expression": "IF(FILL(e11, -1) == 0, 0)",
-                            "label": "Fleet idle",
-                            "id": "e12",
-                            "visible": true,
-                            "region": "REGION",
-                            "color": "#879596"
-                        }
-                    ],
-                    [
-                        {
                             "expression": "IF((FILL(e11, -1) > 0) AND (FILL(DATAPOINT_COUNT([e2,e4,e6,e8,e10]), 0) == 0), 0)",
                             "label": "Zero reported samples",
-                            "id": "e13",
+                            "id": "e12",
                             "visible": true,
                             "region": "REGION",
                             "color": "#60676D"
@@ -3799,72 +3368,9 @@
             }
         },
         {
-            "type": "metric",
-            "x": 16,
-            "y": 86,
-            "width": 8,
-            "height": 6,
-            "properties": {
-                "title": "Fleet resource sampling per minute",
-                "view": "timeSeries",
-                "stacked": false,
-                "region": "REGION",
-                "period": 60,
-                "stat": "Sum",
-                "metrics": [
-                    [
-                        "OpenSearchMigrations",
-                        "rfsFleetCensusSamples",
-                        "namespace",
-                        "placeholder-namespace",
-                        {
-                            "id": "m1",
-                            "stat": "Sum",
-                            "visible": true,
-                            "region": "REGION",
-                            "label": "fleet snapshots"
-                        }
-                    ],
-                    [
-                        "OpenSearchMigrations",
-                        "rfsFleetCpuMissingWorkers",
-                        "namespace",
-                        "placeholder-namespace",
-                        {
-                            "id": "m2",
-                            "stat": "Sum",
-                            "visible": true,
-                            "region": "REGION",
-                            "label": "workers awaiting CPU"
-                        }
-                    ],
-                    [
-                        "OpenSearchMigrations",
-                        "rfsFleetMemoryMissingWorkers",
-                        "namespace",
-                        "placeholder-namespace",
-                        {
-                            "id": "m3",
-                            "stat": "Sum",
-                            "visible": true,
-                            "region": "REGION",
-                            "label": "workers awaiting memory"
-                        }
-                    ]
-                ],
-                "yAxis": {
-                    "left": {
-                        "label": "count",
-                        "showUnits": false,
-                        "min": 0
-                    }
-                }
-            }
-        },
-        {
             "type": "text",
             "x": 0,
-            "y": 92,
+            "y": 98,
             "width": 24,
             "height": 1,
             "properties": {
@@ -3875,7 +3381,7 @@
         {
             "type": "metric",
             "x": 0,
-            "y": 93,
+            "y": 99,
             "width": 8,
             "height": 6,
             "properties": {
@@ -3897,7 +3403,7 @@
                     ],
                     [
                         {
-                            "expression": "SUM(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetWorkers\" namespace=\"placeholder-namespace\"', 'Sum', 60))",
+                            "expression": "SUM(SEARCH('{OpenSearchMigrations,OTelLib,phase,tier,qualifier} MetricName=\"rfsWorkerPhase\" OTelLib=\"documentMigration\" phase=\"starting\"', 'SampleCount', 60))",
                             "label": "",
                             "id": "e2",
                             "visible": false,
@@ -3906,19 +3412,9 @@
                     ],
                     [
                         {
-                            "expression": "IF(FILL(e2, -1) == 0, 0)",
-                            "label": "Fleet idle",
-                            "id": "e3",
-                            "visible": true,
-                            "region": "REGION",
-                            "color": "#879596"
-                        }
-                    ],
-                    [
-                        {
                             "expression": "IF((FILL(e2, -1) > 0) AND (FILL(DATAPOINT_COUNT([e1]), 0) == 0), 0)",
                             "label": "Zero reported samples",
-                            "id": "e4",
+                            "id": "e3",
                             "visible": true,
                             "region": "REGION",
                             "color": "#60676D"
@@ -3937,7 +3433,7 @@
         {
             "type": "metric",
             "x": 8,
-            "y": 93,
+            "y": 99,
             "width": 8,
             "height": 6,
             "properties": {
@@ -4004,7 +3500,7 @@
                     ],
                     [
                         {
-                            "expression": "SUM(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetWorkers\" namespace=\"placeholder-namespace\"', 'Sum', 60))",
+                            "expression": "SUM(SEARCH('{OpenSearchMigrations,OTelLib,phase,tier,qualifier} MetricName=\"rfsWorkerPhase\" OTelLib=\"documentMigration\" phase=\"starting\"', 'SampleCount', 60))",
                             "label": "",
                             "id": "e7",
                             "visible": false,
@@ -4013,19 +3509,9 @@
                     ],
                     [
                         {
-                            "expression": "IF(FILL(e7, -1) == 0, 0)",
-                            "label": "Fleet idle",
-                            "id": "e8",
-                            "visible": true,
-                            "region": "REGION",
-                            "color": "#879596"
-                        }
-                    ],
-                    [
-                        {
                             "expression": "IF((FILL(e7, -1) > 0) AND (FILL(DATAPOINT_COUNT([e2,e4,e6]), 0) == 0), 0)",
                             "label": "Zero reported samples",
-                            "id": "e9",
+                            "id": "e8",
                             "visible": true,
                             "region": "REGION",
                             "color": "#60676D"
@@ -4044,7 +3530,7 @@
         {
             "type": "metric",
             "x": 16,
-            "y": 93,
+            "y": 99,
             "width": 8,
             "height": 6,
             "properties": {
@@ -4137,7 +3623,7 @@
         {
             "type": "metric",
             "x": 0,
-            "y": 99,
+            "y": 105,
             "width": 8,
             "height": 6,
             "properties": {
@@ -4213,7 +3699,7 @@
                     ],
                     [
                         {
-                            "expression": "SUM(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetWorkers\" namespace=\"placeholder-namespace\"', 'Sum', 60))",
+                            "expression": "SUM(SEARCH('{OpenSearchMigrations,OTelLib,phase,tier,qualifier} MetricName=\"rfsWorkerPhase\" OTelLib=\"documentMigration\" phase=\"starting\"', 'SampleCount', 60))",
                             "label": "",
                             "id": "e8",
                             "visible": false,
@@ -4222,19 +3708,9 @@
                     ],
                     [
                         {
-                            "expression": "IF(FILL(e8, -1) == 0, 0)",
-                            "label": "Fleet idle",
-                            "id": "e9",
-                            "visible": true,
-                            "region": "REGION",
-                            "color": "#879596"
-                        }
-                    ],
-                    [
-                        {
                             "expression": "IF((FILL(e8, -1) > 0) AND (FILL(DATAPOINT_COUNT([e1,e4,e7]), 0) == 0), 0)",
                             "label": "Zero reported samples",
-                            "id": "e10",
+                            "id": "e9",
                             "visible": true,
                             "region": "REGION",
                             "color": "#60676D"
@@ -4253,7 +3729,7 @@
         {
             "type": "metric",
             "x": 8,
-            "y": 99,
+            "y": 105,
             "width": 8,
             "height": 6,
             "properties": {
@@ -4275,7 +3751,7 @@
                     ],
                     [
                         {
-                            "expression": "SUM(SEARCH('{OpenSearchMigrations,namespace,tier} MetricName=\"rfsFleetWorkers\" namespace=\"placeholder-namespace\"', 'Sum', 60))",
+                            "expression": "SUM(SEARCH('{OpenSearchMigrations,OTelLib,phase,tier,qualifier} MetricName=\"rfsWorkerPhase\" OTelLib=\"documentMigration\" phase=\"starting\"', 'SampleCount', 60))",
                             "label": "",
                             "id": "e2",
                             "visible": false,
@@ -4284,19 +3760,9 @@
                     ],
                     [
                         {
-                            "expression": "IF(FILL(e2, -1) == 0, 0)",
-                            "label": "Fleet idle",
-                            "id": "e3",
-                            "visible": true,
-                            "region": "REGION",
-                            "color": "#879596"
-                        }
-                    ],
-                    [
-                        {
                             "expression": "IF((FILL(e2, -1) > 0) AND (FILL(DATAPOINT_COUNT([e1]), 0) == 0), 0)",
                             "label": "Zero reported samples",
-                            "id": "e4",
+                            "id": "e3",
                             "visible": true,
                             "region": "REGION",
                             "color": "#60676D"

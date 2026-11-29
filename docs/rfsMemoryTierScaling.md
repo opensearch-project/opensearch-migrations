@@ -510,36 +510,23 @@ The console includes the following fields when `memoryScaling` is configured.
 
 ### What the fleet used
 
-Read CPU and memory alongside source documents processed per second. Each colored band shows one tier's
-CPU consumption in cores or sampled container working set in GiB. The gray band shows the portion
-of running containers’ limits above measured usage. It includes the full limit of any worker whose
-usage reading is missing. A worker measured above its own limit contributes zero to the gray band
-and its full measured usage to its tier. A pending worker starts contributing once its bulk-loader
-container runs. Workers from different migrations can have different limits at the same
-tier, so each running worker contributes its own configured limit. Workers without memory scaling
-contribute to tier 0.
+CloudWatch on EKS shows three resource panels using the existing OTel collector.
 
-CPU requests influence placement. EC2 cost depends on which nodes run and for how long. On the
-memory chart, a large gray band can coexist with an OOM in one worker. Grafana's hottest-pod
-panels compare each running pod with its own limit. Working-set samples can miss a brief peak.
-Use the OOM evidence and the shard's `requiredMemoryTier` to investigate an escalation.
+- **RFS fleet CPU used (cores)** shows CPU seconds consumed per second, averaged over five minutes.
+- **RFS worker memory (GiB)** shows the average and highest observed container working set per minute. A short peak can fall between observations.
+- **Reporting RFS workers by memory tier** counts one phase heartbeat per JVM per second. A worker that reports for half a minute contributes about 0.5 workers to that minute. A supervisor between JVM launches contributes no heartbeat.
 
-On EKS the resource sampler lists running bulk-loader containers every 15 seconds and reads CPU
-and working set from the kubelets hosting them. It matches the pod UID, container, and sample time
-before summing by tier. CloudWatch plots the mean of each minute’s successful censuses. A worker
-observed in one of four successful censuses contributes one quarter of its observation to that minute.
-An empty census contributes zero. During partial coverage the colored bands sum only the workers
-with fresh readings. A failed pod list contributes no observation. The sampling panel shows how
-many censuses succeeded and how many workers were awaiting each measurement. Resource series begin
-at rollout, and new tiers appear when first observed. For a self-managed target, set
-`metrics.cloudWatch.showManagedTargetDomain` to `false` to hide the managed-service panels.
-Grafana computes CPU independently from the rate of `container_cpu_usage_seconds_total`, joined
-with the running pod and its tier.
+The CPU and per-worker memory panels read CloudWatch metrics by container and Kubernetes namespace. Clusters that share those dimensions in one AWS account and Region contribute to the same panels.
+
+With `kube-prometheus-stack` enabled, **Fleet memory used vs. running-container limits (GiB)** adds two lines. Prometheus sums the configured limits of running bulk-loader containers every 15 seconds. For measured use it sums working sets observed within the last minute for those same container IDs. A newly started worker contributes its limit immediately and its usage once measured. A healthy inventory with no running workers produces zero on both lines. Missing inventory or an unavailable Prometheus leaves gaps. CloudWatch averages the observations within each minute. With the stack disabled, the dashboard displays instructions to enable it in the same panel.
+
+Grafana shows CPU and memory use by tier. The gray band shows the portion of each running container’s limit above its measured use. **Workers by memory tier** includes running supervisors between JVM launches. Workers without memory scaling contribute to tier 0. The hottest-pod panels compare each pod with its own limit. A single worker can run out of memory even when the fleet has spare capacity. Use the OOM evidence and the shard’s `requiredMemoryTier` to investigate an escalation. CPU requests influence placement, and EC2 cost depends on how long the nodes run.
+
+For a self-managed target, set `metrics.cloudWatch.showManagedTargetDomain` to `false` to hide the managed-service panels.
 
 ### Investigating a move to a higher tier
 
-**Workers by memory tier** shows how many running workers used each tier. It sits next to fleet memory
-in **Throughput and worker resources**. A run that stays at its starting size uses only tier 0.
+Compare the worker tier chart with memory use in **Throughput and worker resources**. A run that stays at its starting size uses only tier 0.
 
 For a run that climbs the ladder, `workItemsEscalated` counts applied moves by destination tier.
 One item can move several times. The applied-action logs identify the items and can reconcile counts

@@ -113,6 +113,36 @@ metrics:
                   target_label: tier
                   replacement: '0'
     # {{ if .Values.metrics.cloudWatch.enabled }}
+      # {{ if include "migration.rfsFleetMemoryEnabled" . }}
+      prometheus/rfs-fleet-memory:
+        config:
+          scrape_configs:
+            - job_name: rfs-fleet-memory
+              scrape_interval: 15s
+              metrics_path: /federate
+              honor_labels: true
+              honor_timestamps: true
+              params:
+                'match[]': ['{__name__=~"rfs_fleet_memory_(measured|limit)_gib",namespace="{{ .Release.Namespace }}"}']
+              kubernetes_sd_configs:
+                - role: endpoints
+                  namespaces:
+                    names: ['{{ (index .Values.charts "kube-prometheus-stack").namespace | default .Release.Namespace }}']
+                  selectors:
+                    - role: endpoints
+                      label: 'release=kube-prometheus-stack,self-monitor'
+              # Scrape the first Prometheus replica once, from the collector on its node.
+              relabel_configs:
+                - source_labels: [__meta_kubernetes_pod_node_name]
+                  regex: ${K8S_NODE_NAME}
+                  action: keep
+                - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name, __meta_kubernetes_pod_label_apps_kubernetes_io_pod_index, __meta_kubernetes_endpoint_port_name]
+                  regex: 'prometheus;0;http-web'
+                  action: keep
+              metric_relabel_configs:
+                - target_label: qualifier
+                  replacement: '${env:QUALIFIER}'
+      # {{ end }}
       # CloudWatch-only scrape of kubelet PVC statistics. Prometheus continues
       # to use kube-prometheus-stack's kubelet scrape and joins these series to
       # Strimzi PVC labels; CloudWatch has no Kubernetes label join, so the
@@ -194,11 +224,11 @@ metrics:
       cumulativetodelta:
       filter/skip-rfs-tier-metrics:
         metric_conditions:
-          - scope.name == "fleetMonitor" or scope.name == "rfsFleetResources"
+          - scope.name == "fleetMonitor"
           - metric.name == "workItemsEscalated" or metric.name == "dirtyLeasesReleased"
       filter/only-rfs-tier-metrics:
         metric_conditions:
-          - scope.name != "fleetMonitor" and scope.name != "rfsFleetResources" and metric.name != "workItemsEscalated" and metric.name != "dirtyLeasesReleased"
+          - scope.name != "fleetMonitor" and metric.name != "workItemsEscalated" and metric.name != "dirtyLeasesReleased"
       resource/kafka:
         attributes:
           - key: EKSClusterName
@@ -297,14 +327,12 @@ metrics:
         metric_declarations:
           - dimensions: [[OTelLib, qualifier, tier]]
             metric_name_selectors: ['^tier', '^workItemsEscalated$', '^dirtyLeasesReleased$']
-          - dimensions: [[namespace, tier]]
-            metric_name_selectors: ['^rfsFleet(Workers|CpuUsed|MemoryUsed)$']
-          - dimensions: [[namespace]]
-            metric_name_selectors: ['^rfsFleet(CensusSamples|(Cpu|Memory)(Unused|AwaitingSample|MissingWorkers))$']
       awsemf/cadvisor:
         namespace: 'OpenSearchMigrations'
         dimension_rollup_option: NoDimensionRollup
         metric_declarations:
+          - dimensions: [[namespace, qualifier]]
+            metric_name_selectors: ['^rfs_fleet_memory_(measured|limit)_gib$']
           # The capture-replay dashboard reads the [container, namespace] working-set row.
           - dimensions: [[container, namespace], [container, namespace, pod]]
             metric_name_selectors:
@@ -400,6 +428,12 @@ metrics:
           processors: [batch]
           exporters: [prometheus]
     # {{ if .Values.metrics.cloudWatch.enabled }}
+        # {{ if include "migration.rfsFleetMemoryEnabled" . }}
+        metrics/rfs-fleet-memory:
+          receivers: [prometheus/rfs-fleet-memory]
+          processors: [batch]
+          exporters: [awsemf/cadvisor]
+        # {{ end }}
         metrics/kafka-pvc-cloudwatch:
           receivers: [prometheus/kafka-pvc-cloudwatch]
           processors: [resource/remove_default_attributes, resource/kafka, batch]

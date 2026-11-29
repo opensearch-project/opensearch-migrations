@@ -12,6 +12,8 @@ spec:
       app: otel-collector
   template:
     metadata:
+      annotations:
+        checksum/config: {{ tpl .Values.metrics.collectorConfig . | sha256sum }}
       labels:
         app: otel-collector
     spec:
@@ -113,7 +115,7 @@ spec:
     - name: otlp-grpc
       port: 4317
       targetPort: otlp-grpc
-{{- if .Values.metrics.serviceMonitor.enabled }}
+{{- if and .Values.metrics.serviceMonitor.enabled (or (get .Values.conditionalPackageInstalls "kube-prometheus-stack") (.Capabilities.APIVersions.Has "monitoring.coreos.com/v1/ServiceMonitor")) }}
 ---
 # ServiceMonitor CRD comes from kube-prometheus-stack, which is installed by the
 # pre-install chart installer job. Helm caches API discovery before running hooks,
