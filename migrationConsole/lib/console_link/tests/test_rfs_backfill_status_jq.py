@@ -198,6 +198,34 @@ def test_both_views_show_the_failed_documents_the_monitor_writes():
     assert "failed 319)" in _format_snapshot_migration_backfill_status(backfill)
 
 
+def test_both_views_show_large_counts_in_full():
+    from console_link.workflow.resource_tree import ResourceNode, format_live_status
+    from console_link.workflow.tree_utils import _format_snapshot_migration_backfill_status
+
+    backfill = document_backfill(console_status(
+        status=StepStateWithPause.RUNNING, percentage_completed=100 / 3, shard_total=3_000_000,
+        shard_complete=1_000_000, documents_failed=1_234_567, documents_failed_non_retryable=1_234_567,
+        documents_failed_retries_exhausted=0,
+        shards_with_failures=[ShardFailedDocuments(index="logs", shard=0, non_retryable=1_234_567,
+                                                   retries_exhausted=0)]))
+    resource = ResourceNode(name="sm-0", plural="snapshotmigrations", phase="Running", depends_on=[], spec={},
+                            status={"documentBackfill": backfill})
+
+    assert format_live_status(resource)[0] == "Backfill status: 33%, shards 1000000/3000000, failed 1234567"
+    assert "(33.3333%, shards 1000000/3000000, in progress 0, waiting 0, failed 1234567)" in (
+        _format_snapshot_migration_backfill_status(backfill))
+
+
+@pytest.mark.parametrize("value, shown", [
+    (1_234_567, "1234567"), (1_234_567.0, "1234567"), (50.0, "50"), (45.5, "45.5"), (100 / 3, "33.3333"),
+    (1_234_567.25, "1234567.25"), (0, "0"), (None, None), (True, None), ("12.3", "12.3"),
+])
+def test_step_view_numbers_are_never_in_exponent_notation(value, shown):
+    from console_link.workflow.tree_utils import _format_number
+
+    assert _format_number(value) == shown
+
+
 def test_views_say_nothing_about_failures_when_none_were_counted():
     from console_link.workflow.resource_tree import ResourceNode, format_live_status
     from console_link.workflow.tree_utils import _format_snapshot_migration_backfill_status

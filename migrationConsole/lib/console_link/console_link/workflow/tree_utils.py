@@ -632,11 +632,24 @@ def get_node_phase(node: dict) -> str:
 
 
 def _format_number(value: Any) -> Optional[str]:
+    """A count or percentage as status text: whole numbers in full (``:g`` would print 1234567 as
+    1.23457e+06), anything else to at most four decimal places."""
     if isinstance(value, bool) or value is None:
         return None
-    if isinstance(value, (int, float)):
-        return f"{value:g}"
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        return f"{value:.4f}".rstrip("0").rstrip(".")
     return str(value)
+
+
+def failed_count_as_of(backfill: Dict[str, Any]) -> Optional[str]:
+    """When the failed-document count shown was taken, if that wasn't this refresh: the monitor keeps the last
+    count when it can't take a new one, and counts only grow, so that one is a lower bound."""
+    counted_at = (backfill.get('failures') or {}).get('countedAt')
+    return counted_at if counted_at and counted_at != backfill.get('updatedAt') else None
 
 
 def _format_snapshot_migration_backfill_status(status: Dict[str, Any]) -> Optional[str]:
@@ -664,9 +677,7 @@ def _format_snapshot_migration_backfill_status(status: Dict[str, Any]) -> Option
         details.append(f"waiting {shards_waiting}")
 
     if (summary.get('documentsFailed') or 0) > 0:
-        # A count carried over from an earlier refresh is a lower bound (see resource_tree.failed_count_as_of).
-        counted_at = (status.get('failures') or {}).get('countedAt')
-        at_least = "at least " if counted_at and counted_at != updated_at else ""
+        at_least = "at least " if failed_count_as_of(status) else ""
         details.append(f"failed {at_least}{_format_number(summary['documentsFailed'])}")
 
     parts = [str(phase)] if phase else []

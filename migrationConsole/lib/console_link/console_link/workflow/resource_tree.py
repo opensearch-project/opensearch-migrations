@@ -8,7 +8,7 @@ from rich.tree import Tree
 
 from .commands.crd_utils import list_migration_resources_full
 from .tree_utils import (
-    get_node_input_parameter, get_step_rich_label, is_approval_node, get_node_phase,
+    failed_count_as_of, get_node_input_parameter, get_step_rich_label, is_approval_node, get_node_phase,
 )
 
 
@@ -478,13 +478,6 @@ def _format_eta(eta_ms) -> Optional[str]:
     m, s = divmod(int(eta_ms / 1000), 60)
     h, m = divmod(m, 60)
     return f"{h}h {m}m {s}s"
-
-
-def failed_count_as_of(backfill: Dict[str, Any]) -> Optional[str]:
-    """When the failed-document count shown was taken, if that wasn't this refresh: the monitor keeps the last
-    count when it can't take a new one, and counts only grow, so that one is a lower bound."""
-    counted_at = (backfill.get('failures') or {}).get('countedAt')
-    return counted_at if counted_at and counted_at != backfill.get('updatedAt') else None
 
 
 def _format_failed_documents(backfill: Dict[str, Any]):
