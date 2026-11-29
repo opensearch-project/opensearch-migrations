@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Developer check for workload NodePool overrides: runs helm lint with a --helm-values file and
-# prints the NodePools it would render. Needs only helm; no AWS access or cluster. aws-bootstrap.sh
+# prints the NodePools it would render. Runs locally without AWS access or a cluster. aws-bootstrap.sh
 # validates the same NodePools against the cluster's CRD once the cluster exists.
 #
 # Usage:
@@ -17,7 +17,7 @@ if [[ $# -eq 0 ]]; then
 fi
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-chart_dir="$(cd "${script_dir}/../../charts/aggregates/migrationAssistantWithArgo" && pwd)"
+chart_dir=$("${script_dir}/../../stageHelmChart.sh")
 
 values_flags=(-f "${chart_dir}/values.yaml" -f "${chart_dir}/valuesEks.yaml")
 for f in "$@"; do

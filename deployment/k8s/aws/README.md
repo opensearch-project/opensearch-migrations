@@ -298,7 +298,7 @@ which do move running pods.
 To check an override file without deploying, run
 [`examples/check-nodepool-overrides.sh`](./examples/check-nodepool-overrides.sh)
 with it. The script runs `helm lint` and prints the NodePools that would be
-rendered. It only needs `helm`. The bootstrap itself checks that each
+rendered from the locally built chart. The bootstrap itself checks that each
 `--helm-values` file exists before doing anything else. Once the cluster
 exists, and before it mirrors or builds images, it also renders the workload
 NodePools from those files and validates them against the cluster's NodePool
