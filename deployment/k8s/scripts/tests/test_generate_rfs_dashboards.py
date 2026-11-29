@@ -734,7 +734,8 @@ class GeneratedDashboardTest(unittest.TestCase):
                 rendered = subprocess.check_output([
                     "helm", "template", "verify", str(CHART_DIRECTORY), "--namespace", "worker-ns",
                     "--kube-version", "1.35.0", "-f", str(CHART_DIRECTORY / "valuesEks.yaml"),
-                    "--set-string", "stageName=my-stage,aws.region=us-east-2,aws.account=123456789012,aws.eksClusterName=verify",
+                    "--set-string", "stageName=my-stage,aws.region=us-east-2",
+                    "--set-string", "aws.account=123456789012,aws.eksClusterName=verify",
                     "--set", f"conditionalPackageInstalls.kube-prometheus-stack={str(enabled).lower()}",
                 ], text=True)
                 body = re.search(r'dashboardName: "[^"]*-ReindexFromSnapshot"\n\s+dashboardBody: (.+)', rendered)
