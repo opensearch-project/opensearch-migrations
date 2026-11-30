@@ -36,7 +36,12 @@ RESOURCE_UID_LABEL="${MIGRATION_RESOURCE_UID_LABEL}"
 # Memory-tier scaling env block: rendered into the CronJob ONLY when the feature is on, so the
 # feature-off CronJob object is byte-identical to the pre-feature one.
 MEMORY_SCALING_ENV=""
+echo '[]' > /tmp/rfs-tiers.json
 if [ -n "${MEMORY_SCALING_ENABLED:-}" ]; then
+    # On resubmission keep the quantities of already-numbered tiers, including a clamped maximum.
+    kubectl get configmap "$TIER_POLICY_CONFIGMAP" --ignore-not-found -o json > /tmp/previous-rfs-policy.json
+    CONSOLE_CONFIG_BASE64="$(python3 "$WORKFLOW_SCRIPTS_ROOT/resolveRfsTierTable.py" \
+        /tmp/previous-rfs-policy.json /tmp/rfs-tiers.json)"
     MEMORY_SCALING_ENV="$(cat <<EOF
                 - {name: MEMORY_SCALING_ENABLED,     value: "${MEMORY_SCALING_ENABLED}"}
                 - {name: TIER_POLICY_CONFIGMAP,      value: "${TIER_POLICY_CONFIGMAP}"}

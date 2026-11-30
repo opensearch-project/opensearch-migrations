@@ -1576,9 +1576,6 @@ export const ResourceManagement = WorkflowBuilder.create({
                         expr.literal(" == "),
                         b.inputs.configChecksum
                     ),
-                    // Failed is terminal everywhere: when the monitor commits Failed (shards
-                    // exceed memoryScaling.maxMemory), the waiting workflow step must fail and
-                    // propagate rather than wait forever.
                     failureCondition: "status.phase in (Error, Failed)"
                 }
             })

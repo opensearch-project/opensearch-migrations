@@ -18,6 +18,7 @@ These tests are long (each climbs the ladder on OOM-restart + 1-minute monitor s
 only run when selected explicitly via --test_ids.
 """
 
+from contextlib import closing
 import json
 import logging
 import os
@@ -25,14 +26,17 @@ import re
 import time
 import uuid
 
-from kubernetes import client
+import yaml
+from kubernetes import client, watch
 from kubernetes.client.rest import ApiException
 from kubernetes.stream import stream as k8s_stream
 
+from console_link.models.backfill_rfs import working_state_index
 from console_link.workflow.commands.crd_utils import CRD_GROUP, CRD_VERSION
 from ..common_utils import convert_to_b64
 from ..cluster_version import ElasticsearchV7_X, OpensearchV2_X
-from .basic_tests import SNAPSHOT_MIGRATION_PLURAL
+from .basic_tests import INNER_WORKFLOW_NAME, SNAPSHOT_MIGRATION_PLURAL
+from .change_restriction_override_tests import run_workflow_cli_ok
 from .cdc_base import load_k8s_config
 from .ma_argo_test_base import MATestBase, MigrationType, MATestUserArguments
 
@@ -310,49 +314,162 @@ class Test0090MemoryTierEscalationCompletes(MemoryTierTestBase):
         assert summary.get("shardsMigrated") == expected_shards, f"summary: {summary}"
 
 
-class Test0091MemoryTierExhaustionFails(MemoryTierTestBase):
-    """(b) A shard that cannot fit even at maxMemory: the migration ends Failed, the parent
-    workflow fails (does not hang), and the rollup lists succeeded vs incomplete indices."""
+class Test0091MemoryTierExhaustionPausesAndResumes(MemoryTierTestBase):
+    """Preserve a partly completed migration through a ceiling pause and an operator resubmission."""
 
     def __init__(self, user_args: MATestUserArguments):
-        super().__init__(user_args, "Memory-tier scaling: shards exceeding maxMemory fail the migration.")
+        super().__init__(user_args, "Raise maxMemory on a paused backfill and finish its original shards.")
 
     def prepare_workflow_snapshot_and_migration_config(self):
-        # Two tiers only (1400Mi, 2800Mi); the heavy shards overflow both.
-        self.workflow_snapshot_and_migration_config = [{
-            "migrations": [{"documentBackfillConfig": self.backfill_config(max_memory="2800Mi")}]
-        }]
+        config = self.backfill_config(max_memory="2400Mi")
+        # Both ceilings are below 1400Mi × 4. Recovery must preserve the old clamped tier 1
+        # and add tier 2 for the pending shards, even though a fresh ladder has just two tiers.
+        config["memoryScaling"]["growthFactor"] = 4
+        # Keep the working index observable after normal monitor cleanup.
+        config["useTargetClusterForWorkCoordination"] = True
+        self.workflow_snapshot_and_migration_config = [{"migrations": [{"documentBackfillConfig": config}]}]
+
+    def _checkpoints(self, index):
+        query = {"size": 100, "_source": ["indexName", "completedAt", "requiredMemoryTier"],
+                 "query": {"bool": {"must_not": [{"ids": {"values": ["shard_setup"]}}]}}}
+        return {hit["_id"]: hit["_source"] for page in self.target_cluster.scroll_hit_pages(index, query)
+                for hit in page}
 
     def workflow_perform_migrations(self, timeout_seconds: int = 3600):
-        if not self.workflow_name:
-            raise ValueError("Workflow name is not available")
         if not self.imported_clusters:
             self.argo_service.resume_workflow(workflow_name=self.workflow_name)
-        phase = self.wait_observing_tiers(timeout_seconds=timeout_seconds)
-        assert phase == "Failed", f"expected the SnapshotMigration to end Failed, got {phase}"
+        migration = self._wait_for_pause(timeout_seconds)
+        name, uid = migration["metadata"]["name"], migration["metadata"]["uid"]
+        session = migration["status"]["rfsSessionName"]
+        backfill = migration["status"]["documentBackfill"]
+        assert backfill["phase"] == "Paused"
+        assert backfill["summary"]["shardsBlockedByMaxMemory"] == HEAVY_SHARDS
+        assert backfill["summary"]["maxMemory"] == "2400Mi"
+        for text in (f"{HEAVY_SHARDS} shards", "2400Mi", "workflow configure edit", "workflow submit"):
+            assert text in backfill["message"]
+        status_text = " ".join(run_workflow_cli_ok(["status"]).replace("│", " ").split())
+        assert backfill["message"] in status_text
+        original = self.argo_service._get_workflow_status_json(INNER_WORKFLOW_NAME)
+        assert original["status"]["phase"] == "Running"
+        selector = f"{COMPONENT_SELECTOR},migrations.opensearch.org/migration-resource-uid={uid}"
+        monitor_name = f"{session}-rfs-done"
+        batch = client.BatchV1Api()
+        monitor_uid = batch.read_namespaced_cron_job(monitor_name, self.namespace).metadata.uid
+        self._wait_for_workers_to_drain(selector)
+
+        index = working_state_index(session)
+        index_uuid = self.target_cluster.call_api(f"/{index}").json()[index]["settings"]["index"]["uuid"]
+        before = self._checkpoints(index)
+        completed = {k: v["completedAt"] for k, v in before.items() if "completedAt" in v}
+        assert {before[k]["indexName"] for k in completed} == set(self.ordinary_indices)
+        pending = before.keys() - completed.keys()
+        assert len(pending) == HEAVY_SHARDS
+        assert all(before[k]["requiredMemoryTier"] == 2 for k in pending)
+        self.verify_ordinary_indices_on_target()
+
+        self._raise_ceiling_and_submit()
+        replacement = self.argo_service._get_workflow_status_json(INNER_WORKFLOW_NAME)
+        assert replacement["metadata"]["uid"] != original["metadata"]["uid"]
+        self._wait_for_monitor_claim(batch, monitor_name, monitor_uid, replacement["metadata"]["uid"])
+        self._wait_for_replacement_to_finish(replacement, timeout_seconds)
+        final = self.custom.get_namespaced_custom_object(
+            CRD_GROUP, CRD_VERSION, self.namespace, SNAPSHOT_MIGRATION_PLURAL, name)
+        assert final["metadata"]["uid"] == uid
+        assert final["status"]["rfsSessionName"] == session
+        assert final["status"]["documentBackfill"]["phase"] == "Completed"
+        assert self.target_cluster.call_api(f"/{index}").json()[index]["settings"]["index"]["uuid"] == index_uuid
+        after = self._checkpoints(index)
+        assert {k: after[k]["completedAt"] for k in completed} == completed
+        assert all(after[k]["completedAt"] for k in pending)
+        if self.imported_clusters:
+            self.argo_service.wait_for_ending_phase(self.workflow_name, timeout_seconds=600)
+        else:
+            self.argo_service.wait_for_suspend(workflow_name=self.workflow_name, timeout_seconds=600)
+
+        self._wait_for_cleanup(batch, monitor_name, selector, session)
+
+    def _wait_for_pause(self, timeout_seconds):
+        deadline = time.monotonic() + timeout_seconds
+        while time.monotonic() < deadline:
+            snapshots = self.custom.list_namespaced_custom_object(
+                CRD_GROUP, CRD_VERSION, self.namespace, SNAPSHOT_MIGRATION_PLURAL)["items"]
+            migration = next((sm for sm in snapshots
+                              if self.heavy_index in sm["spec"].get("documentBackfillIndexAllowlist", [])), None)
+            phase = migration.get("status", {}).get("phase") if migration else None
+            if phase == "Paused":
+                return migration
+            assert phase not in ("Completed", "Failed", "Error"), f"Expected ceiling pause, saw {phase}"
+            time.sleep(5)
+        raise AssertionError("SnapshotMigration did not pause at the memory ceiling")
+
+    def _wait_for_workers_to_drain(self, selector):
+        deadline = time.monotonic() + 600
+        while time.monotonic() < deadline:
+            deployments = self.apps.list_namespaced_deployment(self.namespace, label_selector=selector).items
+            pods = self.core.list_namespaced_pod(self.namespace, label_selector=selector).items
+            if deployments and all(d.spec.replicas == 0 for d in deployments) and not pods:
+                break
+            time.sleep(5)
+        else:
+            raise AssertionError(f"RFS workers did not drain for {selector}")
+
+    def _raise_ceiling_and_submit(self):
+        config = yaml.safe_load(run_workflow_cli_ok(["configure", "view"]))
+        scaling, = [row["documentBackfillConfig"]["memoryScaling"] for group in config["snapshotMigrationConfigs"]
+                    for rows in group["perSnapshotConfig"].values() for row in rows
+                    if self.heavy_index in row.get("documentBackfillConfig", {}).get("indexAllowlist", [])]
+        scaling["maxMemory"] = "4800Mi"
+        run_workflow_cli_ok(["configure", "edit", "--stdin"], stdin=yaml.safe_dump(config))
+        run_workflow_cli_ok(["submit"])
+
+    def _wait_for_monitor_claim(self, batch, monitor_name, monitor_uid, replacement_uid):
+        deadline = time.monotonic() + 600
+        while time.monotonic() < deadline:
+            metadata = batch.read_namespaced_cron_job(monitor_name, self.namespace).metadata
+            assert metadata.uid == monitor_uid
+            if metadata.labels["migrations.opensearch.org/rfs-monitor-workflow-uid"] == replacement_uid:
+                break
+            time.sleep(2)
+        else:
+            raise AssertionError(f"The replacement workflow did not claim the existing monitor {monitor_name}")
+
+    def _wait_for_replacement_to_finish(self, replacement, timeout_seconds):
+        # Watch from the submitted object's version, so the fixture can clean up a successful
+        # workflow immediately without racing the assertion.
+        events = watch.Watch().stream(
+            self.custom.list_namespaced_custom_object, "argoproj.io", "v1alpha1", self.namespace, "workflows",
+            field_selector=f"metadata.name={INNER_WORKFLOW_NAME}",
+            resource_version=replacement["metadata"]["resourceVersion"],
+            timeout_seconds=timeout_seconds)
+        with closing(events):
+            for event in events:
+                workflow = event["object"]
+                assert workflow["metadata"]["uid"] == replacement["metadata"]["uid"]
+                phase = workflow.get("status", {}).get("phase")
+                if phase in ("Succeeded", "Failed", "Error"):
+                    assert phase == "Succeeded", workflow["status"].get("message")
+                    break
+            else:
+                raise AssertionError("The replacement workflow did not finish")
+
+    def _wait_for_cleanup(self, batch, monitor_name, selector, session):
+        deadline = time.monotonic() + 300
+        while time.monotonic() < deadline:
+            monitors = batch.list_namespaced_cron_job(self.namespace, field_selector=f"metadata.name={monitor_name}")
+            policy = self.core.list_namespaced_config_map(
+                self.namespace, field_selector=f"metadata.name={session}-rfs-tier-policy")
+            workers = self.apps.list_namespaced_deployment(self.namespace, label_selector=selector)
+            if not (monitors.items or policy.items or workers.items):
+                break
+            time.sleep(5)
+        else:
+            raise AssertionError(f"Completed backfill still has runtime resources for {session}")
 
     def verify_clusters(self):
-        # Ordinary indices completed before the failure was declared.
         self.verify_ordinary_indices_on_target()
-        status = self.snapshot_migration_status()
-        backfill = status.get("documentBackfill", {})
-        assert backfill.get("phase") == "Failed", f"documentBackfill status: {backfill}"
-        message = backfill.get("message", "")
-        assert "exceed" in message, f"expected the maxMemory rollup message, got: {message!r}"
-        for index in self.ordinary_indices:
-            assert index in message, f"succeeded index {index} missing from rollup: {message!r}"
-        assert self.heavy_index in message, f"incomplete index missing from rollup: {message!r}"
-
-    def workflow_finish(self):
-        # The parent workflow must FAIL (not hang): the waiter recognizes status.phase == Failed.
-        self.argo_service.wait_for_ending_phase(workflow_name=self.workflow_name,
-                                                timeout_seconds=900)
-
-    def test_after(self):
-        status_result = self.argo_service.get_workflow_status(workflow_name=self.workflow_name)
-        phase = status_result.value.get("phase", "")
-        assert phase in ("Failed", "Error"), \
-            f"Expected the parent workflow to fail on the Failed migration, got '{phase}'"
+        self.target_operations.check_doc_counts_match(
+            cluster=self.target_cluster, expected_index_details={self.heavy_index: {"count": HEAVY_DOCS}},
+            max_attempts=20, delay=6.0)
 
 
 class Test0092NonOomCrashDoesNotEscalate(MemoryTierTestBase):

@@ -10,7 +10,7 @@ Retry a shard that runs out of memory on a larger worker while the rest of the f
 migrating. `memoryScaling` defines a geometric progression from the starting memory request to
 `maxMemory`. The monitor can fund a higher tier as soon as it has work. Waiting for an entire
 lower tier to drain would delay long-running shards at every tier boundary. If the largest
-worker still runs out of memory, the migration reports the affected indices and shards.
+worker still runs out of memory, the remaining runnable shards finish before the backfill pauses.
 
 Three constraints shape this design. Escalation requires positive OOM evidence, since increasing
 memory for a native bug or a poison document wastes capacity. Evidence must survive a container
@@ -358,8 +358,8 @@ granularity; the in-java acquire loop removes it later.
 3. The monitor creates higher tiers from the policy when they first have work, reconciles replicas,
    and commits terminal status before teardown. A `CompletedWithErrors` backfill retains its
    failed-document details under a `Completed` CR phase. When only above-maximum shards remain
-   and none are in progress, the console produces a per-index rollup and the monitor commits
-   `Failed`. The workflow waiter propagates that failure. [Failed document stream](failedDocumentStream.md)
+   and no lease is active, the monitor scales all workers to zero, records `Paused` and keeps
+   the coordinator and checkpoints available. The workflow waits on the same `SnapshotMigration`. [Failed document stream](failedDocumentStream.md)
 
 The configured memory range and pod budget authorize escalation throughout the run. Nodepool
 instance-type and capacity limits determine what can actually schedule. An operator can adjust
@@ -488,23 +488,23 @@ The console includes the following fields when `memoryScaling` is configured.
   unschedulable" (no node fits the new size; Karpenter/EKS Auto Mode usually self-heals) is
   distinguishable from "running".
 - `memory_scaling: {tiers: [...], active: [{tier, replicas, busy}], ...}` for observability.
-- Terminal `Failed` carries the rollup, aggregated per index (successors share their original shard number, so a
-  completed parent with a failed successor still counts as one incomplete shard. For older items
-  without `indexName`, the console decodes the base64url `_id`):
+- `shards_blocked_by_max_memory` counts distinct unfinished shards when every remaining item
+  exceeds the highest configured tier and no lease is active.
 
-```json
-{
-  "status": "Failed",
-  "message": "3 shards still exceed maxMemory (56000Mi) at tier 3",
-  "indices": {
-    "succeeded": ["logs-2024-01", "logs-2024-03", "orders"],
-    "incomplete": [
-      {"index": "logs-2024-02", "shards_complete": 14, "shards_total": 16,
-       "shards_exceeding_max_memory": [3, 7]}
-    ]
-  }
-}
-```
+### Resume a backfill paused at the memory ceiling
+
+1. Run `workflow status`. The backfill message reports the number of blocked shards and the
+   current maximum. The monitor continues polling and the coordinator retains its checkpoints.
+2. Run `workflow configure edit`. In the paused snapshot migration's `documentBackfillConfig`,
+   raise `memoryScaling.maxMemory` and save the configuration. For example, change `2400Mi` to
+   `4800Mi` if nodes can accommodate that worker size.
+3. Run `workflow submit`. The replacement workflow reuses the same `SnapshotMigration`, RFS
+   session and coordinator. It adds larger worker tiers after the existing ones, including any
+   tier previously clamped to the old maximum. With a `1400Mi` starting size and a growth factor
+   of 4, the running session’s ladder grows from `[1400Mi, 2400Mi]` to `[1400Mi, 2400Mi, 4800Mi]`.
+   Shards waiting for tier 2 can now run. Completed shards keep their original checkpoints.
+4. Run `workflow status` to follow the remaining shards. If they exhaust the new ceiling,
+   repeat the edit and submit. Once they finish, the monitor performs normal completion cleanup.
 
 ## Metrics and dashboards
 
@@ -567,12 +567,11 @@ because the monitor already holds both sides of the truth — leases and pods:
   and per-launch CLI args, ledger persistence across a simulated group kill, bounded evidence
   wait with early exit, sweep-only on SIGTERM, feature-off loop unchanged.
 - **Unit (console):** new classification buckets; gating (feature-off output byte-identical);
-  terminal rollup aggregation.
+  blocked-shard counting and the runnable-work and active-lease guards.
 - **Templates (jest, orchestrationSpecs):** per-tier manifest rendering (state/evidence volumes,
   no sidecar), tier-table computation and clamping, monitor arithmetic fixtures (allocation,
   ghost leases, deletion costs, kernel-OOM witness matching), feature-off no-op.
-- **Integration.** Cases 0090–0095 cover escalation to completion, exhaustion with a per-index
-  failure report, a bare SIGKILL (137) that releases at the same tier, the ordinary single
+- **Integration.** Cases 0090–0095 cover escalation to completion, a pause at the memory ceiling followed by config edit and resubmission, a bare SIGKILL (137) that releases at the same tier, the ordinary single
   Deployment, a multi-tier migration, and the kernel-OOM witness. A transformer makes a
   deterministic allocation on the first document of each weighted index to force the intended
   heap OOM. These cases run on explicit selection. [Integration cases](../migrationConsole/lib/integ_test/integ_test/test_cases/memory_tier_scaling_tests.py)

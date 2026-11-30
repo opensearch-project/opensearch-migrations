@@ -1,23 +1,16 @@
-"""Memory-tier scaling console status: new fields appear ONLY when memory_scaling is configured
-(feature-off output stays byte-identical), shard_awaiting_memory splits out of shard_waiting,
-workers aggregate the per-tier deployment set, and the terminal Failed rollup lists succeeded vs
-incomplete indices with the shards exceeding maxMemory."""
-
-from datetime import datetime, timezone
+"""Status reporting and the recoverable memory ceiling for tiered RFS workers."""
 
 import pytest
 from kubernetes import config
 
 import console_link.models.backfill_rfs as backfill_rfs
-from console_link.models.backfill_base import BackfillOverallStatus
+from console_link.models.backfill_base import BackfillOverallStatus, BackfillStatus, DeepStatusNotYetAvailable
 from console_link.models.backfill_rfs import (
     K8sRFSBackfill,
     MemoryScalingBackfillStatus,
-    _shard_number_of_hit,
     build_memory_scaling_status,
-    compute_failed_rollup,
+    count_memory_blocked_shards,
     generate_awaiting_memory_query,
-    generate_runnable_incomplete_query,
 )
 from console_link.models.factories import get_backfill
 from console_link.models.step_state import StepStateWithPause
@@ -97,7 +90,6 @@ def test_feature_on_appends_the_new_fields(mocker):
     mocker.patch.object(backfill_rfs, "get_detailed_status_obj", return_value=base_status())
     mocker.patch.object(backfill_rfs, "parse_query_response", return_value=1)  # awaiting_memory
     mocker.patch.object(backfill_rfs, "count_busy_pods_by_tier", return_value={0: 4, 1: 2})
-    mocker.patch.object(backfill_rfs, "compute_failed_rollup", return_value=None)
 
     result = backfill.build_backfill_status()
     assert isinstance(result, MemoryScalingBackfillStatus)
@@ -116,10 +108,11 @@ def test_feature_on_appends_the_new_fields(mocker):
         {"tier": 1, "replicas": 2, "busy": 2},
     ]
     assert payload["status"] == "Running"
-    assert payload["indices"] is None
+    assert "indices" not in payload
+    assert payload["shards_blocked_by_max_memory"] == 0
 
 
-def test_terminal_failed_rollup_sets_status_and_message(mocker):
+def test_ceiling_pause_reports_count_limit_and_operator_commands(mocker):
     backfill = make_backfill(True)
     mocker.patch.object(K8sRFSBackfill, "_retrieve_tier_deployment_statuses",
                         return_value={0: DeploymentStatus(running=0, pending=0, desired=0)})
@@ -129,18 +122,30 @@ def test_terminal_failed_rollup_sets_status_and_message(mocker):
                                                  shard_waiting=2))
     mocker.patch.object(backfill_rfs, "parse_query_response", return_value=2)
     mocker.patch.object(backfill_rfs, "count_busy_pods_by_tier", return_value={})
-    rollup = {
-        "succeeded": ["logs-2024-01", "orders"],
-        "incomplete": [{"index": "logs-2024-02", "shards_complete": 14, "shards_total": 16,
-                        "shards_exceeding_max_memory": [3, 7]}],
-    }
-    mocker.patch.object(backfill_rfs, "compute_failed_rollup", return_value=rollup)
+    mocker.patch.object(backfill_rfs, "count_memory_blocked_shards", return_value=2)
 
     result = backfill.build_backfill_status()
-    payload = result.model_dump(mode="json")
-    assert payload["status"] == "Failed"
-    assert payload["indices"] == rollup
-    assert payload["message"] == "2 shards still exceed maxMemory (28000Mi) at tier 2"
+    assert result.status == StepStateWithPause.PAUSED
+    assert result.shards_blocked_by_max_memory == 2
+    assert result.message == ("Backfill paused. 2 shards need more than the configured 28000Mi maximum. "
+                              "Raise memoryScaling.maxMemory with workflow configure edit, then run workflow submit.")
+    assert backfill.get_status().value == (BackfillStatus.PAUSED, result.message)
+
+
+@pytest.mark.parametrize("completed", [None, 10001])
+def test_tiered_backfill_defers_completion_until_checkpoint_counts_agree(mocker, completed):
+    cluster = create_valid_cluster()
+    mocker.patch.object(cluster, "call_api")
+    mocker.patch.object(backfill_rfs, "parse_shard_setup_response", return_value=True)
+    counts = {"total": 10001, "completed": completed, "incomplete": 1, "unclaimed": 1, "in progress": 0}
+
+    def read_count(query, target, index, label):
+        assert query["track_total_hits"]
+        return counts[label]
+
+    mocker.patch.object(backfill_rfs, "parse_query_response", side_effect=read_count)
+    with pytest.raises(DeepStatusNotYetAvailable):
+        backfill_rfs.get_detailed_status_obj(cluster, "sess", require_complete_counts=True)
 
 
 def test_awaiting_memory_query_uses_tier_range_only_when_a_fleet_is_active():
@@ -151,18 +156,6 @@ def test_awaiting_memory_query_uses_tier_range_only_when_a_fleet_is_active():
     no_fleet = generate_awaiting_memory_query(max_active_tier=-1)
     must = no_fleet["query"]["bool"]["must"]
     assert all("requiredMemoryTier" not in list(clause.get("range", {})) for clause in must)
-
-
-def test_runnable_incomplete_query_treats_missing_tier_as_tier_zero():
-    query = generate_runnable_incomplete_query(max_tier=2)["query"]["bool"]
-    assert {"range": {"requiredMemoryTier": {"lte": 2}}} in query["should"]
-    assert {"bool": {"must_not": [{"exists": {"field": "requiredMemoryTier"}}]}} in query["should"]
-    assert query["minimum_should_match"] == 1
-
-
-def test_shard_number_of_hit():
-    assert _shard_number_of_hit({"_id": "b3JkZXJz__3__0"}) == 3
-    assert _shard_number_of_hit({"_id": "shard_setup"}) is None
 
 
 def test_live_leases_cover_every_page_before_scale_down(requests_mock):
@@ -203,67 +196,33 @@ def test_live_lease_read_rejects_partial_results(requests_mock):
     assert cleanup.last_request.json() == {"scroll_id": "partial"}
 
 
-def test_compute_failed_rollup_classifies_terminal_state(mocker):
+def test_ceiling_count_only_scans_unfinished_items_and_counts_shards_once(mocker):
     cluster = create_valid_cluster()
-    now = int(datetime.now(timezone.utc).timestamp())
-    import base64
-    heavy = base64.urlsafe_b64encode(b"logs-2024-02").decode().rstrip("=")
-
-    # Not terminal while anything is runnable at a configured tier.
-    mocker.patch.object(backfill_rfs, "parse_query_response", return_value=1)
-    assert compute_failed_rollup(cluster, ".migrations_working_state", 2) is None
-
-    # Not terminal while a live lease exists (in progress).
-    mocker.patch.object(backfill_rfs, "parse_query_response", return_value=0)
-    pages = mocker.patch.object(cluster, "scroll_hit_pages", return_value=[[
-        {"_id": f"{heavy}__3__0", "_source": {"indexName": "logs-2024-02", "requiredMemoryTier": 3,
-                                              "expiration": now + 500}},
-    ]])
-    assert compute_failed_rollup(cluster, ".migrations_working_state", 2) is None
-
-    # A completed parent for shard 7 and its failed successor count as one incomplete shard.
-    pages.return_value = [
-        [{"_id": f"{heavy}__{n}__0", "_source": {"indexName": "logs-2024-02", "completedAt": now}}
-         for n in range(16) if n != 3],
-        [{"_id": f"{heavy}__3__0", "_source": {"indexName": "logs-2024-02", "requiredMemoryTier": 3, "expiration": 0}},
-         {"_id": f"{heavy}__7__100", "_source": {"indexName": "logs-2024-02", "requiredMemoryTier": 4}},
-         {"_id": "b3JkZXJz__0__0", "_source": {"indexName": "orders", "completedAt": now}},
-         {"_id": "id__0__0", "_source": {"indexName": "logs-2024-01", "completedAt": now}}],
-    ]
-    rollup = compute_failed_rollup(cluster, ".migrations_working_state", 2)
-    assert rollup == {
-        "succeeded": ["logs-2024-01", "orders"],
-        "incomplete": [{
-            "index": "logs-2024-02",
-            "shards_complete": 14,
-            "shards_total": 16,
-            "shards_exceeding_max_memory": [3, 7],
-        }],
-    }
+    pages = mocker.patch.object(cluster, "scroll_hit_pages", return_value=[
+        [{"_id": "logs__3__0", "_source": {"requiredMemoryTier": 3, "expiration": 0}}],
+        [{"_id": "logs__3__100", "_source": {"requiredMemoryTier": 3, "expiration": 0}},
+         {"_id": "orders__3__0", "_source": {"requiredMemoryTier": 3, "expiration": 0}}]])
+    assert count_memory_blocked_shards(cluster, "work", 2) == 2
+    excludes = pages.call_args.args[1]["query"]["bool"]["must_not"]
+    assert {"exists": {"field": "completedAt"}} in excludes
+    assert {"ids": {"values": ["shard_setup"]}} in excludes
 
 
-@pytest.mark.parametrize("fields", [{}, {"indexName": None}, {"indexName": ""}, {"indexName": 123}])
-def test_failed_rollup_requires_index_name_even_with_decodable_id(mocker, caplog, fields):
+@pytest.mark.parametrize("other", [{"requiredMemoryTier": 2}, {},
+                                   {"requiredMemoryTier": 3, "expiration": 2 ** 40}])
+def test_runnable_item_or_live_lease_prevents_pause(mocker, other):
     cluster = create_valid_cluster()
-    mocker.patch.object(backfill_rfs, "parse_query_response", return_value=0)
-    mocker.patch.object(cluster, "scroll_hit_pages", return_value=[[
-        {"_id": "b3JkZXJz__3__100", "_source": {"requiredMemoryTier": 3, **fields}},
-    ]])
-
-    assert compute_failed_rollup(cluster, ".migrations_working_state", 2) is None
-    assert "Expected a non-empty indexName for work item b3JkZXJz__3__100" in caplog.text
-
-
-def test_query_failure_never_declares_failed(mocker):
-    cluster = create_valid_cluster()
-    mocker.patch.object(backfill_rfs, "parse_query_response", return_value=None)
-    assert compute_failed_rollup(cluster, ".migrations_working_state", 2) is None
+    pages = mocker.patch.object(cluster, "scroll_hit_pages", return_value=[
+        [{"_id": "logs__3__0", "_source": {"requiredMemoryTier": 3}}],
+        [{"_id": "orders__0__0", "_source": other}]])
+    assert count_memory_blocked_shards(cluster, "work", 2) == 0
+    pages.return_value = []
+    assert count_memory_blocked_shards(cluster, "work", 2) == 0
 
 
 def test_build_memory_scaling_status_with_no_fleets_counts_all_unclaimed_as_awaiting(mocker):
     mocker.patch.object(backfill_rfs, "parse_query_response", return_value=3)
     mocker.patch.object(backfill_rfs, "count_busy_pods_by_tier", return_value={})
-    mocker.patch.object(backfill_rfs, "compute_failed_rollup", return_value=None)
     result = build_memory_scaling_status(
         base=base_status(shard_waiting=3, shard_in_progress=2),
         target_cluster=create_valid_cluster(),

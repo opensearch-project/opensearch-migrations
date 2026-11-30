@@ -129,8 +129,7 @@ class MemoryScalingBackfillStatus(BackfillOverallStatus):
     shard_awaiting_memory: Optional[int] = None
     workers: Optional[Dict] = None
     memory_scaling: Optional[Dict] = None
-    # Terminal-Failed per-index rollup: {"succeeded": [...], "incomplete": [...]}; null otherwise.
-    indices: Optional[Dict] = None
+    shards_blocked_by_max_memory: int = 0
     message: Optional[str] = None
 
 
@@ -191,6 +190,20 @@ class K8sRFSBackfill(RFSBackfill):
                                archive_file_name=archive_file_name)
 
     def get_status(self, *args, has_failed_documents: Optional[bool] = None, **kwargs) -> CommandResult:
+        if self.memory_scaling:
+            try:
+                result = self.build_backfill_status(has_failed_documents=has_failed_documents)
+            except DeepStatusNotYetAvailable:
+                return CommandResult(True, (BackfillStatus.STARTING, "Waiting for RFS shard setup"))
+            if result.shards_blocked_by_max_memory:
+                return CommandResult(True, (BackfillStatus.PAUSED, result.message))
+            workers = result.workers
+            status = BackfillStatus.STOPPED
+            if workers["running"]:
+                status = BackfillStatus.RUNNING if workers["desired"] else BackfillStatus.TERMINATING
+            elif workers["pending"] or workers["desired"]:
+                status = BackfillStatus.STARTING
+            return CommandResult(True, (status, format_shard_status(result)))
         logger.info("Getting status of RFS backfill")
         deployment_status = self.kubectl_runner.retrieve_deployment_status()
         if not deployment_status:
@@ -237,6 +250,7 @@ class K8sRFSBackfill(RFSBackfill):
         base = get_detailed_status_obj(target_cluster=self.target_cluster,
                                        session_name=session_name,
                                        active_workers=active_workers,
+                                       require_complete_counts=bool(self.memory_scaling),
                                        has_failed_documents=has_failed_documents)
         if not self.memory_scaling:
             return base
@@ -254,6 +268,10 @@ def get_detailed_status(target_cluster: Cluster, session_name: str,
                                      session_name=session_name,
                                      active_workers=True,  # Assume active workers
                                      has_failed_documents=has_failed_documents)
+    return format_shard_status(values)
+
+
+def format_shard_status(values: BackfillOverallStatus) -> str:
     # Check if shards are initializing
     if (values.shard_total is None and values.shard_complete is None and
             values.shard_in_progress is None and values.shard_waiting is None):
@@ -360,7 +378,8 @@ def working_state_index(session_name: Optional[str]) -> str:
 def get_detailed_status_obj(target_cluster: Cluster,
                             session_name: str = None,
                             active_workers: bool = True,
-                            has_failed_documents: Optional[bool] = None) -> BackfillOverallStatus:
+                            has_failed_documents: Optional[bool] = None,
+                            require_complete_counts: bool = False) -> BackfillOverallStatus:
     # Check whether the working state index exists. If not, we can't run queries.
     index_to_check = working_state_index(session_name)
     logger.info("Checking status for index: " + index_to_check)
@@ -396,9 +415,14 @@ def get_detailed_status_obj(target_cluster: Cluster,
 
     # Get progress queries and run them
     progress_queries = generate_progress_queries()
+    if require_complete_counts:
+        for query in progress_queries.values():
+            query["track_total_hits"] = True
     values = {key: parse_query_response(progress_queries[key], target_cluster, index_to_check, key)
               for key in progress_queries.keys()}
     if None in values.values():
+        if require_complete_counts:
+            raise DeepStatusNotYetAvailable("Incomplete RFS shard counts")
         logger.warning(f"Failed to get values for some queries: {values}")
 
     counts = ShardStatusCounts(
@@ -408,6 +432,10 @@ def get_detailed_status_obj(target_cluster: Cluster,
         in_progress=values.get(in_progress_key, 0) or 0,
         unclaimed=values.get(unclaimed_key, 0) or 0,
     )
+
+    if require_complete_counts and counts.incomplete and counts.completed >= counts.total:
+        # The independent progress reads crossed a checkpoint update. Retry before committing completion.
+        raise DeepStatusNotYetAvailable("RFS shard counts changed during the status check")
 
     # started: read shard_setup.completedAt if available
     started_epoch = _get_shard_setup_started_epoch(target_cluster, index_to_check)
@@ -528,86 +556,33 @@ def generate_awaiting_memory_query(max_active_tier: int):
     must = [{"range": {"expiration": {"lt": current_epoch_seconds}}}]
     if max_active_tier >= 0:
         must.append({"range": {"requiredMemoryTier": {"gt": max_active_tier}}})
-    return with_uniques({"bool": {
-        "must": must,
-        "must_not": [{"exists": {"field": "completedAt"}},
-                     {"match": {"_id": "shard_setup"}}],
-    }})
+    return {
+        "size": 0,
+        "track_total_hits": True,
+        "query": {"bool": {
+            "must": must,
+            "must_not": [{"exists": {"field": "completedAt"}}, {"ids": {"values": ["shard_setup"]}}],
+        }},
+    }
 
 
-def generate_runnable_incomplete_query(max_tier: int):
-    """Incomplete items acquirable by SOME tier of the configured ladder (tier <= max_tier or
-    the field missing). Zero of these, with incomplete work remaining and nothing in progress,
-    is the terminal-Failed condition: the leftover shards exceed maxMemory."""
-    return with_uniques({"bool": {
-        "must_not": [{"exists": {"field": "completedAt"}},
-                     {"match": {"_id": "shard_setup"}}],
-        "should": [
-            {"range": {"requiredMemoryTier": {"lte": max_tier}}},
-            {"bool": {"must_not": [{"exists": {"field": "requiredMemoryTier"}}]}},
-        ],
-        "minimum_should_match": 1,
-    }})
-
-
-def _shard_number_of_hit(hit: dict) -> Optional[int]:
-    parts = hit.get("_id", "").split("__")
-    try:
-        return int(parts[1])
-    except (IndexError, ValueError):
-        return None
-
-
-def compute_failed_rollup(target_cluster: Cluster, index_name: str, max_tier: int) -> Optional[dict]:
-    """The per-index rollup for a terminally-Failed migration, or None if not terminal.
-
-    Terminal means: incomplete work remains, none of it is acquirable at any configured tier
-    (every leftover item's requiredMemoryTier exceeds the ladder), and nothing is in progress
-    (no live lease could still complete or re-tier an item).
-    """
-    current_epoch_seconds = int(datetime.now(timezone.utc).timestamp())
-    runnable = parse_query_response(generate_runnable_incomplete_query(max_tier),
-                                    target_cluster, index_name, "runnable incomplete")
-    if runnable is None or runnable > 0:
-        # Only check for terminal failure after all runnable work has drained.
-        return None
+def count_memory_blocked_shards(cluster: Cluster, index_name: str, max_tier: int) -> int:
+    """Count distinct shards only if *all* unfinished items are unleased and above the ceiling."""
+    now = int(datetime.now(timezone.utc).timestamp())
     search = {
         "size": 1000,
-        "_source": ["indexName", "completedAt", "expiration", "requiredMemoryTier"],
-        "query": {"bool": {"must_not": [{"ids": {"values": ["shard_setup"]}}]}},
+        "_source": ["requiredMemoryTier", "expiration"],
+        "query": {"bool": {"must_not": [{"exists": {"field": "completedAt"}}, {"ids": {"values": ["shard_setup"]}}]}},
     }
-    # A completed parent and its incomplete successor are one shard. Use a single snapshot
-    # for the index totals and the failure list.
-    shards_by_index: Dict[str, set] = {}
-    exceeding_by_index: Dict[str, set] = {}
-    try:
-        for hit in chain.from_iterable(target_cluster.scroll_hit_pages(index_name, search)):
-            source = hit["_source"]
-            index = source.get("indexName")
-            if not isinstance(index, str) or not index:
-                logger.error("Expected a non-empty indexName for work item %s", hit["_id"])
-                return None
-            shard = _shard_number_of_hit(hit)
-            if shard is None:
-                logger.error("Cannot identify shard for work item %s", hit["_id"])
-                return None
-            shards_by_index.setdefault(index, set()).add(shard)
-            if source.get("completedAt") is None:
-                tier = source.get("requiredMemoryTier") or 0
-                if source.get("expiration", 0) >= current_epoch_seconds or tier <= max_tier:
-                    return None
-                exceeding_by_index.setdefault(index, set()).add(shard)
-    except Exception as e:  # noqa: BLE001
-        logger.error("Failed to read shards for terminal status: %s", e)
-        return None
-    if not exceeding_by_index:
-        return None
-    incomplete = []
-    for index, exceeding in sorted(exceeding_by_index.items()):
-        total = len(shards_by_index[index])
-        incomplete.append({"index": index, "shards_complete": total - len(exceeding),
-                           "shards_total": total, "shards_exceeding_max_memory": sorted(exceeding)})
-    return {"succeeded": sorted(shards_by_index.keys() - exceeding_by_index.keys()), "incomplete": incomplete}
+    shards = set()
+    for hit in chain.from_iterable(cluster.scroll_hit_pages(index_name, search)):
+        source = hit["_source"]
+        if source.get("requiredMemoryTier", 0) <= max_tier or source.get("expiration", 0) >= now:
+            return 0
+        # Continuations share the encoded index and shard number, but have different start offsets.
+        index, shard, _offset = hit["_id"].rsplit("__", 2)
+        shards.add((index, int(shard)))
+    return len(shards)
 
 
 def live_lease_holders_by_tier(cluster: Cluster, index_name: str, now: int) -> Dict[int, list]:
@@ -656,19 +631,6 @@ def _active_tier_list(tier_statuses: Dict[int, Optional[DeploymentStatus]],
             for tier, status in sorted(tier_statuses.items()) if status is not None]
 
 
-def _failed_overlay(base: BackfillOverallStatus, target_cluster: Cluster, index_name: str,
-                    tiers: list, max_tier: int):
-    """(status, message, rollup) override when shards exceed maxMemory; base values otherwise."""
-    if base.status in (StepStateWithPause.COMPLETED, StepStateWithPause.COMPLETED_WITH_ERRORS):
-        return base.status, None, None
-    rollup = compute_failed_rollup(target_cluster, index_name, max_tier)
-    if rollup is None:
-        return base.status, None, None
-    exceeding = sum(len(entry["shards_exceeding_max_memory"]) for entry in rollup["incomplete"])
-    message = f"{exceeding} shards still exceed maxMemory ({tiers[-1]}) at tier {max_tier}"
-    return StepStateWithPause.FAILED, message, rollup
-
-
 def build_memory_scaling_status(base: BackfillOverallStatus,
                                 target_cluster: Cluster,
                                 session_name: str,
@@ -683,20 +645,28 @@ def build_memory_scaling_status(base: BackfillOverallStatus,
     max_active_tier = max(active_tiers) if active_tiers else -1
 
     awaiting = parse_query_response(generate_awaiting_memory_query(max_active_tier),
-                                    target_cluster, index_name, "awaiting memory") or 0
+                                    target_cluster, index_name, "awaiting memory")
+    if awaiting is None:
+        raise DeepStatusNotYetAvailable("Could not count shards awaiting memory")
     shard_waiting = base.shard_waiting
     if shard_waiting is not None:
         shard_waiting = max(0, shard_waiting - awaiting)
 
     workers = _aggregate_worker_counts(tier_statuses)
     active = _active_tier_list(tier_statuses, count_busy_pods_by_tier(target_cluster, index_name))
-    status_value, message, rollup = _failed_overlay(base, target_cluster, index_name,
-                                                    tiers, max_tier)
+    blocked = 0
+    if awaiting and base.shard_in_progress == 0:
+        blocked = count_memory_blocked_shards(target_cluster, index_name, max_tier)
+    message = None
+    if blocked:
+        subject = "1 shard needs" if blocked == 1 else f"{blocked} shards need"
+        message = (f"Backfill paused. {subject} more than the configured {tiers[-1]} maximum. "
+                   "Raise memoryScaling.maxMemory with workflow configure edit, then run workflow submit.")
 
     return MemoryScalingBackfillStatus(
-        status=status_value,
+        status=StepStateWithPause.PAUSED if blocked else base.status,
         percentage_completed=base.percentage_completed,
-        eta_ms=base.eta_ms,
+        eta_ms=None if blocked else base.eta_ms,
         started=base.started,
         finished=base.finished,
         shard_total=base.shard_total,
@@ -710,7 +680,7 @@ def build_memory_scaling_status(base: BackfillOverallStatus,
             "max_total_pods": memory_scaling_config.get("max_total_pods"),
             "active": active,
         },
-        indices=rollup,
+        shards_blocked_by_max_memory=blocked,
         message=message,
     )
 
@@ -793,6 +763,8 @@ def parse_query_response(query: dict, cluster: Cluster, index_name: str, label: 
     logger.debug(f"Query: {label}, {response.request.path_url}, {response.request.body}")
     body = response.json()
     logger.debug(f"Raw response: {body}")
+    if query.get("track_total_hits") and (body.get("timed_out") or body.get("_shards", {}).get("failed")):
+        return None
     if "hits" in body:
         logger.debug(f"Hits on {label} query: {body['hits']}")
         logger.info(f"Sample of {label} shards: {[hit['_id'] for hit in body['hits']['hits']]}")

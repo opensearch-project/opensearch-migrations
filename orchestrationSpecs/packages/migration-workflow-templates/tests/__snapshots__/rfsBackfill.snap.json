@@ -46,6 +46,9 @@
               "name": "crdUid"
             },
             {
+              "name": "configChecksum"
+            },
+            {
               "name": "tierTableJson"
             },
             {
@@ -72,6 +75,10 @@
             {
               "name": "SM_UID",
               "value": "{{inputs.parameters.crdUid}}"
+            },
+            {
+              "name": "CONFIG_CHECKSUM",
+              "value": "{{inputs.parameters.configChecksum}}"
             },
             {
               "name": "TIER_TABLE_JSON",
@@ -477,6 +484,10 @@
                     "value": "{{inputs.parameters.crdUid}}"
                   },
                   {
+                    "name": "configChecksum",
+                    "value": "{{inputs.parameters.configChecksum}}"
+                  },
+                  {
                     "name": "imageMigrationConsoleLocation",
                     "value": "{{inputs.parameters.imageMigrationConsoleLocation}}"
                   },
@@ -486,7 +497,7 @@
                   },
                   {
                     "name": "tierTableJson",
-                    "value": "{{=toJSON(fromJSON(inputs.parameters.documentBackfillConfig)['memoryScalingTierTable'])}}"
+                    "value": "{{steps.applyRfsDoneCronJob.outputs.parameters.tierTableJson}}"
                   },
                   {
                     "name": "maxTotalPods",

@@ -8,6 +8,7 @@ set -eu
 : "${SESSION_NAME:?}"
 : "${SNAPSHOT_MIGRATION_NAME:?}"
 : "${SM_UID:?}"
+: "${CONFIG_CHECKSUM:?}"
 : "${TIER_TABLE_JSON:?}"
 : "${MAX_TOTAL_PODS:?}"
 : "${TIER_POLICY_CONFIGMAP:?}"
@@ -28,12 +29,14 @@ if [ "$tier_count" -lt 1 ]; then
 fi
 
 data="$(jq -nc \
+    --arg checksum "$CONFIG_CHECKSUM" \
     --arg sessionName "$SESSION_NAME" \
     --arg maxTotalPods "$MAX_TOTAL_PODS" \
     --arg tierLabel "$RFS_MEMORY_TIER_LABEL" \
     --arg container "$BULK_LOADER_CONTAINER" \
     --argjson tierTable "$TIER_TABLE_JSON" \
     '{"policy.json": ({
+        configChecksum: $checksum,
         sessionName: $sessionName,
         maxTotalPods: ($maxTotalPods | tonumber),
         tierTable: $tierTable,

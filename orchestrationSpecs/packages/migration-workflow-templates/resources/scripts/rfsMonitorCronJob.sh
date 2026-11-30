@@ -116,7 +116,9 @@ make_backfill_status_patch() {
                     shardsTotal:($r.shard_total // 0),
                     shardsMigrated:($r.shard_complete // 0),
                     shardsInProgress:($r.shard_in_progress // 0),
-                    shardsWaiting:($r.shard_waiting // 0)
+                    shardsWaiting:($r.shard_waiting // 0),
+                    shardsBlockedByMaxMemory:$r.shards_blocked_by_max_memory,
+                    maxMemory:$r.memory_scaling.tiers[-1]
                 }
              }}}'
         return 0
@@ -147,7 +149,11 @@ patch_backfill_status() {
     phase="$1"
     message="$2"
     status_json_text="${3:-}"
+    parent_phase="${4:-}"
     patch_body="$(make_backfill_status_patch "$phase" "$message" "$status_json_text")"
+    if [ -n "$parent_phase" ]; then
+        patch_body="$(jq --arg phase "$parent_phase" '.status.phase = $phase' <<<"$patch_body")"
+    fi
     kubectl patch snapshotmigration "$SNAPSHOT_MIGRATION_NAME" \
         --subresource=status --type=merge -p "$patch_body"
 }
@@ -169,8 +175,6 @@ runtime_resource_exists() {
 }
 
 # 1. RECOVERY CLEANUP (INV-6 b) ----------------------------------------------
-# Failed is terminal like Completed: a monitor killed between the Failed commit and teardown
-# must finish the teardown on its next run rather than resume polling.
 sm_phase="$(echo "$sm_json" | jq -r '.status.phase // ""' 2>/dev/null || echo "")"
 sm_status_cc="$(echo "$sm_json" | jq -r '.status.configChecksum // ""' 2>/dev/null || echo "")"
 if [ -n "$sm_json" ] && { [ "$sm_phase" = "Completed" ] || [ "$sm_phase" = "Failed" ]; } && [ "$sm_status_cc" = "$CONFIG_CHECKSUM" ]; then
@@ -202,6 +206,13 @@ fi
 # ConfigMap. Tolerates a missing policy ConfigMap or unreachable coordinator (skips quietly);
 # a failed sweep must never block the status poll below.
 if [ -n "${MEMORY_SCALING_ENABLED:-}" ]; then
+    # A replacement monitor can start before the workflow publishes its updated policy.
+    policy_checksum="$(kubectl get configmap "$TIER_POLICY_CONFIGMAP" --ignore-not-found -o json |
+        jq -r '.data["policy.json"] | fromjson | .configChecksum')"
+    if [ "$policy_checksum" != "$CONFIG_CHECKSUM" ]; then
+        echo "Waiting for the tier policy for this configuration"
+        exit 0
+    fi
     MIGRATION_SERVICES_CONFIG=/config/migration_services.yaml \
         python3 "$WORKFLOW_SCRIPTS_ROOT/rfsTierSweep.py" || \
         echo "tier sweep failed (non-fatal this sweep); continuing"
@@ -214,25 +225,39 @@ status_error="$(cat "$status_error_file" 2>/dev/null || true)"
 status="$(printf '%s' "$status_json" | jq -r '.status // ""' 2>/dev/null || echo "")"
 
 if [ -z "$status_json" ] || [ -z "$status" ]; then
+    # Preserve a confirmed pause and its recovery instructions when a poll is unavailable.
+    [ "$sm_phase" != "Paused" ] || exit 0
     status_message="$(printf '%s' "${status_error:-${status_json:-Status check is not available yet}}" | head -c 1024)"
     patch_backfill_status "Unknown" "$status_message" ""
     exit 0
 fi
 
 status_message="$(printf '%s' "$status_json" | jq -r '
-    if .status == "Pending" then
+    if .message then .message
+    elif .status == "Pending" then
         "Shards are initializing"
     else
         "Document backfill is " + (.status | tostring)
     end
 ')"
-patch_backfill_status "$status" "$status_message" "$status_json"
+if [ "$(jq -r '.shards_blocked_by_max_memory // 0' <<<"$status_json")" -gt 0 ]; then
+    # Enforce the pause even if this sweep failed to trim a deployment. Keep zero-replica
+    # deployments so the same monitor can resume them when a replacement workflow claims it.
+    if [ "$sm_phase" != "Paused" ] || [ "$(jq '.workers.desired' <<<"$status_json")" -gt 0 ]; then
+        kubectl scale deployment -l "$RFS_WORKER_SELECTOR" --replicas=0
+    fi
+    patch_backfill_status "$status" "$status_message" "$status_json" "Paused"
+    exit 0
+fi
 
 # CompletedWithErrors is terminal too — treating it as in-progress would loop forever.
-# Failed is terminal as well (memory-tier scaling: incomplete shards exceed maxMemory with
-# nothing in progress); it runs the same commit-and-teardown path with phase Failed, so the
-# parent workflow's waiter fails and propagates instead of hanging.
 if [ "$status" != "Completed" ] && [ "$status" != "CompletedWithErrors" ] && [ "$status" != "Failed" ]; then
+    parent_phase=""
+    if [ "$sm_phase" = "Paused" ]; then
+        jq -e '.status == "Running" and .shard_total != null' <<<"$status_json" >/dev/null || exit 0
+        parent_phase="Pending"
+    fi
+    patch_backfill_status "$status" "$status_message" "$status_json" "$parent_phase"
     progress="$(printf '%s' "$status_json" | jq -r '"complete: \(.percentage_completed // 0)%, shards: \(.shard_complete // 0)/\(.shard_total // 0)"')"
     echo "phase 3: still working ($progress)"
     exit 0
@@ -241,12 +266,6 @@ fi
 terminal_phase="Completed"
 if [ "$status" = "Failed" ]; then
     terminal_phase="Failed"
-    # Surface the per-index rollup (succeeded vs incomplete, with the shards that exceed
-    # maxMemory) in the terminal message so operators see it without the console.
-    rollup="$(printf '%s' "$status_json" | jq -c '.indices // empty' 2>/dev/null || true)"
-    if [ -n "$rollup" ]; then
-        status_message="$(printf '%s; indices: %s' "$status_message" "$rollup" | head -c 4096)"
-    fi
 fi
 
 # Backfill is done. Lock-on-Complete VAP freezes spec the instant this

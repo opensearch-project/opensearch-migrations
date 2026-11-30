@@ -1172,8 +1172,9 @@ export const USER_RFS_WORKFLOW_OPTIONS = withScalableServiceValidation(z.object(
                 "resources.requests.memory × growthFactor^n, with the last tier clamped to exactly maxMemory."),
         maxMemory: MEMORY_QUANTITY
             .describe("Upper bound on per-worker memory. Shards that OOM are retried on fleets with " +
-                "geometrically more memory up to this value; if a shard still cannot fit here, the " +
-                "migration ends Failed with a per-index report. Must be at least resources.requests.memory."),
+                "geometrically more memory up to this value. If a shard still cannot fit here, the " +
+                "backfill pauses after runnable shards finish. Raise maxMemory with workflow configure edit, then run " +
+                "workflow submit. Must be at least resources.requests.memory."),
     }).optional()
         .describe("Memory-tier scaling for shards that out-size the worker fleet: a worker killed by " +
             "an out-of-memory condition has its shard escalated and re-run on a fleet with more memory, " +

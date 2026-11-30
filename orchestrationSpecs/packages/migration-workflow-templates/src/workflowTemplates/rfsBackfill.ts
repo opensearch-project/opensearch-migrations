@@ -50,6 +50,7 @@ export const RfsBackfill = WorkflowBuilder.create({
         .addRequiredInput("sessionName", typeToken<string>())
         .addRequiredInput("crdName", typeToken<string>())
         .addRequiredInput("crdUid", typeToken<string>())
+        .addRequiredInput("configChecksum", typeToken<string>())
         .addRequiredInput("tierTableJson", typeToken<string>())
         .addRequiredInput("maxTotalPods", typeToken<string>())
         .addInputsFromRecord(makeRequiredImageParametersForKeys(["MigrationConsole"]))
@@ -61,6 +62,7 @@ export const RfsBackfill = WorkflowBuilder.create({
                 SESSION_NAME: c.inputs.sessionName,
                 SNAPSHOT_MIGRATION_NAME: c.inputs.crdName,
                 SM_UID: c.inputs.crdUid,
+                CONFIG_CHECKSUM: c.inputs.configChecksum,
                 TIER_TABLE_JSON: c.inputs.tierTableJson,
                 MAX_TOTAL_PODS: c.inputs.maxTotalPods,
                 TIER_POLICY_CONFIGMAP: getRfsTierPolicyConfigMapName(c.inputs.sessionName),
@@ -186,7 +188,7 @@ export const RfsBackfill = WorkflowBuilder.create({
                         sessionName: b.inputs.sessionName,
                         crdName: b.inputs.crdName,
                         crdUid: b.inputs.crdUid,
-                        tierTableJson: expr.asString(expr.serialize(expr.cast(tierTable).to<string[]>())),
+                        tierTableJson: c.steps.applyRfsDoneCronJob.outputs.tierTableJson,
                         maxTotalPods: expr.asString(effectiveMaxTotalPods),
                     }),
                     {when: {templateExp: scalingEnabled}}

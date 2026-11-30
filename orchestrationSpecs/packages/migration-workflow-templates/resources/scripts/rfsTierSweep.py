@@ -276,10 +276,11 @@ def gather_coordinator_state(cluster, index, tier_count):
         "size": 0,
         "query": {"bool": {
             "must": [{"exists": {"field": "expiration"}}],
-            "must_not": [{"exists": {"field": "completedAt"}}],
+            "must_not": [{"exists": {"field": "completedAt"}},
+                         {"range": {"requiredMemoryTier": {"gte": tier_count}}}],
         }},
         "aggs": {"byTier": {
-            "terms": {"field": "requiredMemoryTier", "missing": 0, "value_type": "long", "size": 100},
+            "terms": {"field": "requiredMemoryTier", "missing": 0, "value_type": "long", "size": tier_count},
             "aggs": {
                 "waiting": {"filter": {"range": {"expiration": {"lt": now}}}},
                 "neverAttempted": {"filter": {"bool": {
@@ -292,10 +293,11 @@ def gather_coordinator_state(cluster, index, tier_count):
     agg = coordinator_search(cluster, index, body)
     tiers = {t: {"tier": t, "eligible": 0, "waiting": 0, "neverAttempted": 0}
              for t in range(tier_count)}
-    for bucket in agg.get("aggregations", {}).get("byTier", {}).get("buckets", []):
+    if agg.get("timed_out") or agg["_shards"]["failed"]:
+        raise RuntimeError("Incomplete tier census")
+    for bucket in agg["aggregations"]["byTier"]["buckets"]:
         tier = int(bucket["key"])
-        entry = tiers.setdefault(tier, {"tier": tier, "eligible": 0, "waiting": 0,
-                                        "neverAttempted": 0})
+        entry = tiers[tier]
         entry["eligible"] = bucket["doc_count"]
         entry["waiting"] = bucket["waiting"]["doc_count"]
         entry["neverAttempted"] = bucket["neverAttempted"]["doc_count"]
@@ -303,8 +305,6 @@ def gather_coordinator_state(cluster, index, tier_count):
     # Who holds each live lease, by tier. Whether each holder is a running pod is decided against
     # the k8s pod list (see resolve_lease_holders): a lease names its pod, not whether it exists.
     lease_holders_by_tier = live_lease_holders_by_tier(cluster, index, now)
-    for tier in lease_holders_by_tier:
-        tiers.setdefault(tier, {"tier": tier, "eligible": 0, "waiting": 0, "neverAttempted": 0})
     return sorted(tiers.values(), key=lambda t: t["tier"]), lease_holders_by_tier
 
 

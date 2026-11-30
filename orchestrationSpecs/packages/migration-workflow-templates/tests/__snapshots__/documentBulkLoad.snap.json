@@ -222,7 +222,14 @@
           }
         },
         "outputs": {
-          "parameters": []
+          "parameters": [
+            {
+              "name": "tierTableJson",
+              "valueFrom": {
+                "path": "/tmp/rfs-tiers.json"
+              }
+            }
+          ]
         }
       },
       {
