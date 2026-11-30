@@ -117,8 +117,8 @@ class _RecordingCluster:
         self.requests.append((getattr(method, "name", "GET"), path))
         body = json.loads(data) if data else {}
         aggs = body.get("aggs") or {}
-        if "unique_pair_count" in aggs:  # every progress query: 2 shards, so total == completed (finished)
-            result = {"aggregations": {"unique_pair_count": {"value": 2}}, "hits": {"total": {"value": 2}, "hits": []}}
+        if body.get("track_total_hits"):  # every progress query: 2 shards, so total == completed (finished)
+            result = {"hits": {"total": {"value": 2, "relation": "eq"}, "hits": []}, "_shards": {"failed": 0}}
         elif "shards" in aggs:
             result = {"aggregations": {"shards": {"buckets": []}}, "_shards": {"failed": 0}}
         elif "non_retryable" in aggs:

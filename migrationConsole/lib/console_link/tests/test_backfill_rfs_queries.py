@@ -385,6 +385,27 @@ def test_get_detailed_status_obj_sums_failed_documents_from_work_items(env_with_
 
 @pytest.mark.slow
 @pytest.mark.parametrize("env_with_cluster", [TEST_VERSION], indirect=True)
+def test_progress_counts_every_work_item_past_the_default_hit_count_limit(env_with_cluster: Environment):
+    # hits.total stops at 10,000 by default: counted that way, 10,001 of 10,002 shards done reads as 10,000 of 10,000,
+    # and the backfill as finished.
+    target_cluster = env_with_cluster.target_cluster
+    create_working_state_index(target_cluster)
+    done = {"expiration": past_time, "completedAt": past_time, "status": "Completed"}
+    items = [({"_id": f"idx__{shard}__0"}, done) for shard in range(10_001)]
+    items += [({"_id": "idx__10001__0"}, {"expiration": future_time, "status": "InProgress"}),
+              ({"_id": "shard_setup"}, {"completedAt": current_time, "status": "completed"})]
+    bulk = "".join(json.dumps({"index": action}) + "\n" + json.dumps(doc) + "\n" for action, doc in items)
+    target_cluster.call_api(f"/{WORKING_STATE_INDEX}/_bulk?refresh=true", HttpMethod.POST, data=bulk,
+                            headers={"Content-Type": "application/x-ndjson"})
+
+    status = get_detailed_status_obj(target_cluster)
+
+    assert (status.status, status.shard_total, status.shard_complete, status.shard_in_progress) == (
+        StepStateWithPause.RUNNING, 10_002, 10_001, 1), f"{status}"
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("env_with_cluster", [TEST_VERSION], indirect=True)
 def test_completed_backfill_with_counted_failures_is_completed_with_errors_without_a_stream(
         env_with_cluster: Environment):
     # No failed document stream configured (has_failed_documents=None): the work items' count decides.

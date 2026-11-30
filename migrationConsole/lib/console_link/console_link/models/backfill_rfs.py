@@ -549,40 +549,28 @@ def _shards_with_failures(cluster: Cluster, index_name: str) -> List[ShardFailed
     return sorted(shards, key=lambda s: (-(s.non_retryable + s.retries_exhausted), s.index, s.shard))
 
 
-EXTRACT_UNIQUE_INDEX_SHARD_SCRIPT = (
-    "def id = doc['_id'].value;"
-    "int a = id.indexOf('__');"
-    "int b = id.indexOf('__', a + 2);"
-    "if (a > -1 && b > -1) { return id.substring(0, a) + '__' + id.substring(a + 2, b); }"
-)
-
-
-def with_uniques(filter_query):
-    return {
-        "size": 0,
-        "query": filter_query,
-        "aggs": {
-            "unique_pair_count": {"cardinality": {"script": {"lang": "painless", "source":
-                                                             EXTRACT_UNIQUE_INDEX_SHARD_SCRIPT}}}
-        },
-    }
+def count_query(filter_query):
+    """Counts every matching work item. Without track_total_hits, hits.total stops at 10,000, so a migration with
+    more work items than that would read as finished once 10,000 had completed. The total and completed queries
+    leave out work items that a successor replaced, so each counts one work item per shard."""
+    return {"size": 0, "track_total_hits": True, "query": filter_query}
 
 
 def generate_progress_queries():
     current_epoch_seconds = int(datetime.now(timezone.utc).timestamp())
-    total_query = with_uniques({"bool": {"must_not": [{"match": {"_id": "shard_setup"}},
-                                                      {"exists": {"field": "successor_items"}}]}})
-    complete_query = with_uniques({"bool": {"must": [{"exists": {"field": "completedAt"}}],
-                                            "must_not": [{"match": {"_id": "shard_setup"}},
-                                                         {"exists": {"field": "successor_items"}}]}})
-    incomplete_query = with_uniques({"bool": {"must_not": [{"exists": {"field": "completedAt"}},
-                                                           {"match": {"_id": "shard_setup"}}]}})
-    in_progress_query = with_uniques({"bool": {"must": [
+    total_query = count_query({"bool": {"must_not": [{"match": {"_id": "shard_setup"}},
+                                                     {"exists": {"field": "successor_items"}}]}})
+    complete_query = count_query({"bool": {"must": [{"exists": {"field": "completedAt"}}],
+                                           "must_not": [{"match": {"_id": "shard_setup"}},
+                                                        {"exists": {"field": "successor_items"}}]}})
+    incomplete_query = count_query({"bool": {"must_not": [{"exists": {"field": "completedAt"}},
+                                                          {"match": {"_id": "shard_setup"}}]}})
+    in_progress_query = count_query({"bool": {"must": [
         {"range": {"expiration": {"gte": current_epoch_seconds}}},
         {"bool": {"must_not": [{"exists": {"field": "completedAt"}},
                                {"match": {"_id": "shard_setup"}}]}}
     ]}})
-    unclaimed_query = with_uniques({"bool": {"must": [
+    unclaimed_query = count_query({"bool": {"must": [
         {"range": {"expiration": {"lt": current_epoch_seconds}}},
         {"bool": {"must_not": [{"exists": {"field": "completedAt"}},
                                {"match": {"_id": "shard_setup"}}]}}
