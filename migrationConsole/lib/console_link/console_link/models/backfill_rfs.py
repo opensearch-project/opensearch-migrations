@@ -189,21 +189,24 @@ class K8sRFSBackfill(RFSBackfill):
                                archive_dir_path=archive_dir_path,
                                archive_file_name=archive_file_name)
 
+    def _get_memory_scaling_status(self, has_failed_documents: Optional[bool]) -> CommandResult:
+        try:
+            result = self.build_backfill_status(has_failed_documents=has_failed_documents)
+        except DeepStatusNotYetAvailable:
+            return CommandResult(True, (BackfillStatus.STARTING, "Waiting for RFS shard setup"))
+        if result.shards_blocked_by_max_memory:
+            return CommandResult(True, (BackfillStatus.PAUSED, result.message))
+        workers = result.workers
+        status = BackfillStatus.STOPPED
+        if workers["running"]:
+            status = BackfillStatus.RUNNING if workers["desired"] else BackfillStatus.TERMINATING
+        elif workers["pending"] or workers["desired"]:
+            status = BackfillStatus.STARTING
+        return CommandResult(True, (status, format_shard_status(result)))
+
     def get_status(self, *args, has_failed_documents: Optional[bool] = None, **kwargs) -> CommandResult:
         if self.memory_scaling:
-            try:
-                result = self.build_backfill_status(has_failed_documents=has_failed_documents)
-            except DeepStatusNotYetAvailable:
-                return CommandResult(True, (BackfillStatus.STARTING, "Waiting for RFS shard setup"))
-            if result.shards_blocked_by_max_memory:
-                return CommandResult(True, (BackfillStatus.PAUSED, result.message))
-            workers = result.workers
-            status = BackfillStatus.STOPPED
-            if workers["running"]:
-                status = BackfillStatus.RUNNING if workers["desired"] else BackfillStatus.TERMINATING
-            elif workers["pending"] or workers["desired"]:
-                status = BackfillStatus.STARTING
-            return CommandResult(True, (status, format_shard_status(result)))
+            return self._get_memory_scaling_status(has_failed_documents)
         logger.info("Getting status of RFS backfill")
         deployment_status = self.kubectl_runner.retrieve_deployment_status()
         if not deployment_status:
@@ -375,6 +378,32 @@ def working_state_index(session_name: Optional[str]) -> str:
     return f"{WORKING_STATE_INDEX}_{session_name}" if session_name else WORKING_STATE_INDEX
 
 
+def _get_shard_status_counts(target_cluster: Cluster, index_name: str,
+                             require_complete_counts: bool) -> ShardStatusCounts:
+    progress_queries = generate_progress_queries()
+    if require_complete_counts:
+        for query in progress_queries.values():
+            query["track_total_hits"] = True
+    values = {key: parse_query_response(query, target_cluster, index_name, key)
+              for key, query in progress_queries.items()}
+    if None in values.values():
+        if require_complete_counts:
+            raise DeepStatusNotYetAvailable("Incomplete RFS shard counts")
+        logger.warning(f"Failed to get values for some queries: {values}")
+
+    counts = ShardStatusCounts(
+        total=values["total"] or 0,
+        completed=values["completed"] or 0,
+        incomplete=values["incomplete"] or 0,
+        in_progress=values["in progress"] or 0,
+        unclaimed=values["unclaimed"] or 0,
+    )
+    if require_complete_counts and counts.incomplete and counts.completed >= counts.total:
+        # The independent progress reads crossed a checkpoint update. Retry before committing completion.
+        raise DeepStatusNotYetAvailable("RFS shard counts changed during the status check")
+    return counts
+
+
 def get_detailed_status_obj(target_cluster: Cluster,
                             session_name: str = None,
                             active_workers: bool = True,
@@ -407,35 +436,7 @@ def get_detailed_status_obj(target_cluster: Cluster,
             shard_waiting=None
         )
 
-    total_key = "total"
-    completed_key = "completed"
-    incomplete_key = "incomplete"
-    unclaimed_key = "unclaimed"
-    in_progress_key = "in progress"
-
-    # Get progress queries and run them
-    progress_queries = generate_progress_queries()
-    if require_complete_counts:
-        for query in progress_queries.values():
-            query["track_total_hits"] = True
-    values = {key: parse_query_response(progress_queries[key], target_cluster, index_to_check, key)
-              for key in progress_queries.keys()}
-    if None in values.values():
-        if require_complete_counts:
-            raise DeepStatusNotYetAvailable("Incomplete RFS shard counts")
-        logger.warning(f"Failed to get values for some queries: {values}")
-
-    counts = ShardStatusCounts(
-        total=values.get(total_key, 0) or 0,
-        completed=values.get(completed_key, 0) or 0,
-        incomplete=values.get(incomplete_key, 0) or 0,
-        in_progress=values.get(in_progress_key, 0) or 0,
-        unclaimed=values.get(unclaimed_key, 0) or 0,
-    )
-
-    if require_complete_counts and counts.incomplete and counts.completed >= counts.total:
-        # The independent progress reads crossed a checkpoint update. Retry before committing completion.
-        raise DeepStatusNotYetAvailable("RFS shard counts changed during the status check")
+    counts = _get_shard_status_counts(target_cluster, index_to_check, require_complete_counts)
 
     # started: read shard_setup.completedAt if available
     started_epoch = _get_shard_setup_started_epoch(target_cluster, index_to_check)
