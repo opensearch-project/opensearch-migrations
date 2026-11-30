@@ -39,7 +39,7 @@ class FatalErrorsTest {
     }
 
     @Test
-    void selfReferencingCauseChainsTerminate() {
+    void cyclicCauseChainWithoutFatalErrorReturnsEmpty() {
         var a = new RuntimeException("a");
         var b = new RuntimeException("b", a);
         a.initCause(b);

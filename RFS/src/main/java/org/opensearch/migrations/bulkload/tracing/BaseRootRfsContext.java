@@ -1,7 +1,5 @@
 package org.opensearch.migrations.bulkload.tracing;
 
-import java.util.function.IntConsumer;
-
 import org.opensearch.migrations.bulkload.common.retry.AdaptiveLimit;
 import org.opensearch.migrations.bulkload.common.retry.RetryBudget;
 import org.opensearch.migrations.tracing.IContextTracker;
@@ -28,7 +26,6 @@ public class BaseRootRfsContext extends RootOtelContext {
     }
 
     public static final String WORKER_PHASE = "rfsWorkerPhase";
-    public static final String WORK_ITEMS_ESCALATED = "workItemsEscalated";
     public static final AttributeKey<String> PHASE = AttributeKey.stringKey("phase");
     public static final AttributeKey<String> MEMORY_TIER = AttributeKey.stringKey("tier");
 
@@ -47,31 +44,6 @@ public class BaseRootRfsContext extends RootOtelContext {
                 var current = WorkerPhase.current();
                 phases.forEach(e -> m.record(e.getKey() == current ? 1 : 0, e.getValue()));
             });
-    }
-
-    /**
-     * Counts work items this worker escalated to a higher memory tier after an OOM verdict; the {@code tier}
-     * dimension is the tier escalated TO, so dashboards can chart the climb per level.
-     */
-    public IntConsumer makeEscalationRecorder() {
-        return makeTierCounter(WORK_ITEMS_ESCALATED);
-    }
-
-    public static final String DIRTY_LEASES_RELEASED = "dirtyLeasesReleased";
-
-    /**
-     * Counts dirty leases the startup sweep released at the SAME tier (a dead predecessor without OOM
-     * evidence — the non-escalating counterpart of {@link #WORK_ITEMS_ESCALATED}); the {@code tier}
-     * dimension is the tier the lease stayed at. Together the two counters chart every sweep decision.
-     */
-    public IntConsumer makeDirtyLeaseReleaseRecorder() {
-        return makeTierCounter(DIRTY_LEASES_RELEASED);
-    }
-
-    private IntConsumer makeTierCounter(String metricName) {
-        var counter = getMeterProvider().get(scopeName).counterBuilder(metricName)
-            .setUnit("count").build();
-        return tier -> counter.add(1, Attributes.of(MEMORY_TIER, Integer.toString(tier)));
     }
 
     /**

@@ -149,14 +149,18 @@ function specPropertiesFor(resource: ResourceProjection): Record<string, YamlVal
 }
 
 function statusSchemaFor(resource: ResourceProjection): Record<string, YamlValue> {
-    const readyPhases = resource.lifecycle === "terminal"
+    const allowedPhases = resource.lifecycle === "terminal"
         ? ["Created", "Pending", "Completed", "Failed", "Deleting", "Error"]
         : resource.lifecycle === "approvalGate"
             ? ["Created", "Pending", "Approved", "Error"]
             : ["Created", "Pending", "Ready", "Deleting", "Error"];
 
+    if (resource.kind === "SnapshotMigration") {
+        allowedPhases.push("Paused");
+    }
+
     const common: Record<string, YamlValue> = {
-        phase: {type: "string", enum: resource.kind === "SnapshotMigration" ? [...readyPhases, "Paused"] : readyPhases},
+        phase: {type: "string", enum: allowedPhases},
         lastAppliedGeneration: {type: "integer"},
     };
     if (resource.lifecycle !== "approvalGate") {

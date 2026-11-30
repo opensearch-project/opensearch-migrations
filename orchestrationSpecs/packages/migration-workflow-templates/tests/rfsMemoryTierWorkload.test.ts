@@ -104,8 +104,8 @@ describe("feature-off byte-identity", () => {
     // Captured from the pre-memory-scaling rendering of these templates. The feature-off path
     // must keep producing exactly these bytes: same Deployment name, selectors, labels, pod spec.
     it.each([
-        ["createrfsdeployment", "rfsFeatureOffDeployment.yaml"],
-        ["createrfspoddisruptionbudget", "rfsFeatureOffPodDisruptionBudget.yaml"],
+        ["createrfsdeployment", "rfsDeploymentWithoutMemoryScaling.yaml"],
+        ["createrfspoddisruptionbudget", "rfsPodDisruptionBudgetWithoutMemoryScaling.yaml"],
     ])("%s renders byte-identically to the pre-feature manifest", (templateName, filename) => {
         const expected = fs.readFileSync(path.join(__dirname, "fixtures", filename), "utf-8");
         expect(rawManifestFor(templateName)).toBe(expected);
