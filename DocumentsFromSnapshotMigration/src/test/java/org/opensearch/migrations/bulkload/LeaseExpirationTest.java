@@ -224,7 +224,7 @@ public class LeaseExpirationTest extends SourceTestBase {
             checkClusterMigrationOnFinished(esSourceContainer, osTargetContainer,
                     DocumentMigrationTestContext.factory().noOtelTracking());
         } finally {
-            FileSystemUtils.deleteDirectories(tempDirSnapshot.toString());
+            FileSystemUtils.deleteDirectories(tempDirSnapshot.toString(), tempDirLucene.toString());
         }
     }
 
