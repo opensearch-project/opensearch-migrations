@@ -83,7 +83,18 @@
         "description": "Annotated image tags in migrationAssistantWithArgo values.yaml: a '# renovate: depName=<image>' comment marks the tag: line below it. The ECR mirror manifest line for the same image shares the depName, so both files move in the same update.",
         "managerFilePatterns": ["/(^|/)migrationAssistantWithArgo/values\\.yaml$/"],
         "matchStrings": [
-          "# renovate: depName=(?<depName>[^\\s]+)\\n\\s*tag: \"?(?<currentValue>[a-zA-Z0-9][\\w.-]*)\"?"
+          "# renovate: depName=(?<depName>[^\\s]+)\\n\\s*tag: \"?(?<currentValue>[a-zA-Z0-9][\\w.-]*)\"?",
+          "# renovate: depName=(?<depName>[^\\s]+)\\n\\s*[a-zA-Z]+: \"[a-z0-9._/-]+:(?<currentValue>[\\w][\\w.-]*)\""
+        ],
+        "datasourceTemplate": "docker",
+        "depTypeTemplate": "image"
+      },
+      {
+        "customType": "regex",
+        "description": "Inline-tagged image refs in generatePrivateEcrValues.sh (aws-cli, otel-collector, thanos). These are single-string values, so the registry rewrite has to restate the tag; Renovate bumps the script copy together with the values.yaml and manifest lines, which share the depName. In-place replacement keeps the ${M} mirror prefix.",
+        "managerFilePatterns": ["/(^|/)generatePrivateEcrValues\\.sh$/"],
+        "matchStrings": [
+          "\\$\\{M\\}/(?<depName>[a-z0-9-]+(?:\\.[a-z0-9-]+)+/[a-z0-9._/-]+):(?<currentValue>[\\w][\\w.-]*)\""
         ],
         "datasourceTemplate": "docker",
         "depTypeTemplate": "image"
@@ -161,24 +172,26 @@
         "enabled": false
       },
       {
-        "description": "Image tags pinned in values.yaml (annotated with '# renovate: depName=') update on the image's own release cadence for security fixes, without waiting for a chart release. The manifest line shares the depName, so the mirror list moves in the same weekly group. Tags duplicated by generatePrivateEcrValues.sh (aws-cli, otel-collector, coordinator opensearch, thanos) and compatibility pins (kubectl tracks the cluster version) stay out of this list until they have a single source.",
+        "description": "Image tags pinned in values.yaml (annotated with '# renovate: depName=') or restated by generatePrivateEcrValues.sh update on the image's own release cadence for security fixes, without waiting for a chart release. Every copy shares the depName, so values.yaml, the script and the mirror manifest move in the same weekly group. Compatibility pins stay out: kubectl tracks the cluster version, and the coordinator opensearch stays locked (bumped manually) under the chosen-on-purpose rule.",
         "matchDepTypes": ["image"],
         "matchPackageNames": [
           "cr.fluentbit.io/fluent/fluent-bit",
           "mirror.gcr.io/grafana/grafana",
           "quay.io/kiwigrid/k8s-sidecar",
-          "mirror.gcr.io/localstack/localstack"
+          "mirror.gcr.io/localstack/localstack",
+          "mirror.gcr.io/amazon/aws-cli",
+          "public.ecr.aws/aws-observability/aws-otel-collector",
+          "quay.io/thanos/thanos"
         ],
         "enabled": true
       },
       {
-        "description": "The mirror scripts parse image refs as name:tag with shell suffix stripping, and values.yaml tag: fields hold a bare tag, so these lines cannot carry a @sha256 digest.",
+        "description": "The mirror scripts parse image refs as name:tag with shell suffix stripping, and the values.yaml/script fields hold bare tags, so lines in these files cannot carry a @sha256 digest.",
         "matchDepTypes": ["image"],
-        "matchPackageNames": [
-          "cr.fluentbit.io/fluent/fluent-bit",
-          "mirror.gcr.io/grafana/grafana",
-          "quay.io/kiwigrid/k8s-sidecar",
-          "mirror.gcr.io/localstack/localstack"
+        "matchFileNames": [
+          "**/migrationAssistantWithArgo/values.yaml",
+          "**/private-ecr-manifest.yaml",
+          "**/generatePrivateEcrValues.sh"
         ],
         "pinDigests": false
       },

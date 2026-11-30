@@ -252,6 +252,7 @@ defaultBucketConfiguration:
   useLocalStack: true
   endpoint: localstack
   serviceAccountName: "migrations-service-account"
+  # renovate: depName=mirror.gcr.io/amazon/aws-cli
   bucketOperationImage: "amazon/aws-cli:2.25.11"
   bucketOperationImagePullPolicy: "IfNotPresent"
 
@@ -335,6 +336,7 @@ extraOtelConfiguration:
       - xray
 
 # Shared OTEL collector image used by the metrics and trace collectors.
+# renovate: depName=public.ecr.aws/aws-observability/aws-otel-collector
 otelCollectorImage: "public.ecr.aws/aws-observability/aws-otel-collector:v0.49.0"
 
 # For OTEL Operator
@@ -620,6 +622,7 @@ charts:
           enabled: false # default
         collectorImage:
           repository: "public.ecr.aws/aws-observability/aws-otel-collector"
+          # renovate: depName=public.ecr.aws/aws-observability/aws-otel-collector
           tag: "v0.49.0"
 
 
