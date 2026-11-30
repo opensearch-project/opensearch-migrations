@@ -127,7 +127,7 @@ Add it, re-mirror, and retry until all pods are Running.
 
 1. Forgetting runtime images (strimzi kafka, thanos sidecar)
 2. Using full URL in `repository` when chart expects `registry` + `repository` split
-3. Not updating the OCI chart version override for cert-manager (`v` prefix)
+3. Writing a chart version in `values.yaml` that differs from the published form (e.g. dropping cert-manager's `v` prefix) — OCI mirrors pull charts by exact tag
 4. Missing the `docker.io/` prefix — images like `busybox:latest` are actually `docker.io/library/busybox:latest`
 5. Not checking the `testClusters` and `buildImages` manifests separately
 

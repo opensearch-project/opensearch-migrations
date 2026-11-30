@@ -517,7 +517,9 @@ awsPrivateCA:
 charts:
 
   cert-manager:
-    version: 1.17.4
+    # The chart publishes v-prefixed versions; the exact form matters for OCI
+    # mirrors (private ECR), which pull charts by tag.
+    version: v1.17.4
     repository: https://charts.jetstack.io
     values:
       crds:
@@ -580,7 +582,8 @@ charts:
           limits:   { cpu: 100m, memory: 128Mi }
 
   aws-privateca-issuer:
-    version: "1.4.1"
+    # v-prefixed to match the published chart version; see cert-manager note.
+    version: "v1.4.1"
     repository: "https://cert-manager.github.io/aws-privateca-issuer"
     dependsOn: cert-manager
     values:
