@@ -533,9 +533,13 @@ status:
       indices: [{index, nonRetryable, retriesExhausted}]         # the 20 with the most
       streamLocation: <failed document stream URI|null>
       streamHasRecords: <boolean|null>
+    checkError: <string>                                 # only while the latest status check failed: why
+    checkedAt: <UTC timestamp>                           # ... and when
 ```
 
 The failed-document counts cover the whole SnapshotMigration. They are recomputed from scratch on every poll: an aggregation over the working-state index sums the `committed_metrics.metrics.failures` that each RFS work item records when it commits. Each work item covers its own range of a shard and its metrics are written once, so the sum is exact; it lags only the work items still in flight. The status refreshes the index first and reads it through one search `preference`, so all of a status's queries see the same point in time. The per-shard breakdown (one row per shard with a failure; `console backfill status --deep-check` lists all of them, the CR keeps the top 20) identifies shards by index name and shard number.
+
+If the status check itself fails (the console can't read the working state, or a search is partial or times out), the CronJob leaves `documentBackfill` as the last check that worked wrote it, phase and progress included, and adds only `checkError` and `checkedAt`. `workflow status` shows that last status with "last check failed at …". Nothing is committed, and the next check that works replaces `documentBackfill` whole, dropping both fields. Until the first check works there's no status to keep, so it's written as `Unknown`.
 
 If a poll can't count, the CronJob doesn't wait or fail: it keeps the previous count, whose `countedAt` stays older than `updatedAt`, and records `countError`. Counts only grow, so the kept count is a lower bound, and `workflow status` shows it as "at least N". The final status is held to a stricter rule: a backfill whose shards are all done but whose failures couldn't be counted reports `Running`, not `Completed`, so the CronJob doesn't commit it and tries again on its next run. Once counted, a positive count makes it `CompletedWithErrors`, with or without a failed document stream.
 

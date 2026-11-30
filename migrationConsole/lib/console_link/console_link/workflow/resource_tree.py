@@ -463,6 +463,8 @@ def _format_backfill_status(backfill: Dict[str, Any]):
         details.append(f"ETA: {eta}")
     _append_present(details, ("started", summary.get('started')), ("finished", summary.get('finished')),
                     ("updated at", backfill.get('updatedAt')))
+    if backfill.get('checkError'):
+        details.append(f"last check failed at {backfill.get('checkedAt')}: {backfill['checkError']}")
     if parts:
         return f"Backfill status: {', '.join(parts)}", details
     return None

@@ -41,3 +41,19 @@ replace_document_backfill() {
     || kubectl patch snapshotmigration "$SNAPSHOT_MIGRATION_NAME" \
         --subresource=status --type=merge -p "$merge_patch"
 }
+
+# Record that this refresh's status check failed: add checkError (why) and checkedAt (when) to
+# documentBackfill, and leave its other fields (phase, progress, counts) as the last check that worked
+# wrote them. The next check that works replaces documentBackfill whole, dropping the two. With no
+# documentBackfill yet there's nothing to keep, so it's written as Unknown, with them.
+record_check_error() {
+    check_error="$1"
+    checked_at="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+    check_ops="$(jq -nc --arg e "$check_error" --arg t "$checked_at" \
+        '[{op: "add", path: "/status/documentBackfill/checkError", value: $e},
+          {op: "add", path: "/status/documentBackfill/checkedAt", value: $t}]')"
+    kubectl patch snapshotmigration "$SNAPSHOT_MIGRATION_NAME" \
+        --subresource=status --type=json -p "$check_ops" 2>/dev/null \
+    || replace_document_backfill "$(document_backfill "Unknown" "$check_error" \
+        | jq -c --arg e "$check_error" --arg t "$checked_at" '. + {checkError: $e, checkedAt: $t}')"
+}

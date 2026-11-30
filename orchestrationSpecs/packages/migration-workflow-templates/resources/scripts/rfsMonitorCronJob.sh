@@ -130,7 +130,7 @@ status="$(printf '%s' "$status_json" | jq -r '.status // ""' 2>/dev/null || echo
 
 if [ -z "$status_json" ] || [ -z "$status" ]; then
     status_message="$(printf '%s' "${status_error:-${status_json:-Status check is not available yet}}" | head -c 1024)"
-    patch_backfill_status "Unknown" "$status_message" ""
+    record_check_error "$status_message"
     exit 0
 fi
 

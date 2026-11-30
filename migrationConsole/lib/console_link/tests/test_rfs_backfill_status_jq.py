@@ -296,3 +296,38 @@ def test_falls_back_to_a_merge_patch_before_status_exists(tmp_path):
     merge = patch_of(calls[1])[1]
     assert merge["status"]["phase"] == "Completed"
     assert merge["status"]["documentBackfill"]["phase"] == "Pending"
+
+
+def test_a_failed_check_records_only_why_and_when(tmp_path):
+    calls = run_status_lib(tmp_path, 'record_check_error "Error: coordinator unreachable"', fail_json_patch=False)
+
+    assert len(calls) == 1
+    patch_type, patch = patch_of(calls[0])
+    assert patch_type == "json"
+    assert [(op["op"], op["path"]) for op in patch] == [("add", "/status/documentBackfill/checkError"),
+                                                        ("add", "/status/documentBackfill/checkedAt")]
+    assert patch[0]["value"] == "Error: coordinator unreachable"
+
+
+def test_a_failed_check_with_no_status_yet_writes_unknown(tmp_path):
+    calls = run_status_lib(tmp_path, 'record_check_error "Error: coordinator unreachable"', fail_json_patch=True)
+
+    written = patch_of(calls[-1])[1]["status"]["documentBackfill"]
+    assert (written["phase"], written["checkError"]) == ("Unknown", "Error: coordinator unreachable")
+    assert written["checkedAt"]
+
+
+def test_views_keep_the_last_status_and_say_the_check_after_it_failed():
+    from console_link.workflow.resource_tree import ResourceNode, format_live_status
+    from console_link.workflow.tree_utils import _format_snapshot_migration_backfill_status
+
+    backfill = {**counted_earlier(), "checkError": "Error: coordinator unreachable", "checkedAt": NOW}
+    resource = ResourceNode(name="sm-0", plural="snapshotmigrations", phase="Running", depends_on=[], spec={},
+                            status={"documentBackfill": backfill})
+
+    summary, details = format_live_status(resource)
+
+    assert summary == "Backfill status: 40%, shards 2/5, failed docs 5"
+    assert f"last check failed at {NOW}: Error: coordinator unreachable" in details
+    assert _format_snapshot_migration_backfill_status(backfill).endswith(
+        f"failed docs 5) updated {EARLIER}, last check failed at {NOW}")

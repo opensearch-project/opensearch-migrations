@@ -701,6 +701,8 @@ def _format_snapshot_migration_backfill_status(status: Dict[str, Any]) -> Option
     rendered = f"RFS: {' '.join(parts)}"
     if updated_at:
         rendered += f" updated {updated_at}"
+    if status.get('checkError'):
+        rendered += f", last check failed at {status.get('checkedAt')}"
     return rendered
 
 
