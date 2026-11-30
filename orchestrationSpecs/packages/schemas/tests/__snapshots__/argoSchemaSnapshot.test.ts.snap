@@ -5072,7 +5072,7 @@ exports[`test schemas matches expected argo user matches expected 1`] = `
                         "type": "integer",
                         "minimum": 0,
                         "default": 1,
-                        "description": "Number of RFS worker pod replicas. Each replica independently acquires and processes snapshot shards in parallel — throughput scales linearly up to the total number of source shards."
+                        "description": "Initial number of RFS workers. After shard setup, the monitor trims surplus replicas as the remaining work declines. With memoryScaling enabled, maxTotalPods overrides this initial size and fleet budget."
                       },
                       "minPodReplicas": {
                         "type": "integer",

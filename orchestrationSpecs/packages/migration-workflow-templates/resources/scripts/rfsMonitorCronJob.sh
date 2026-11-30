@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -eu
 
-RFS_MONITOR_WORKFLOW_UID_LABEL="${RFS_MONITOR_WORKFLOW_UID_LABEL}"
+: "${RFS_MONITOR_WORKFLOW_UID_LABEL?}"
 K8S_API_SERVER="https://${KUBERNETES_SERVICE_HOST}:${KUBERNETES_SERVICE_PORT_HTTPS:-443}"
 K8S_SA_TOKEN_FILE="/var/run/secrets/kubernetes.io/serviceaccount/token"
 K8S_SA_CA_FILE="/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
@@ -163,12 +163,14 @@ parent_workflow_running() {
     [ "$phase" = "Running" ] || [ "$phase" = "Pending" ]
 }
 
+worker_replicas=""
 runtime_resource_exists() {
     # Label-selected: matches both the plain <session>-rfs Deployment and any per-tier
     # <session>-rfs-t<n> Deployments. Only consulted when the SnapshotMigration exists,
     # so sm_uid is available.
     if [ -n "$sm_uid" ]; then
-        [ -n "$(kubectl get deployment -l "$RFS_WORKER_SELECTOR" -o name 2>/dev/null)" ]
+        worker_replicas="$(kubectl get deployment -l "$RFS_WORKER_SELECTOR" \
+            -o jsonpath='{.items[*].spec.replicas}' 2>/dev/null)" && [ -n "$worker_replicas" ]
     else
         kubectl get deployment "$RFS_DEPLOYMENT_NAME" >/dev/null 2>&1
     fi
@@ -252,6 +254,15 @@ fi
 
 # CompletedWithErrors is terminal too — treating it as in-progress would loop forever.
 if [ "$status" != "Completed" ] && [ "$status" != "CompletedWithErrors" ] && [ "$status" != "Failed" ]; then
+    # The existing deployment lookup and deep poll flag a possible single-fleet trim. Confirm
+    # demand and lease holders together before acting: the status counts are independent reads.
+    if [[ -z "${MEMORY_SCALING_ENABLED:-}" && "$status" == "Running" && "$worker_replicas" =~ ^[0-9]+$ ]] &&
+        jq -e --argjson replicas "$worker_replicas" '
+            $replicas > 1 and .shard_in_progress != null and .shard_waiting != null and
+            (.shard_in_progress + .shard_waiting < $replicas)' <<<"$status_json" >/dev/null; then
+        python3 "$WORKFLOW_SCRIPTS_ROOT/rfsTierSweep.py" --scale-down-single-fleet "$RFS_WORKER_SELECTOR" ||
+            echo "RFS scale-down deferred; continuing status update"
+    fi
     parent_phase=""
     if [ "$sm_phase" = "Paused" ]; then
         jq -e '.status == "Running" and .shard_total != null' <<<"$status_json" >/dev/null || exit 0

@@ -11,6 +11,10 @@ Move RFS document-backfill monitoring, `SnapshotMigration` status commit, and RF
 
 The workflow's only RFS-related responsibilities become: claim the CronJob (apply + read-back), apply the runtime (idempotent), and wait on `SM.status`.
 
+For a fixed-memory backfill, `podReplicas` sets the starting size of the single worker Deployment.
+After shard setup the monitor reduces replicas to match the remaining work. It honors a manual
+pause at zero and leaves final teardown to the completion check. [Fleet sizing](rfsMemoryTierScaling.md#user-configuration-documentbackfillconfig)
+
 ## Background
 
 ### The two checksums

@@ -547,12 +547,11 @@ class Test0092NonOomCrashDoesNotEscalate(MemoryTierTestBase):
             f"a non-OOM crash must never climb the memory ladder; saw tiers {escalated}"
 
 
-class Test0093MemoryScalingOffIsUnchanged(MemoryTierTestBase):
-    """(d) Feature off: the same data migrates through the single pre-feature Deployment —
-    today's name, no tier label, no tier-policy ConfigMap."""
+class Test0093SingleFleetScalesDown(MemoryTierTestBase):
+    """A fixed-memory Deployment sheds surplus workers while its two shards finish."""
 
     def __init__(self, user_args: MATestUserArguments):
-        super().__init__(user_args, "Memory-tier scaling absent: byte-identical runtime behavior.")
+        super().__init__(user_args, "Single fixed-memory RFS fleet scales down and completes.")
 
     def prepare_clusters(self):
         for index in self.ordinary_indices:
@@ -566,6 +565,9 @@ class Test0093MemoryScalingOffIsUnchanged(MemoryTierTestBase):
     def prepare_workflow_snapshot_and_migration_config(self):
         config = self.backfill_config(max_memory="", memory_scaling=False, with_transform=False)
         config["indexAllowlist"] = self.ordinary_indices
+        config["podReplicas"] = 4
+        # Keep both shards running across a monitor tick, without inducing any memory pressure.
+        config["docTransformerConfigBase64"] = convert_to_b64([_memory_hog_transform({}, per_doc_delay_ms=3000)])
         self.workflow_snapshot_and_migration_config = [{
             "migrations": [{"documentBackfillConfig": config}]
         }]
@@ -575,17 +577,11 @@ class Test0093MemoryScalingOffIsUnchanged(MemoryTierTestBase):
             raise ValueError("Workflow name is not available")
         if not self.imported_clusters:
             self.argo_service.resume_workflow(workflow_name=self.workflow_name)
-        observed = False
+        replica_counts = set()
         deadline = time.time() + timeout_seconds
         while time.time() < deadline:
             deployments = self.rfs_deployments()
-            if deployments and not observed:
-                observed = True
-                # Exactly one deployment, today's "<session>-rfs" name shape, no tier label.
-                assert len(deployments) == 1, f"expected one RFS deployment, saw {deployments}"
-                name, (tier, _) = next(iter(deployments.items()))
-                assert name.endswith("-rfs"), f"unexpected deployment name {name}"
-                assert tier is None, "feature-off deployment must not carry the tier label"
+            if deployments and not replica_counts:
                 pods = self.core.list_namespaced_pod(
                     self.namespace, label_selector=COMPONENT_SELECTOR).items
                 for pod in pods:
@@ -598,12 +594,21 @@ class Test0093MemoryScalingOffIsUnchanged(MemoryTierTestBase):
                                self.core.list_namespaced_config_map(self.namespace).items
                                if cm.metadata.name.endswith("-rfs-tier-policy")]
                 assert config_maps == [], f"tier-policy ConfigMap must not exist: {config_maps}"
+            if deployments:
+                assert len(deployments) == 1, f"expected one RFS deployment, saw {deployments}"
+                name, (tier, replicas) = next(iter(deployments.items()))
+                assert name.endswith("-rfs"), f"unexpected deployment name {name}"
+                assert tier is None, "feature-off deployment must not carry the tier label"
+                replica_counts.add(replicas)
             phase = self.snapshot_migration_status().get("phase", "")
             if phase in ("Completed", "Failed"):
                 assert phase == "Completed", f"expected Completed, got {phase}"
                 break
             time.sleep(10)
-        assert observed, "never observed the RFS deployment while the migration ran"
+        else:
+            raise AssertionError("fixed-memory backfill did not complete before the timeout")
+        assert 4 in replica_counts and any(0 < n <= len(self.ordinary_indices) for n in replica_counts), \
+            f"expected four replicas at startup and at most two before cleanup, observed {replica_counts}"
         if not self.imported_clusters:
             self.argo_service.wait_for_suspend(workflow_name=self.workflow_name,
                                                timeout_seconds=600)

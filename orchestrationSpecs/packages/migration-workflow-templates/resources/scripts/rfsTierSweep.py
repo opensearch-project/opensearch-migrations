@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""RFS memory-tier fleet scheduler: one monitor sweep.
+"""RFS fleet sizing for one monitor sweep.
 
-Each sweep publishes per-tier lease caps in shard_setup.maxLeases. Workers finish their
-current shard before yielding at their own tier's cap. If the monitor stops, workers keep
+With memory scaling enabled, each sweep publishes per-tier lease caps in shard_setup.maxLeases.
+Workers finish their current shard before yielding at their own tier's cap. If the monitor stops, workers keep
 using the most recently published caps.
 
 Allocation precedence (highest wins when the budget cannot satisfy all three):
@@ -12,6 +12,7 @@ Allocation precedence (highest wins when the budget cannot satisfy all three):
                        raise its allocation to one when budget remains
 
 Usage:
+  rfsTierSweep.py --scale-down-single-fleet SELECTOR  # trim the ordinary Deployment after shard setup
   rfsTierSweep.py --compute-only   # pure: sweep-input JSON on stdin -> allocation JSON on stdout
   rfsTierSweep.py                  # gather (kubectl + coordinator) -> compute -> apply
 
@@ -25,6 +26,7 @@ import logging
 import os
 import sys
 import time
+from contextlib import closing
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("rfs-tier-sweep")
@@ -162,6 +164,17 @@ def compute_allocation(sweep_input):
     }
 
 
+def deletion_costs_for_scale_down(pods, busy_pod_names, replicas, current_costs):
+    if replicas >= len(pods):
+        return {}
+    costs = {}
+    for pod in pods:
+        desired = HIGH_DELETION_COST if pod in busy_pod_names else LOW_DELETION_COST
+        if current_costs.get(pod) != desired:
+            costs[pod] = desired
+    return costs
+
+
 def compute_pod_deletion_costs(pods_by_tier, busy_pod_names, replicas, current_costs=None):
     """Annotation plan for over-allocated tiers: busy pods high, idle pods low, set immediately
     before each scale patch so the ReplicaSet's victim ranking prefers the idle ones. Workers
@@ -173,12 +186,8 @@ def compute_pod_deletion_costs(pods_by_tier, busy_pod_names, replicas, current_c
     current_costs = current_costs or {}
     costs = {}
     for tier, pods in pods_by_tier.items():
-        if int(replicas.get(str(tier), 0)) >= len(pods):
-            continue  # not shrinking this tier; leave annotations alone
-        for pod in pods:
-            desired = HIGH_DELETION_COST if pod in busy_pod_names else LOW_DELETION_COST
-            if current_costs.get(pod) != desired:
-                costs[pod] = desired
+        costs.update(deletion_costs_for_scale_down(pods, busy_pod_names, int(replicas.get(str(tier), 0)),
+                                                   current_costs))
     return costs
 
 
@@ -350,10 +359,68 @@ def publish_lease_caps(cluster, index, caps):
             raise
 
 
+def apply_pod_deletion_costs(core, namespace, costs):
+    for pod_name, cost in costs.items():
+        core.patch_namespaced_pod(pod_name, namespace, {
+            "metadata": {"annotations": {POD_DELETION_COST_ANNOTATION: cost}}})
+    if costs:
+        # Give the ReplicaSet controller's pod cache a moment to see the costs before scaling.
+        time.sleep(2)
+
+
+def scale_down_single_fleet(cluster, index, apps, core, namespace, deployment_name, selector):
+    """Trim to unfinished work, preserving manual scaling and leaving terminal cleanup to the monitor."""
+    deployments = apps.list_namespaced_deployment(namespace, label_selector=selector,
+                                                  field_selector=f"metadata.name={deployment_name}").items
+    if not deployments:
+        return
+    deployment, = deployments
+    replicas = deployment.spec.replicas
+    if replicas <= 1:
+        return
+
+    # One search snapshot gives us both demand and the pods to protect. Count even leases
+    # whose pods are gone: those work items will become runnable again when the leases expire.
+    search = {
+        "size": min(replicas, 1000),
+        "_source": ["expiration", "leaseHolderId"],
+        "query": {"bool": {"filter": [{"exists": {"field": "expiration"}}],
+                           "must_not": [{"exists": {"field": "completedAt"}},
+                                        {"ids": {"values": [SHARD_SETUP_DOC_ID]}}]}},
+    }
+    now = int(time.time())
+    unfinished = 0
+    busy = set()
+    with closing(cluster.scroll_hit_pages(index, search)) as pages:
+        for page in pages:
+            unfinished += len(page)
+            if unfinished >= replicas:
+                return
+            for hit in page:
+                item = hit["_source"]
+                if item.get("leaseHolderId") and item["expiration"] >= now:
+                    busy.add(pod_name_of_worker_id(item["leaseHolderId"]))
+    if not unfinished:
+        return
+
+    pods = core.list_namespaced_pod(namespace, label_selector=selector).items
+    current_costs = {pod.metadata.name: (pod.metadata.annotations or {}).get(POD_DELETION_COST_ANNOTATION)
+                     for pod in pods if pod.metadata.deletion_timestamp is None}
+    costs = deletion_costs_for_scale_down(current_costs.keys(), busy, unfinished, current_costs)
+    apply_pod_deletion_costs(core, namespace, costs)
+    # Reject this trim if an operator scaled/paused or the Deployment was replaced mid-sweep.
+    apps.patch_namespaced_deployment_scale(deployment_name, namespace, {
+        "metadata": {"resourceVersion": deployment.metadata.resource_version},
+        "spec": {"replicas": unfinished}})
+    logger.info("Scaled %s from %s to %s for the remaining work items", deployment_name, replicas, unfinished)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--compute-only", action="store_true",
                         help="read sweep-input JSON on stdin, print the allocation JSON")
+    parser.add_argument("--scale-down-single-fleet", metavar="WORKER_SELECTOR",
+                        help="reduce replicas on this migration's existing fixed-memory Deployment")
     args = parser.parse_args()
 
     if args.compute_only:
@@ -387,10 +454,17 @@ def main():
     namespace = os.environ.get("POD_NAMESPACE") or open(
         "/var/run/secrets/kubernetes.io/serviceaccount/namespace").read().strip()
 
+    services_config = os.environ.get("MIGRATION_SERVICES_CONFIG", "/config/migration_services.yaml")
+    env = Environment(config_file=services_config)
+    cluster = env.target_cluster
+    if args.scale_down_single_fleet:
+        index = working_state_index(env.backfill.config["reindex_from_snapshot"].get("backfill_session_name", ""))
+        scale_down_single_fleet(cluster, index, apps, core, namespace, os.environ["RFS_DEPLOYMENT_NAME"],
+                                args.scale_down_single_fleet)
+        return 0
+
     configmap_name = os.environ["TIER_POLICY_CONFIGMAP"]
     sm_name = os.environ["SNAPSHOT_MIGRATION_NAME"]
-    services_config = os.environ.get("MIGRATION_SERVICES_CONFIG", "/config/migration_services.yaml")
-
     try:
         policy, manifests = load_policy(core, namespace, configmap_name)
     except Exception as e:  # noqa: BLE001
@@ -398,8 +472,6 @@ def main():
                     configmap_name, e)
         return 0
 
-    env = Environment(config_file=services_config)
-    cluster = env.target_cluster
     index = working_state_index(policy.get("sessionName", ""))
     tier_table = policy["tierTable"]
     tier_label = policy["tierLabel"]
@@ -481,13 +553,7 @@ def main():
     # Trim: annotate costs from lease truth immediately before each scale patch, then patch.
     costs = compute_pod_deletion_costs(pods_by_tier, busy_pod_names, result["replicas"],
                                        current_costs)
-    for pod_name, cost in costs.items():
-        core.patch_namespaced_pod(pod_name, namespace, {
-            "metadata": {"annotations": {POD_DELETION_COST_ANNOTATION: cost}}})
-    if costs:
-        # Give the ReplicaSet controller's pod cache a moment to see the new costs before the
-        # scale patch makes it choose victims.
-        time.sleep(2)
+    apply_pod_deletion_costs(core, namespace, costs)
 
     for state in tiers:
         tier = state["tier"]

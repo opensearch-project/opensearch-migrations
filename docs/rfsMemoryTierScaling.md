@@ -474,7 +474,14 @@ Each tier sets `requests.memory` and `limits.memory` to the same value so schedu
 sizing use the same memory budget. CPU requests and limits carry over from the base `resources`.
 
 With `memoryScaling` absent, the Kubernetes workflow uses the original Deployment name, pod
-configuration and console status shape. Workers use tier 0. The acquisition census accepts
+configuration and console status shape. `podReplicas` sets the initial fleet size. After shard
+setup, the existing monitor trims surplus replicas when there are fewer unfinished work items
+than desired workers. For example, ten replicas drop to three for three remaining items. The
+monitor counts items with unexpired leases even if their workers have disappeared, and gives
+Kubernetes a preference for keeping pods that hold leases. It only reduces a running fleet.
+Manual scale and pause still work, and terminal cleanup removes the Deployment.
+
+Workers use tier 0. The acquisition census accepts
 items with a missing tier, and the absence of published caps leaves acquisition unlimited.
 
 ## Console and CR status
@@ -570,7 +577,7 @@ because the monitor already holds both sides of the truth — leases and pods:
   blocked-shard counting and the runnable-work and active-lease guards.
 - **Templates (jest, orchestrationSpecs):** per-tier manifest rendering (state/evidence volumes,
   no sidecar), tier-table computation and clamping, monitor arithmetic fixtures (allocation,
-  ghost leases, deletion costs, kernel-OOM witness matching), feature-off no-op.
+  ghost leases, deletion costs, kernel-OOM witness matching), ordinary Deployment manifests.
 - **Integration.** Cases 0090–0095 cover escalation to completion, a pause at the memory ceiling followed by config edit and resubmission, a bare SIGKILL (137) that releases at the same tier, the ordinary single
   Deployment, a multi-tier migration, and the kernel-OOM witness. A transformer makes a
   deterministic allocation on the first document of each weighted index to force the intended

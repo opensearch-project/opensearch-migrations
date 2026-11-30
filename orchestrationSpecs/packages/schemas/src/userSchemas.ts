@@ -1128,8 +1128,8 @@ export const USER_METADATA_OPTIONS = withOtelExportOptions(z.object({
 export const USER_RFS_WORKFLOW_OPTIONS = withScalableServiceValidation(z.object({
     ...scalableServiceWorkflowOptions(
         "RFS document backfill",
-        "Number of RFS worker pod replicas. Each replica independently acquires and processes snapshot shards in parallel —" +
-            " throughput scales linearly up to the total number of source shards."
+        "Initial number of RFS workers. After shard setup, the monitor trims surplus replicas as the remaining work declines." +
+            " With memoryScaling enabled, maxTotalPods overrides this initial size and fleet budget."
     ).shape,
     jvmArgs: z.string().default("").optional()
         .describe(JVM_ARGS_DESC),
