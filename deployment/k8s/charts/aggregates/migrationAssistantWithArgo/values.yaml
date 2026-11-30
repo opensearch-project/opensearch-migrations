@@ -751,8 +751,9 @@ charts:
     version: "0.58.3"
     repository: "https://fluent.github.io/helm-charts"
     values:
-      # Chart 0.58.3 defaults to 5.1.3; 5.2.0 has newer Debian security fixes. Keep in sync with the ECR manifest.
+      # Chart 0.58.3 defaults to 5.1.3; 5.2.0 has newer Debian security fixes.
       image:
+        # renovate: depName=cr.fluentbit.io/fluent/fluent-bit
         tag: "5.2.0"
       resources:
         requests: { cpu: 50m, memory: 32Mi }
@@ -972,6 +973,7 @@ charts:
           limits:   { cpu: 100m, memory: 32Mi }
       grafana:
         image:
+          # renovate: depName=mirror.gcr.io/grafana/grafana
           tag: "13.3.2-distroless"
         # Grafana 13 uses ~290Mi; a 256Mi limit OOM-kills it at startup.
         resources:
@@ -983,6 +985,7 @@ charts:
           image:
             # 1.30.11 never loads a dashboard: after loading the in-cluster config, its watches call
             # localhost:80. 2.14.1 loads them (checked on kind and EKS).
+            # renovate: depName=quay.io/kiwigrid/k8s-sidecar
             tag: 2.14.3
           dashboards:
             resources:
@@ -1035,6 +1038,7 @@ charts:
     values:
       image:
         repository: "localstack/localstack"
+        # renovate: depName=mirror.gcr.io/localstack/localstack
         tag: "4.3.0"
 
   grafana:
@@ -1042,6 +1046,7 @@ charts:
     repository: "https://grafana-community.github.io/helm-charts"
     values:
       image:
+        # renovate: depName=mirror.gcr.io/grafana/grafana
         tag: "13.3.2-distroless"
       testFramework:
         enabled: false  # never run by the installer; its bats image is not mirrored

@@ -80,6 +80,16 @@
       },
       {
         "customType": "regex",
+        "description": "Annotated image tags in migrationAssistantWithArgo values.yaml: a '# renovate: depName=<image>' comment marks the tag: line below it. The ECR mirror manifest line for the same image shares the depName, so both files move in the same update.",
+        "managerFilePatterns": ["/(^|/)migrationAssistantWithArgo/values\\.yaml$/"],
+        "matchStrings": [
+          "# renovate: depName=(?<depName>[^\\s]+)\\n\\s*tag: \"?(?<currentValue>[a-zA-Z0-9][\\w.-]*)\"?"
+        ],
+        "datasourceTemplate": "docker",
+        "depTypeTemplate": "image"
+      },
+      {
+        "customType": "regex",
         "description": "Charts in the ECR mirror manifest",
         "managerFilePatterns": ["/(^|/)private-ecr-manifest\\.yaml$/"],
         "matchStrings": [
@@ -145,10 +155,32 @@
         "enabled": true
       },
       {
-        "description": "Manifest images must match what each chart version deploys. Regenerate them on the update branch with deployment/k8s/charts/imageMirroringHelpers/updateEcrManifest.sh rather than bumping them alone.",
+        "description": "Manifest images must match what each chart version deploys. Regenerate them on the update branch with deployment/k8s/charts/imageMirroringHelpers/updateEcrManifest.sh rather than bumping them alone. The next rule re-enables the images whose tag values.yaml pins directly.",
         "matchFileNames": ["**/private-ecr-manifest.yaml"],
         "matchDepTypes": ["image"],
         "enabled": false
+      },
+      {
+        "description": "Image tags pinned in values.yaml (annotated with '# renovate: depName=') update on the image's own release cadence for security fixes, without waiting for a chart release. The manifest line shares the depName, so the mirror list moves in the same weekly group. Tags duplicated by generatePrivateEcrValues.sh (aws-cli, otel-collector, coordinator opensearch, thanos) and compatibility pins (kubectl tracks the cluster version) stay out of this list until they have a single source.",
+        "matchDepTypes": ["image"],
+        "matchPackageNames": [
+          "cr.fluentbit.io/fluent/fluent-bit",
+          "mirror.gcr.io/grafana/grafana",
+          "quay.io/kiwigrid/k8s-sidecar",
+          "mirror.gcr.io/localstack/localstack"
+        ],
+        "enabled": true
+      },
+      {
+        "description": "The mirror scripts parse image refs as name:tag with shell suffix stripping, and values.yaml tag: fields hold a bare tag, so these lines cannot carry a @sha256 digest.",
+        "matchDepTypes": ["image"],
+        "matchPackageNames": [
+          "cr.fluentbit.io/fluent/fluent-bit",
+          "mirror.gcr.io/grafana/grafana",
+          "quay.io/kiwigrid/k8s-sidecar",
+          "mirror.gcr.io/localstack/localstack"
+        ],
+        "pinDigests": false
       },
       {
         "description": "The xk6 build line holds a version only; there is no digest to pin.",
