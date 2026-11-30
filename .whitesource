@@ -20,7 +20,7 @@
       "Renovate keeps the container image and Helm chart pins current, which Dependabot cannot read (Dockerfile ARG defaults, image literals in Gradle, the charts in values.yaml and the ECR mirror manifest). Dependabot keeps Gradle, npm, pip, GitHub Actions and the testClusters chart.",
       "Schedule: Monday 00:00-11:59 UTC. Pins use tag@sha256 digests; Renovate keeps both the tag and the digest current."
     ],
-    "extends": ["config:recommended", ":gitSignOff", "docker:pinDigests"],
+    "extends": ["config:recommended", ":gitSignOff"],
     "enabledManagers": ["dockerfile", "custom.regex"],
     "schedule": ["* 0-11 * * 1"],
     "prConcurrentLimit": 5,
@@ -93,6 +93,11 @@
     ],
     "packageRules": [
       {
+        "description": "Pin every image to tag@sha256 and keep the digest current. This is an explicit rule rather than the docker:pinDigests preset, so the rules below that turn it off always win.",
+        "matchDatasources": ["docker"],
+        "pinDigests": true
+      },
+      {
         "description": "Every non-major update (images, digests, charts) lands in one weekly PR, so one EKS run covers it. If one update breaks the run, close it from the Dependency Dashboard and merge the rest.",
         "matchUpdateTypes": ["minor", "patch", "digest", "pin", "pinDigest"],
         "groupName": "dependency updates"
@@ -145,6 +150,11 @@
         "description": "The xk6 build line holds a version only; there is no digest to pin.",
         "matchDepTypes": ["k6-build-version"],
         "pinDigests": false
+      },
+      {
+        "description": "Images built earlier in this repository's own build (migrations/*, custom-*) aren't published anywhere: don't look them up.",
+        "matchPackageNames": ["/^migrations\\//", "/^custom-/"],
+        "enabled": false
       }
     ]
   }
