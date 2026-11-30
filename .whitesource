@@ -100,7 +100,11 @@
       {
         "description": "Every non-major update (images, digests, charts) lands in one weekly PR, so one EKS run covers it. If one update breaks the run, close it from the Dependency Dashboard and merge the rest.",
         "matchUpdateTypes": ["minor", "patch", "digest", "pin", "pinDigest"],
-        "groupName": "dependency updates"
+        "groupName": "dependency updates",
+        "commitMessageAction": "Update",
+        "group": {
+          "commitMessageTopic": "container images and Helm charts"
+        }
       },
       {
         "description": "Chart versions have nowhere to hold a digest. The values.yaml entry and the ECR manifest line share a name, so they change together.",
