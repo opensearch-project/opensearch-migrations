@@ -129,23 +129,7 @@ updates:
         patterns:
           - "*"
 
-  # The only Dockerfile with literal FROM tags (Dependabot can't read ARG defaults).
-  - package-ecosystem: "docker"
-    directories:
-      # When grafana/k6 is bumped, bump the `xk6 build v<version>` line to match.
-      - "/TrafficCapture/trafficLoadTest"
-    schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 1
-    groups:
-      docker-version:
-        applies-to: version-updates
-        patterns:
-          - "*"
-      docker-security:
-        applies-to: security-updates
-        patterns:
-          - "*"
+  # Container images are kept current by Renovate (remediateSettings in .whitesource).
 
   # The only chart with Chart.yaml dependencies Dependabot should bump.
   - package-ecosystem: "helm"
