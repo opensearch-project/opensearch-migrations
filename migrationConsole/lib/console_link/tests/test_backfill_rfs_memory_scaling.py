@@ -13,7 +13,6 @@ from console_link.models.backfill_base import BackfillOverallStatus
 from console_link.models.backfill_rfs import (
     K8sRFSBackfill,
     MemoryScalingBackfillStatus,
-    _index_name_of_hit,
     _shard_number_of_hit,
     build_memory_scaling_status,
     compute_failed_rollup,
@@ -161,13 +160,8 @@ def test_runnable_incomplete_query_treats_missing_tier_as_tier_zero():
     assert query["minimum_should_match"] == 1
 
 
-def test_index_name_decodes_base64url_ids_when_plaintext_is_absent():
-    assert _index_name_of_hit({"_id": "x__0__0", "_source": {"indexName": "plain"}}) == "plain"
-    # "logs-2024-02" encoded base64url without padding
-    import base64
-    encoded = base64.urlsafe_b64encode(b"logs-2024-02").decode().rstrip("=")
-    assert _index_name_of_hit({"_id": f"{encoded}__3__0", "_source": {}}) == "logs-2024-02"
-    assert _shard_number_of_hit({"_id": f"{encoded}__3__0"}) == 3
+def test_shard_number_of_hit():
+    assert _shard_number_of_hit({"_id": "b3JkZXJz__3__0"}) == 3
     assert _shard_number_of_hit({"_id": "shard_setup"}) is None
 
 
@@ -222,16 +216,18 @@ def test_compute_failed_rollup_classifies_terminal_state(mocker):
     # Not terminal while a live lease exists (in progress).
     mocker.patch.object(backfill_rfs, "parse_query_response", return_value=0)
     pages = mocker.patch.object(cluster, "scroll_hit_pages", return_value=[[
-        {"_id": f"{heavy}__3__0", "_source": {"requiredMemoryTier": 3, "expiration": now + 500}},
+        {"_id": f"{heavy}__3__0", "_source": {"indexName": "logs-2024-02", "requiredMemoryTier": 3,
+                                              "expiration": now + 500}},
     ]])
     assert compute_failed_rollup(cluster, ".migrations_working_state", 2) is None
 
     # A completed parent for shard 7 and its failed successor count as one incomplete shard.
     pages.return_value = [
-        [{"_id": f"{heavy}__{n}__0", "_source": {"completedAt": now}} for n in range(16) if n != 3],
-        [{"_id": f"{heavy}__3__0", "_source": {"requiredMemoryTier": 3, "expiration": 0}},
+        [{"_id": f"{heavy}__{n}__0", "_source": {"indexName": "logs-2024-02", "completedAt": now}}
+         for n in range(16) if n != 3],
+        [{"_id": f"{heavy}__3__0", "_source": {"indexName": "logs-2024-02", "requiredMemoryTier": 3, "expiration": 0}},
          {"_id": f"{heavy}__7__100", "_source": {"indexName": "logs-2024-02", "requiredMemoryTier": 4}},
-         {"_id": "b3JkZXJz__0__0", "_source": {"completedAt": now}},
+         {"_id": "b3JkZXJz__0__0", "_source": {"indexName": "orders", "completedAt": now}},
          {"_id": "id__0__0", "_source": {"indexName": "logs-2024-01", "completedAt": now}}],
     ]
     rollup = compute_failed_rollup(cluster, ".migrations_working_state", 2)
@@ -244,6 +240,18 @@ def test_compute_failed_rollup_classifies_terminal_state(mocker):
             "shards_exceeding_max_memory": [3, 7],
         }],
     }
+
+
+@pytest.mark.parametrize("fields", [{}, {"indexName": None}, {"indexName": ""}, {"indexName": 123}])
+def test_failed_rollup_requires_index_name_even_with_decodable_id(mocker, caplog, fields):
+    cluster = create_valid_cluster()
+    mocker.patch.object(backfill_rfs, "parse_query_response", return_value=0)
+    mocker.patch.object(cluster, "scroll_hit_pages", return_value=[[
+        {"_id": "b3JkZXJz__3__100", "_source": {"requiredMemoryTier": 3, **fields}},
+    ]])
+
+    assert compute_failed_rollup(cluster, ".migrations_working_state", 2) is None
+    assert "Expected a non-empty indexName for work item b3JkZXJz__3__100" in caplog.text
 
 
 def test_query_failure_never_declares_failed(mocker):

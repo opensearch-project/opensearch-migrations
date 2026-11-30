@@ -550,20 +550,6 @@ def generate_runnable_incomplete_query(max_tier: int):
     }})
 
 
-def _index_name_of_hit(hit: dict) -> str:
-    source = hit.get("_source") or {}
-    if source.get("indexName"):
-        return source["indexName"]
-    # Successors created before the plaintext indexName field decode from the base64url _id.
-    import base64
-    encoded = hit.get("_id", "").split("__")[0]
-    try:
-        padded = encoded + "=" * (-len(encoded) % 4)
-        return base64.urlsafe_b64decode(padded).decode("utf-8")
-    except Exception:  # noqa: BLE001 - fall back to the raw id segment
-        return encoded
-
-
 def _shard_number_of_hit(hit: dict) -> Optional[int]:
     parts = hit.get("_id", "").split("__")
     try:
@@ -591,18 +577,21 @@ def compute_failed_rollup(target_cluster: Cluster, index_name: str, max_tier: in
         "query": {"bool": {"must_not": [{"ids": {"values": ["shard_setup"]}}]}},
     }
     # A completed parent and its incomplete successor are one shard. Use a single snapshot
-    # for the index totals and the failure list, including items created without indexName.
+    # for the index totals and the failure list.
     shards_by_index: Dict[str, set] = {}
     exceeding_by_index: Dict[str, set] = {}
     try:
         for hit in chain.from_iterable(target_cluster.scroll_hit_pages(index_name, search)):
-            index = _index_name_of_hit(hit)
+            source = hit["_source"]
+            index = source.get("indexName")
+            if not isinstance(index, str) or not index:
+                logger.error("Expected a non-empty indexName for work item %s", hit["_id"])
+                return None
             shard = _shard_number_of_hit(hit)
             if shard is None:
                 logger.error("Cannot identify shard for work item %s", hit["_id"])
                 return None
             shards_by_index.setdefault(index, set()).add(shard)
-            source = hit["_source"]
             if source.get("completedAt") is None:
                 tier = source.get("requiredMemoryTier") or 0
                 if source.get("expiration", 0) >= current_epoch_seconds or tier <= max_tier:
