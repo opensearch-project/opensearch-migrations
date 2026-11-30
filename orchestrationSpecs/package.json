@@ -10,7 +10,7 @@
   },
   "devDependencies": {
     "@types/jest": "^30.0.0",
-    "@types/node": "^26.6.10",
+    "@types/node": "^26.6.11",
     "esbuild": "^0.28.2",
     "eslint": "^9.39.5",
     "expect-type": "^1.4.0",

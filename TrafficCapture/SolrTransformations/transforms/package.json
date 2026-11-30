@@ -21,7 +21,7 @@
     "@vitest/coverage-v8": "^5.1.2",
     "esbuild": "^0.28.1",
     "eslint": "^10.8.0",
-    "eslint-config-prettier": "^10.1.8",
+    "eslint-config-prettier": "^10.1.9",
     "peggy": "^5.1.1",
     "prettier": "^3.10.1",
     "vitest": "^5.0.1"
