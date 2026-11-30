@@ -8,8 +8,8 @@ using the most recently published caps.
 Allocation precedence (highest wins when the budget cannot satisfy all three):
   1. busy floor      — never set a tier's allocation below its lease-holding pods (inviolable)
   2. higher-tier demand, tier-descending — each tier gets min(eligible, remaining budget)
-  3. discovery floor — one pod for the lowest tier with never-attempted items, funded only from
-                       budget left after (2); greedy wins over discovery when they conflict
+  3. discovery floor — if the lowest tier with never-attempted items still has zero pods allocated,
+                       raise its allocation to one when budget remains
 
 Usage:
   rfsTierSweep.py --compute-only   # pure: sweep-input JSON on stdin -> allocation JSON on stdout
@@ -145,8 +145,7 @@ def compute_allocation(sweep_input):
         alloc[tier] += extra
         remaining -= extra
 
-    # Discovery floor: keep one pod on the lowest tier that still has never-attempted items,
-    # but only from budget left over (greedy wins over discovery).
+    # Only the lowest tier with never-attempted items qualifies for the discovery floor.
     for state in tiers:
         tier = int(state["tier"])
         if int(state.get("neverAttempted", 0)) > 0:

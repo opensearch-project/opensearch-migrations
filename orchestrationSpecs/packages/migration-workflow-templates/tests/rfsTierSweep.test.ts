@@ -83,7 +83,7 @@ describe("rfsTierSweep allocation arithmetic", () => {
         expect(result.caps).toEqual({"0": 8, "1": 2});
     });
 
-    it("keeps one discovery pod on the lowest tier with never-attempted items when budget allows", () => {
+    it("allocates pods for never-attempted items according to demand and remaining budget", () => {
         const result = compute({
             maxTotalPods: 10,
             tiers: [
@@ -110,8 +110,7 @@ describe("rfsTierSweep allocation arithmetic", () => {
                 tier({tier: 1, eligible: 2, waiting: 2}),
             ],
         });
-        // One slot left after tier 1 — discovery... actually tier 0's own demand claims it in
-        // step 2, which is the same outcome the discovery floor protects.
+        // Tier 0's own demand claims the last slot before the discovery floor is considered.
         expect(roomy.caps).toEqual({"0": 1, "1": 2});
     });
 
