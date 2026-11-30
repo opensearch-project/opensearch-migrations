@@ -118,8 +118,7 @@ public class RfsMigrateDocuments {
     // -XX:+ExitOnOutOfMemoryError, and the fatal-error policy (FatalErrors, wired into the uncaught
     // handler, Reactor hooks, and the HTTP/retry boundaries) does the same for OOMs thrown by library
     // code. The in-container supervisor records exit 3 as OOM evidence for the memory-tier
-    // escalation.  NO_WORK_LEFT therefore moved from 3 to 6 (script v3.2); nothing outside the
-    // container consumed the old value.
+    // escalation. NO_WORK_LEFT therefore moved from 3 to 6 (script v3.2).
     public static final int OUT_OF_MEMORY_EXIT_CODE = FatalErrors.OUT_OF_MEMORY_EXIT_CODE;
     public static final int NO_WORK_AVAILABLE_EXIT_CODE = 4;
     // Keep harmonized with the metadata command's MigratorEvaluatorBase.SNAPSHOT_READ_FAILED_EXIT_CODE.
@@ -423,9 +422,9 @@ public class RfsMigrateDocuments {
 
         @Parameter(required = false,
             names = { "--worker-instance-id", "--workerInstanceId" },
-            description = "Optional. This process's instance id; the worker id becomes <hostname>_<instanceId>. The " +
-                "in-container supervisor passes one per launch so it can later tell the " +
-                "next worker how this one died. Default: a random UUID.")
+            description = "Optional. The supervisor supplies a unique id per launch when it runs one worker at a " +
+                "time per hostname. This enables recovery of predecessor leases on that hostname. Without an " +
+                "instance id, the worker uses a random UUID and skips predecessor lease recovery.")
         public String workerInstanceId = null;
 
         @Parameter(required = false,
@@ -441,8 +440,12 @@ public class RfsMigrateDocuments {
             description = "Optional. Run the startup dirty-lease sweep (escalate or release leases that dead " +
                 "predecessors in this pod left behind) and exit without acquiring work. The in-container " +
                 "supervisor passes this when it is terminated between a worker crash and the next " +
-                "worker launch.")
+                "worker launch. Requires --worker-instance-id.")
         public boolean sweepOnly = false;
+
+        boolean hasSupervisorInstanceId() {
+            return workerInstanceId != null && !workerInstanceId.isBlank();
+        }
     }
 
     /**
@@ -627,6 +630,9 @@ public class RfsMigrateDocuments {
         if (args.workerInstanceId != null && !args.workerInstanceId.matches("[A-Za-z0-9.-]*")) {
             // The worker id is <hostname>_<instanceId>; the dirty-lease sweep splits on the last '_'.
             throw new ParameterException("--worker-instance-id may only contain letters, digits, '.' and '-'.");
+        }
+        if (args.sweepOnly && !args.hasSupervisorInstanceId()) {
+            throw new ParameterException("--sweep-only requires --worker-instance-id.");
         }
         validateFailedDocumentStreamArgs(args.failedDocumentStreamArgs);
     }
@@ -963,13 +969,7 @@ public class RfsMigrateDocuments {
             // SIGTERM arrives before it finished, so a crashed predecessor's lease is never left behind.
             var startupSweepDone = new AtomicBoolean(false);
             CheckedRunnable startupSweep = () -> {
-                DirtyLeaseSweeper.runStartupSweep(
-                    workCoordinator,
-                    workerId,
-                    arguments.workerMemoryTier,
-                    DirtyLeaseSweeper.parsePredecessorCrashes(arguments.predecessorCrashes),
-                    context.makeEscalationRecorder(),
-                    context.makeDirtyLeaseReleaseRecorder());
+                sweepPredecessorLeases(arguments, workerId, workCoordinator, context);
                 startupSweepDone.set(true);
             };
             Runtime.getRuntime().addShutdownHook(new Thread(() -> {
@@ -977,7 +977,6 @@ public class RfsMigrateDocuments {
                 log.atWarn().setMessage("Received shutdown signal. Trying to mark progress and shutdown cleanly.").log();
                 if (!startupSweepDone.get()) {
                     try {
-                        log.atWarn().setMessage("Shutdown arrived before the startup dirty-lease sweep finished; sweeping now").log();
                         startupSweep.run();
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
@@ -1315,10 +1314,20 @@ public class RfsMigrateDocuments {
     /** {@code <hostname>_<instanceId>}, with the supervisor's instance id when it provides one. */
     static String resolveWorkerId(Args arguments) {
         var nodeInstanceName = ProcessHelpers.getNodeInstanceName();
-        if (arguments.workerInstanceId == null || arguments.workerInstanceId.isBlank()) {
+        if (!arguments.hasSupervisorInstanceId()) {
             return nodeInstanceName;
         }
         return DirtyLeaseSweeper.podNamePrefixOf(nodeInstanceName) + arguments.workerInstanceId;
+    }
+
+    static void sweepPredecessorLeases(Args arguments, String workerId, OpenSearchWorkCoordinator coordinator,
+                                       RootDocumentMigrationContext context) throws IOException, InterruptedException {
+        // Independent workers may share a hostname. Only the supervisor knows its previous launch has exited.
+        if (arguments.hasSupervisorInstanceId()) {
+            DirtyLeaseSweeper.runStartupSweep(coordinator, workerId, arguments.workerMemoryTier,
+                DirtyLeaseSweeper.parsePredecessorCrashes(arguments.predecessorCrashes),
+                context.makeEscalationRecorder(), context.makeDirtyLeaseReleaseRecorder());
+        }
     }
 
     /**

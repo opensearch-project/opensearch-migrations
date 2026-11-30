@@ -2,11 +2,19 @@ package org.opensearch.migrations;
 
 import java.util.ArrayList;
 
+import org.opensearch.migrations.bulkload.workcoordination.OpenSearchWorkCoordinator;
 import org.opensearch.migrations.jcommander.JsonCommandLineParser;
+import org.opensearch.migrations.reindexer.tracing.RootDocumentMigrationContext;
 
 import com.beust.jcommander.ParameterException;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 /**
  * The worker's side of the in-container supervision contract: Errors thrown by library code end the
@@ -61,6 +69,42 @@ class RfsWorkerSupervisionTest {
         Assertions.assertTrue(workerId.endsWith("_1795572031-1"), workerId);
     }
 
+    @ParameterizedTest
+    @NullAndEmptySource
+    void standaloneWorkerNeverLooksUpAnotherWorkersLeases(String instanceId) throws Exception {
+        var coordinator = mock(OpenSearchWorkCoordinator.class);
+        var context = mock(RootDocumentMigrationContext.class);
+        var args = new RfsMigrateDocuments.Args();
+        args.workerInstanceId = instanceId;
+        args.predecessorCrashes = "other=3";
+
+        RfsMigrateDocuments.sweepPredecessorLeases(args, "shared-host_this-worker", coordinator, context);
+
+        verifyNoInteractions(coordinator, context);
+    }
+
+    @Test
+    void supervisedWorkerLooksForPredecessorLeasesEvenWithoutCrashEvidence() throws Exception {
+        var coordinator = mock(OpenSearchWorkCoordinator.class);
+        var args = new RfsMigrateDocuments.Args();
+        args.workerInstanceId = "launch-2";
+
+        RfsMigrateDocuments.sweepPredecessorLeases(args, "pod_launch-2", coordinator,
+            mock(RootDocumentMigrationContext.class));
+
+        verify(coordinator).findDirtyLeases("pod_", "pod_launch-2");
+    }
+
+    @Test
+    void sweepOnlyRequiresASupervisorInstanceId() {
+        var args = validSnapshotArgs();
+        args.sweepOnly = true;
+        var error = Assertions.assertThrows(ParameterException.class, () -> RfsMigrateDocuments.validateArgs(args));
+        Assertions.assertEquals("--sweep-only requires --worker-instance-id.", error.getMessage());
+        args.workerInstanceId = "launch-2";
+        RfsMigrateDocuments.validateArgs(args);
+    }
+
     @Test
     void supervisorFlagsParseAfterTheInlineJsonDocument() {
         // The production launch shape: the pod spec supplies ---INLINE-JSON <doc> and the
@@ -81,11 +125,18 @@ class RfsWorkerSupervisionTest {
 
     @Test
     void instanceIdMustNotContainTheWorkerIdSeparator() {
+        var args = validSnapshotArgs();
+        args.workerInstanceId = "bad_id";
+        var error = Assertions.assertThrows(ParameterException.class, () -> RfsMigrateDocuments.validateArgs(args));
+        Assertions.assertTrue(error.getMessage().contains("--worker-instance-id"), error.getMessage());
+    }
+
+    private static RfsMigrateDocuments.Args validSnapshotArgs() {
         var args = new RfsMigrateDocuments.Args();
         JsonCommandLineParser.newBuilder().addObject(args).build().parse(new String[] {
             "--snapshot-name", "s", "--target-host", "http://localhost:9200",
-            "--snapshot-local-dir", "/tmp/s", "--lucene-dir", "/tmp/l",
-            "--worker-instance-id", "bad_id"});
-        Assertions.assertThrows(ParameterException.class, () -> RfsMigrateDocuments.validateArgs(args));
+            "--source-version", "ES_7_10", "--repo-uri", "file:///tmp/s", "--lucene-dir", "/tmp/l",
+            "--disable-failed-document-stream"});
+        return args;
     }
 }

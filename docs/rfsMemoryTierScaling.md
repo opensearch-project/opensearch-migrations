@@ -77,13 +77,14 @@ the per-launch arguments are passed on the command line by the in-container supe
                                                            wrapper into its supervised loop)
 --worker-instance-id <id>         per launch, from the supervisor: <containerStartEpoch>-<launchN>.
                                   The worker id becomes <podName>_<instanceId>, so every lease
-                                  names exactly the launch that held it.
+                                  names exactly the launch that held it. Omit for standalone
+                                  workers sharing a hostname to skip predecessor lease recovery.
 --predecessor-crashes <id>=<outcome>[,...]
                                   how recent launches in this container died (exit code, or
                                   "OOMKilled"); the startup sweep's evidence. Absent → every
                                   dirty lease is release-only.
---sweep-only                      run the startup sweep and exit 0 (the supervisor uses this on
-                                  SIGTERM when a crash has not been swept yet)
+--sweep-only                      requires --worker-instance-id. Run the startup sweep and exit 0
+                                  (used on SIGTERM when a crash has not been swept yet).
 ```
 
 ### Exit codes
