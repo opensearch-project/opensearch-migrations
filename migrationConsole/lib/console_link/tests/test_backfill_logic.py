@@ -143,8 +143,41 @@ def test_status_refreshes_the_working_state_first_and_reads_one_copy_of_it():
     searches = [i for i, (_, path) in enumerate(cluster.requests) if "/_search" in path]
     refresh = cluster.requests.index(("POST", "/.migrations_working_state_s/_refresh"))
     assert searches and refresh < searches[0], cluster.requests
-    assert all(cluster.requests[i][1].endswith("/_search?preference=" + backfill_rfs.STATUS_SEARCH_PREFERENCE)
+    assert all(cluster.requests[i][1] == backfill_rfs.search_path(".migrations_working_state_s")
                for i in searches), cluster.requests
+    assert "allow_partial_search_results=false" in backfill_rfs.search_path(".migrations_working_state_s")
+
+
+class _FailingProgressCluster(_RecordingCluster):
+    """A finished backfill whose progress counts can't be read in full."""
+
+    def __init__(self, failure):
+        super().__init__()
+        self.failure = failure
+
+    def call_api(self, path, method=None, data=None, headers=None, **kwargs):
+        if json.loads(data or "{}").get("track_total_hits"):
+            if isinstance(self.failure, Exception):
+                raise self.failure
+            from unittest.mock import MagicMock
+            response = MagicMock()
+            response.json.return_value = self.failure
+            return response
+        return super().call_api(path, method, data, headers, **kwargs)
+
+
+@pytest.mark.parametrize("failure", [
+    ConnectionError("coordinator unreachable"),
+    {"hits": {"total": {"value": 0, "relation": "eq"}, "hits": []}, "_shards": {"total": 1, "failed": 1}},
+    {"hits": {"total": {"value": 0, "relation": "eq"}, "hits": []}, "timed_out": True},
+    {"hits": {"total": {"value": 10000, "relation": "gte"}, "hits": []}},
+], ids=["unreachable", "shard-failed", "timed-out", "inexact"])
+def test_status_fails_rather_than_reading_an_unread_progress_count_as_finished(failure):
+    # Read as 0 shards, a count that couldn't be taken made the backfill look finished, and the monitor commit it.
+    from console_link.models import backfill_rfs
+
+    with pytest.raises(Exception, match="coordinator unreachable|incomplete search|inexact count"):
+        backfill_rfs.get_detailed_status_obj(_FailingProgressCluster(failure), session_name="s")
 
 
 @pytest.mark.parametrize("incomplete", [{"timed_out": True}, {"_shards": {"total": 1, "failed": 1}}],

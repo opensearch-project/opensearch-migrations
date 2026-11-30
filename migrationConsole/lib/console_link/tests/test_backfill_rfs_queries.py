@@ -448,7 +448,7 @@ def test_finished_backfill_stays_running_until_its_failed_documents_can_be_count
 
     def unreachable(*args, **kwargs):
         raise ConnectionError("coordinator unreachable")
-    monkeypatch.setattr(backfill_rfs, "_search", unreachable)  # only the failed-document queries use it
+    monkeypatch.setattr(backfill_rfs, "_shards_with_failures", unreachable)
 
     status = get_detailed_status_obj(target_cluster)
 

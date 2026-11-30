@@ -30,7 +30,9 @@ STATUS_SEARCH_PREFERENCE = "migration-console-status"
 
 
 def search_path(index_name: str) -> str:
-    return f"/{index_name}/_search?preference={STATUS_SEARCH_PREFERENCE}"
+    """Every status search also refuses partial results: the cluster fails it rather than answering from the shards
+    that responded, since a count over part of the working state reads as less work than there is."""
+    return f"/{index_name}/_search?preference={STATUS_SEARCH_PREFERENCE}&allow_partial_search_results=false"
 
 
 DOCKER_RFS_SCHEMA = {
@@ -279,21 +281,8 @@ def _get_max_completed_epoch(cluster, index_name: str) -> Optional[int]:
         "aggs": {"max_completed": {"max": {"field": "completedAt"}}},
         "query": {"exists": {"field": "completedAt"}},
     }
-    try:
-        resp = cluster.call_api(
-            search_path(index_name),
-            data=json.dumps(body),
-            headers=JSON_HEADERS,
-        )
-        aggs = resp.json().get("aggregations", {})
-        val = aggs.get("max_completed", {}).get("value")
-        if isinstance(val, (int, float)) and val > 0:
-            return int(val)
-    except requests.exceptions.RequestException as e:
-        logger.debug(f"max completedAt aggregation failed: {e}")
-    except Exception as e:
-        logger.debug(f"Failed to parse max completedAt aggregation: {e}")
-    return None
+    val = _search(cluster, index_name, body).get("aggregations", {}).get("max_completed", {}).get("value")
+    return int(val) if isinstance(val, (int, float)) and val > 0 else None
 
 
 def _estimate_eta_ms_from_shards(started_epoch: Optional[int], pct: float) -> Optional[float]:
@@ -358,19 +347,16 @@ def get_detailed_status_obj(target_cluster: Cluster,
     unclaimed_key = "unclaimed"
     in_progress_key = "in progress"
 
-    # Get progress queries and run them
-    progress_queries = generate_progress_queries()
-    values = {key: parse_query_response(progress_queries[key], target_cluster, index_to_check, key)
-              for key in progress_queries.keys()}
-    if None in values.values():
-        logger.warning(f"Failed to get values for some queries: {values}")
+    # A count that fails raises rather than reading as 0: no shards, or none left, reads as a finished backfill.
+    values = {key: count_work_items(query, target_cluster, index_to_check)
+              for key, query in generate_progress_queries().items()}
 
     counts = ShardStatusCounts(
-        total=values.get(total_key, 0) or 0,
-        completed=values.get(completed_key, 0) or 0,
-        incomplete=values.get(incomplete_key, 0) or 0,
-        in_progress=values.get(in_progress_key, 0) or 0,
-        unclaimed=values.get(unclaimed_key, 0) or 0,
+        total=values[total_key],
+        completed=values[completed_key],
+        incomplete=values[incomplete_key],
+        in_progress=values[in_progress_key],
+        unclaimed=values[unclaimed_key],
     )
 
     # started: read shard_setup.completedAt if available
@@ -503,8 +489,8 @@ def _refresh_working_state(cluster: Cluster, index_name: str) -> None:
 
 
 def _search(cluster: Cluster, index_name: str, body: dict) -> dict:
-    """A search that fails outright, partly (a shard failed) or by timing out raises: a sum over part of the
-    working state would undercount."""
+    """A search that fails outright, partly (a shard failed) or by timing out raises: a count or sum over part of
+    the working state would undercount."""
     response = cluster.call_api(search_path(index_name), method=HttpMethod.POST, data=json.dumps(body),
                                 headers=JSON_HEADERS).json()
     shards = response.get("_shards") or {}
@@ -655,36 +641,16 @@ def backup_working_state_index(cluster: Cluster, index_name: str, backup_path: s
         outfile.write("\n]")  # Close the JSON array
 
 
-def parse_query_response(query: dict, cluster: Cluster, index_name: str, label: str) -> Optional[int]:
-    try:
-        logger.debug(f"Creating request: /{index_name}/_search; {query}")
-        response = cluster.call_api(search_path(index_name), method=HttpMethod.POST, data=json.dumps(query),
-                                    headers=JSON_HEADERS)
-    except Exception as e:
-        logger.error(f"Failed to execute query: {e}")
-        return None
-    logger.debug(f"Query: {label}, {response.request.path_url}, {response.request.body}")
-    body = response.json()
-    logger.debug(f"Raw response: {body}")
-    if "hits" in body:
-        logger.debug(f"Hits on {label} query: {body['hits']}")
-        logger.info(f"Sample of {label} shards: {[hit['_id'] for hit in body['hits']['hits']]}")
-        return int(body['hits']['total']['value'])
-    logger.warning(f"No hits on {label} query, migration_working_state index may not exist or be populated")
-    return None
+def count_work_items(query: dict, cluster: Cluster, index_name: str) -> int:
+    """The exact number of work items `query` matches; raises when the search fails, is partial or isn't exact."""
+    total = _search(cluster, index_name, query)["hits"]["total"]
+    if total.get("relation", "eq") != "eq":
+        raise RuntimeError(f"inexact count of {index_name}: {total}")
+    return int(total["value"])
 
 
 def parse_shard_setup_response(query: dict, cluster: Cluster, index_name: str) -> bool:
-    """Check if shard_setup document has completedAt field set"""
-    try:
-        response = cluster.call_api(search_path(index_name), method=HttpMethod.POST, data=json.dumps(query),
-                                    headers=JSON_HEADERS)
-        body = response.json()
-        hits = body.get('hits', {}).get('hits', [])
-        if hits:
-            source = hits[0].get('_source', {})
-            return 'completedAt' in source
-        return False
-    except Exception as e:
-        logger.error(f"Failed to check shard_setup document: {e}")
-        return False
+    """Whether the shard_setup document has completedAt set. A failed search raises rather than reading as not
+    yet."""
+    hits = _search(cluster, index_name, query).get("hits", {}).get("hits", [])
+    return bool(hits) and "completedAt" in (hits[0].get("_source") or {})
