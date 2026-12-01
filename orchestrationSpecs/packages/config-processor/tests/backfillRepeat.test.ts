@@ -337,7 +337,7 @@ describe("lazy round compatibility", () => {
             otelMetricsExportEnabled: true, otelMetricsCollectorEndpoint: "http://metrics:4317",
         };
         const java = {jvmArgs: "-Xmx1g", loggingConfigurationOverrideConfigMap: "custom-logs"};
-        const resources = {requests: {cpu: "1", memory: "2Gi"}, limits: {cpu: "2", memory: "4Gi"}};
+        const resources = {requests: {cpu: "1000m", memory: "2Gi"}, limits: {cpu: "2000m", memory: "4Gi"}};
         const snapshot = {
             ...telemetry, ...java, snapshotPrefix: "successive", indexAllowlist: ["orders"],
             maxSnapshotRateMbPerNode: 15, compressionEnabled: true, includeGlobalState: false,
@@ -411,7 +411,7 @@ describe("lazy round compatibility", () => {
     it("retains proxy prerequisites while bootstrapping no unrelated infrastructure", async () => {
         const materialized = await rounds({
             ...policyConfig(),
-            traffic: {proxies: {capture: {source: "source", proxyConfig: {listenPort: 9200}}}},
+            traffic: {proxies: {capture: {source: "source", proxyConfig: {listenPort: 9200}}}, replayers: {}},
         });
         for (const {config} of materialized) {
             expect(config.proxies).toEqual([]);
