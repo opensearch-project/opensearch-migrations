@@ -12,13 +12,13 @@ import {
     DENORMALIZED_REPLAY_CONFIG,
     DENORMALIZED_S3_TRAFFIC_LOADER_CONFIG,
     ENRICHED_SNAPSHOT_MIGRATION_FILTER,
+    getZodKeys,
     NAMED_KAFKA_CLIENT_CONFIG,
     NAMED_KAFKA_CLUSTER_CONFIG,
     NAMED_SOURCE_CLUSTER_CONFIG_WITHOUT_SNAPSHOT_INFO,
     NAMED_TARGET_CLUSTER_CONFIG,
     PER_SOURCE_CREATE_SNAPSHOTS_CONFIG,
     SNAPSHOT_MIGRATION_CONFIG,
-    SNAPSHOT_SEQUENCE_PLAN,
     TARGET_CLUSTER_CONNECTION_IDENTITY,
 } from '@opensearch-migrations/schemas'
 import {
@@ -31,6 +31,7 @@ import {
     InputParamDef,
     INTERNAL,
     makeParameterLoop,
+    selectInputsFieldsAsExpressionRecord,
     selectInputsForRegister,
     Serialized,
     typeToken,
@@ -637,7 +638,7 @@ export const FullMigration = WorkflowBuilder.create({
                         ),
                         documentBackfillConfig: expr.ternary(
                             expr.hasKey(snapshotMigrationConfig, "documentBackfillConfig"),
-                            expr.cast(expr.ternary(
+                            expr.ternary(
                                 expr.hasKey(snapshotMigrationConfig, "delta"),
                                 expr.serialize(expr.mergeDicts(
                                     expr.getLoose(snapshotMigrationConfig, "documentBackfillConfig"),
@@ -647,7 +648,7 @@ export const FullMigration = WorkflowBuilder.create({
                                     })
                                 )),
                                 expr.serialize(expr.getLoose(snapshotMigrationConfig, "documentBackfillConfig"))
-                            )).to<Serialized<z.infer<typeof ARGO_RFS_OPTIONS>>>(),
+                            ),
                             expr.empty<Serialized<z.infer<typeof ARGO_RFS_OPTIONS>>>()
                         ),
                         crdName: b.inputs.resourceName,
@@ -740,11 +741,13 @@ export const FullMigration = WorkflowBuilder.create({
     )
 
     .addTemplate("runSnapshotSequence", t => t
-        .addRequiredInput("sequencePlan", typeToken<z.infer<typeof SNAPSHOT_SEQUENCE_PLAN>>())
+        .addRequiredInput("sequenceName", typeToken<string>())
         .addOptionalInput("roundTemplate", () => "full-migration/runsnapshotround")
         .addInputsFromRecord(uniqueRunNonceParam)
         .addInputsFromRecord(ImageParameters)
-        .addContainer(b => b
+        .addContainer(b => {
+            const {sequenceName, roundTemplate, ...roundParameters} = b.inputs;
+            return b
             .addImageInfo(b.inputs.imageMigrationConsoleLocation, b.inputs.imageMigrationConsolePullPolicy)
             .addResources(DEFAULT_RESOURCES.SHELL_MIGRATION_CONSOLE_CLI)
             .addCommand(["python3"])
@@ -752,17 +755,13 @@ export const FullMigration = WorkflowBuilder.create({
             .addEnvVarsFromRecord({
                 WORKFLOW_NAME: expr.getWorkflowValue("name"),
                 WORKFLOW_UID: expr.getWorkflowValue("uid"),
-                SEQUENCE_NAME: expr.get(expr.deserializeRecord(b.inputs.sequencePlan), "name"),
-                ROUND_TEMPLATE: b.inputs.roundTemplate,
-                ROUND_PARAMETERS: expr.serialize(expr.makeDict({
-                    uniqueRunNonce: b.inputs.uniqueRunNonce,
-                    ...Object.fromEntries(Object.keys(ImageParameters).map(name =>
-                        [name, b.inputs[name as keyof typeof ImageParameters]])),
-                })),
+                SEQUENCE_NAME: sequenceName,
+                ROUND_TEMPLATE: roundTemplate,
+                ROUND_PARAMETERS: expr.serialize(expr.makeDict(roundParameters)),
                 WORKFLOW_PARAMETERS: expr.serialize(expr.makeDict({...t.inputs.workflowParameters})),
                 ...workflowScriptRootEnvVars(t.inputs.workflowParameters.workflowScriptsRoot),
-            })
-        )
+            });
+        })
         .addRetryParameters({
             ...CONTAINER_TEMPLATE_RETRY_STRATEGY,
             limit: "20",
@@ -891,58 +890,36 @@ export const FullMigration = WorkflowBuilder.create({
     )
 
 
-    .addTemplate("runConfiguredReplay", t => t
-        .addRequiredInput("replayConfig", typeToken<z.infer<typeof DENORMALIZED_REPLAY_CONFIG>>())
-        .addInputsFromRecord(ImageParameters)
-        .addSteps(b => {
-            const replay = expr.deserializeRecord(b.inputs.replayConfig);
-            return b.addStep("replay", INTERNAL, "runSingleReplay", c => c.register({
-                ...selectInputsForRegister(b, c),
-                name: expr.get(replay, "name"),
-                resourceName: expr.get(replay, "name"),
-                resourceUid: expr.get(replay, "resourceUid"),
-                configChecksum: expr.get(replay, "configChecksum"),
-                dependsOn: expr.serialize(expr.get(replay, "dependsOn")),
-                dependsOnSnapshotMigrations: expr.serialize(expr.get(replay, "dependsOnSnapshotMigrations")),
-                kafkaConfig: expr.serialize(expr.get(replay, "kafkaConfig")),
-                kafkaClusterName: expr.get(replay, "kafkaClusterName"),
-                sourceLabel: expr.get(replay, "sourceLabel"),
-                fromCapturedTraffic: expr.get(replay, "fromCapturedTraffic"),
-                fromCapturedTrafficSourceKind: expr.get(replay, "fromCapturedTrafficSourceKind"),
-                fromCapturedTrafficConfigChecksum: expr.get(replay, "fromCapturedTrafficConfigChecksum"),
-                targetConfig: expr.serialize(expr.get(replay, "toTarget")),
-                targetConnectionIdentity: expr.serialize(expr.get(replay, "targetConnectionIdentity")),
-                replayerOptions: expr.serialize(expr.get(replay, "replayerConfig")),
-                useLocalStack: expr.dig(replay, ["replayerConfig", "useLocalStack"], false),
-                groupName_view: expr.concat(
-                    expr.get(replay, "fromCapturedTraffic"), expr.literal(" → "),
-                    expr.dig(replay, ["toTarget", "label"], "")),
-                sortOrder_view: expr.literal(5),
-            }));
-        })
-    )
-
     .addTemplate("runSnapshotSequenceAndReplays", t => t
         .addRequiredInput("config", typeToken<z.infer<typeof ARGO_MIGRATION_CONFIG>>())
-        .addRequiredInput("sequencePlan", typeToken<z.infer<typeof SNAPSHOT_SEQUENCE_PLAN>>())
+        .addRequiredInput("sequenceName", typeToken<string>())
+        .addRequiredInput("replayIndices", typeToken<number[]>())
         .addInputsFromRecord(uniqueRunNonceParam)
         .addInputsFromRecord(ImageParameters)
         .addSteps(b => b
             .addStep("sequence", INTERNAL, "runSnapshotSequence", c =>
-                c.register({...selectInputsForRegister(b, c)})
-            )
-            .addStep("replay", INTERNAL, "runConfiguredReplay", c =>
                 c.register({
                     ...selectInputsForRegister(b, c),
-                    replayConfig: expr.serialize(expr.index(
-                        expr.get(expr.deserializeRecord(b.inputs.config), "trafficReplays"),
-                        expr.asInt(c.item),
-                    )),
-                }), {
-                    loopWith: makeParameterLoop(expr.dig(
-                        expr.deserializeRecord(b.inputs.sequencePlan), ["replayIndices"], [])),
-                }
+                    sequenceName: b.inputs.sequenceName,
+                })
             )
+            .addStep("replay", INTERNAL, "runSingleReplay", c => {
+                const replay = expr.index(expr.get(expr.deserializeRecord(b.inputs.config), "trafficReplays"),
+                    expr.asInt(c.item));
+                return c.register({
+                    ...selectInputsForRegister(b, c),
+                    ...selectInputsFieldsAsExpressionRecord(
+                        expr.omit(replay, "snapshotSequenceName"), c,
+                        getZodKeys(DENORMALIZED_REPLAY_CONFIG.omit({snapshotSequenceName: true}))),
+                    targetConfig: expr.serialize(expr.get(replay, "toTarget")),
+                    replayerOptions: expr.serialize(expr.get(replay, "replayerConfig")),
+                    resourceName: expr.get(replay, "name"),
+                    useLocalStack: expr.dig(replay, ["replayerConfig", "useLocalStack"], false),
+                    groupName_view: expr.concat(expr.get(replay, "fromCapturedTraffic"), expr.literal(" → "),
+                        expr.dig(replay, ["toTarget", "label"], "")),
+                    sortOrder_view: expr.literal(5),
+                });
+            }, {loopWith: makeParameterLoop(expr.deserializeRecord(b.inputs.replayIndices))})
         )
     )
 
@@ -1157,16 +1134,37 @@ export const FullMigration = WorkflowBuilder.create({
                 c.register({
                     ...selectInputsForRegister(b, c),
                     config: b.inputs.config,
-                    sequencePlan: expr.cast(c.item).to<Serialized<z.infer<typeof SNAPSHOT_SEQUENCE_PLAN>>>(),
+                    sequenceName: expr.get(c.item, "name"),
+                    replayIndices: expr.dig(c.item, ["replayIndices"], expr.serialize(expr.toArray())),
                 }), {
                     loopWith: makeParameterLoop(
                         expr.dig(expr.deserializeRecord(b.inputs.config), ["snapshotSequences"], [])),
                 }
             )
-            .addStep("createTrafficReplayer", INTERNAL, "runConfiguredReplay", c =>
+            .addStep("createTrafficReplayer", INTERNAL, "runSingleReplay", c =>
                     c.register({
                         ...selectInputsForRegister(b, c),
-                        replayConfig: expr.cast(c.item).to<Serialized<z.infer<typeof DENORMALIZED_REPLAY_CONFIG>>>(),
+                        ...selectInputsFieldsAsExpressionRecord(
+                            expr.omit(c.item, "snapshotSequenceName"), c,
+                            getZodKeys(DENORMALIZED_REPLAY_CONFIG.omit({snapshotSequenceName: true}))),
+                        targetConfig: expr.get(c.item, "toTarget"),
+                        replayerOptions: expr.get(c.item, "replayerConfig"),
+                        resourceName: expr.get(c.item, "name"),
+                        useLocalStack: expr.dig(
+                            expr.deserializeRecord(expr.get(c.item, "replayerConfig")),
+                            ["useLocalStack"],
+                            false
+                        ),
+                        groupName_view: expr.concat(
+                            expr.get(c.item, "fromCapturedTraffic"),
+                            expr.literal(" → "),
+                            expr.dig(
+                                expr.deserializeRecord(expr.get(c.item, "toTarget")),
+                                ["label"],
+                                ""
+                            )
+                        ),
+                        sortOrder_view: expr.literal(5),
                     }), {
                     loopWith: makeParameterLoop(expr.withoutKey(
                         expr.get(expr.deserializeRecord(b.inputs.config), "trafficReplays"), "snapshotSequenceName"

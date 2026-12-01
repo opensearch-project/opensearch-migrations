@@ -2,7 +2,7 @@ import {ARGO_MIGRATION_CONFIG_PRE_ENRICH, SNAPSHOT_SEQUENCE_PLAN} from "@opensea
 import {z} from "zod";
 import {mkdir, writeFile} from "node:fs/promises";
 import {join} from "node:path";
-import {MigrationConfigTransformer, normalizeUserConfig} from "./migrationConfigTransformer";
+import {BACKFILL_MATERIALIZATION_CONFIG, MigrationConfigTransformer} from "./migrationConfigTransformer";
 import {MigrationInitializer} from "./migrationInitializer";
 import {expandBackfillPolicies} from "./expandBackfillPolicies";
 import {crdName} from "./crdNaming";
@@ -14,26 +14,30 @@ const REQUEST = z.object({
 
 /** Reuse the transformer on a two-snapshot window, then bootstrap only the requested round. */
 export async function materializeBackfillRound(input: z.infer<typeof REQUEST>) {
-    const {sequencePlan, round} = REQUEST.parse(input);
+    const {sequencePlan, round} = input;
     if (!sequencePlan.repeat || !sequencePlan.materializationConfig || round > sequencePlan.repeat.maxRuns) {
         throw new Error("The requested round is outside this repeated backfill policy");
     }
-    const {userConfig, deploymentDefaults} = JSON.parse(sequencePlan.materializationConfig);
+    const {userConfig, deploymentDefaults} = BACKFILL_MATERIALIZATION_CONFIG.parse(
+        JSON.parse(sequencePlan.materializationConfig),
+    );
     const migration = userConfig.snapshotMigrationConfigs.find(
-        (item: {fromSource: string; toTarget: string}) =>
-            crdName(item.fromSource, item.toTarget) === sequencePlan.name,
+        item => crdName(item.fromSource, item.toTarget) === sequencePlan.name,
     );
     if (!migration?.backfill) throw new Error("The repeated backfill configuration is missing");
     const window = expandBackfillPolicies({
         ...userConfig, snapshotMigrationConfigs: [migration],
-    }, round) as ReturnType<typeof normalizeUserConfig>;
+    }, round);
     const transformed = await new MigrationConfigTransformer(deploymentDefaults).transform(window);
     const label = `backfill-${round}`;
     const currentMigration = transformed.snapshotMigrations.find(
         item => item.sequenceName === sequencePlan.name && item.label === label,
     );
-    const source = transformed.snapshots.find(item => item.sourceConfig.label === migration.fromSource)!;
-    const snapshot = source.createSnapshotConfig.find(item => item.label === label)!;
+    const source = transformed.snapshots.find(item => item.sourceConfig.label === migration.fromSource);
+    const snapshot = source?.createSnapshotConfig.find(item => item.label === label);
+    if (!currentMigration || !source || !snapshot) {
+        throw new Error(`Backfill round ${round} did not produce its snapshot and migration`);
+    }
     const config = ARGO_MIGRATION_CONFIG_PRE_ENRICH.parse({
         requireBeginApproval: false,
         snapshots: [{...source, createSnapshotConfig: [snapshot]}],
@@ -45,12 +49,17 @@ export async function materializeBackfillRound(input: z.infer<typeof REQUEST>) {
 export async function main() {
     const chunks: Buffer[] = [];
     for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
-    const request = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const request = REQUEST.extend({
+        workflowName: z.string().min(1).optional(),
+        runNumber: z.number().int().nonnegative().optional(),
+    }).parse(JSON.parse(Buffer.concat(chunks).toString("utf8")));
     const result = await materializeBackfillRound(request);
     const outputDir = process.argv[2] === "--output-dir" ? process.argv[3] : undefined;
     if (outputDir) {
-        const workflowName = z.string().min(1).parse(request.workflowName);
-        const runNumber = z.number().int().nonnegative().parse(request.runNumber);
+        const {workflowName, runNumber} = request;
+        if (workflowName === undefined || runNumber === undefined) {
+            throw new Error("Writing a backfill round requires workflowName and runNumber");
+        }
         await mkdir(outputDir, {recursive: true});
         await new MigrationInitializer().generateBackfillRoundOutputFiles(
             result.config, outputDir, workflowName, runNumber,

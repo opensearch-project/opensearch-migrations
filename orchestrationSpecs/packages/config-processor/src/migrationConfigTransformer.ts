@@ -11,7 +11,6 @@ import {
     PER_SOURCE_CREATE_SNAPSHOTS_CONFIG,
     SOURCE_CLUSTER_CONFIG,
     FieldMeta, ChecksumDependency,
-    USER_CREATE_SNAPSHOT_OPTIONS,
     USER_PROXY_PROCESS_OPTIONS, USER_PROXY_WORKFLOW_OPTIONS,
     USER_RFS_PROCESS_OPTIONS,
     ARGO_PROXY_OPTIONS,
@@ -23,11 +22,22 @@ import {
     TARGET_CLUSTER_CONNECTION_IDENTITY,
     snapshotLagDurationSeconds,
     FAILED_DOCUMENT_STREAM_CONFIG,
+    ELASTICSEARCH_SNAPSHOT_INFO,
+    ELASTICSEARCH_DYNAMIC_SNAPSHOT_CONFIG,
+    NORMALIZED_PARAMETERIZED_MIGRATION_CONFIG,
+    SOLR_EXTERNAL_BACKUP_CONFIG,
+    TRAFFIC_CONFIG,
+    S3_CAPTURED_TRAFFIC_SOURCE,
+    PER_SNAPSHOT_MIGRATION_CONFIG_RECORD,
+    PROXY_TLS_CONFIG,
+    CERT_MANAGER_ISSUER_REF,
+    SOLR_CREATE_BACKUP_OPTIONS,
 } from '@opensearch-migrations/schemas';
 import {StreamSchemaTransformer} from './streamSchemaTransformer';
 import { z } from 'zod';
 import {promises as dns} from "dns";
 import {createHash} from "crypto";
+import {isDeepStrictEqual} from "node:util";
 import { generateSemaphoreKey, resolveSerializeSnapshotCreation } from './semaphoreUtils';
 import { crdName } from './crdNaming';
 import {validateInputAgainstUnifiedSchema} from "./unifiedSchemaValidator";
@@ -39,45 +49,102 @@ type InputConfig = z.infer<typeof OVERALL_MIGRATION_CONFIG>;
 type OutputConfig = z.infer<typeof ARGO_MIGRATION_CONFIG_PRE_ENRICH>;
 type PendingSnapshotMigration = Omit<z.infer<typeof SNAPSHOT_MIGRATION_CONFIG>,
     "configChecksum" | "checksumForReplayer" | "workloadIdentityChecksum" | "resourceUid" | "resourceName">;
-type SolrBackupNormalizedConfig = {
-    externalBackupName?: string;
-    collectionAllowlist: string[];
-    topology?: "cloud" | "standalone";
-    otelTraceExportEnabled?: boolean;
-    otelMetricsExportEnabled?: boolean;
-    otelTraceCollectorEndpoint?: string;
-    otelMetricsCollectorEndpoint?: string;
-    jvmArgs?: string;
-    loggingConfigurationOverrideConfigMap?: string;
-};
-type SolrExternalBackupNormalizedConfig = SolrBackupNormalizedConfig & {
-    externalBackupName: string;
-};
-type WorkflowGeneratedSnapshotConfig = {
-    createSnapshotConfig: z.infer<typeof USER_CREATE_SNAPSHOT_OPTIONS>;
-};
-type WorkflowExternalSnapshotConfig = {
-    externallyManagedSnapshotName: string;
-};
-type WorkflowSnapshotNameConfig = WorkflowGeneratedSnapshotConfig | WorkflowExternalSnapshotConfig;
-type NormalizedSnapshotDefinition = {
-    repoName: string;
-    config: WorkflowSnapshotNameConfig;
-    solrBackupConfig?: SolrBackupNormalizedConfig;
-};
-type NormalizedSnapshotInfo = {
-    repos?: z.infer<typeof SOURCE_CLUSTER_REPOS_RECORD>;
-    snapshots: Record<string, NormalizedSnapshotDefinition>;
-    serializeSnapshotCreation?: boolean;
-};
-type NormalizedSourceCluster = Omit<z.infer<typeof SOURCE_CLUSTER_CONFIG>, "snapshotInfo"> & {
-    snapshotInfo?: NormalizedSnapshotInfo;
-};
+const NORMALIZED_SOLR_EXTERNAL_BACKUP = z.object({
+    ...SOLR_EXTERNAL_BACKUP_CONFIG.shape,
+    collectionAllowlist: z.array(z.string()),
+}).omit({repoName: true});
+const NORMALIZED_SOLR_BACKUP_CONFIG = z.union([
+    NORMALIZED_SOLR_EXTERNAL_BACKUP,
+    z.object({
+        collectionAllowlist: z.array(z.string()),
+        topology: SOLR_EXTERNAL_BACKUP_CONFIG.shape.topology,
+    }),
+]);
+type SolrExternalBackupNormalizedConfig = z.infer<typeof NORMALIZED_SOLR_EXTERNAL_BACKUP>;
+const NORMALIZED_SNAPSHOT_DEFINITION = ELASTICSEARCH_DYNAMIC_SNAPSHOT_CONFIG.extend({
+    config: z.union([
+        z.object({
+            createSnapshotConfig: z.object({
+                ...SOLR_CREATE_BACKUP_OPTIONS.shape,
+                solrCollections: z.array(z.string()),
+                solrTopology: SOLR_CREATE_BACKUP_OPTIONS.shape.topology,
+            }).omit({collectionAllowlist: true, topology: true}),
+        }),
+        ELASTICSEARCH_DYNAMIC_SNAPSHOT_CONFIG.shape.config,
+    ]),
+    solrBackupConfig: NORMALIZED_SOLR_BACKUP_CONFIG.optional(),
+});
+type NormalizedSnapshotDefinition = z.infer<typeof NORMALIZED_SNAPSHOT_DEFINITION>;
+type WorkflowSnapshotNameConfig = NormalizedSnapshotDefinition["config"];
+type WorkflowGeneratedSnapshotConfig = Extract<WorkflowSnapshotNameConfig, {createSnapshotConfig: object}>;
+type WorkflowExternalSnapshotConfig = Extract<WorkflowSnapshotNameConfig, {externallyManagedSnapshotName: string}>;
+const NORMALIZED_SNAPSHOT_INFO = ELASTICSEARCH_SNAPSHOT_INFO.extend({
+    snapshots: z.record(z.string(), NORMALIZED_SNAPSHOT_DEFINITION),
+});
+type NormalizedSnapshotInfo = z.infer<typeof NORMALIZED_SNAPSHOT_INFO>;
+const [CERT_MANAGER_TLS, ...OTHER_PROXY_TLS] = PROXY_TLS_CONFIG.options;
+const NORMALIZED_PROXY_TLS = z.discriminatedUnion("mode", [
+    CERT_MANAGER_TLS.extend({
+        // Auto-configured TLS omits the issuer group, relying on cert-manager's default.
+        issuerRef: CERT_MANAGER_ISSUER_REF.extend({
+            group: CERT_MANAGER_ISSUER_REF.shape.group.unwrap().removeDefault().optional(),
+        }),
+    }),
+    ...OTHER_PROXY_TLS,
+]);
+// Traffic normalization removes the empty-topic sentinel. Reading saved options must not put it back.
+const NORMALIZED_TRAFFIC_CONFIG = TRAFFIC_CONFIG.safeExtend({
+    proxies: z.record(
+        TRAFFIC_CONFIG.shape.proxies.unwrap().removeDefault().keyType,
+        CAPTURE_CONFIG.extend({
+            kafkaTopic: CAPTURE_CONFIG.shape.kafkaTopic.unwrap().removeDefault().optional(),
+            proxyConfig: CAPTURE_CONFIG.shape.proxyConfig.safeExtend({tls: NORMALIZED_PROXY_TLS.optional()}),
+        }),
+    ).optional(),
+    s3Sources: z.record(
+        TRAFFIC_CONFIG.shape.s3Sources.unwrap().removeDefault().keyType,
+        S3_CAPTURED_TRAFFIC_SOURCE.extend({
+            kafkaTopic: S3_CAPTURED_TRAFFIC_SOURCE.shape.kafkaTopic.unwrap().removeDefault().optional(),
+        }),
+    ).optional(),
+});
+// Normalization has already checked user-facing cross-field restrictions. Its internal shape also
+// carries generated sequence entries and converts Solr backups into snapshot definitions.
+const NORMALIZED_USER_CONFIG = z.object({
+    ...OVERALL_MIGRATION_CONFIG.shape,
+    kafkaClusterConfiguration: z.record(z.string(), KAFKA_CLUSTER_CONFIG),
+    sourceClusters: z.record(z.string(), z.object({
+        ...SOURCE_CLUSTER_CONFIG.shape,
+        snapshotInfo: NORMALIZED_SNAPSHOT_INFO.optional(),
+    })),
+    snapshotMigrationConfigs: z.array(z.object({
+        ...NORMALIZED_PARAMETERIZED_MIGRATION_CONFIG.shape,
+        snapshotSequence: z.array(z.string().min(1)).min(1).optional(),
+        perSnapshotConfig: z.record(
+            PER_SNAPSHOT_MIGRATION_CONFIG_RECORD.keyType,
+            z.array(USER_PER_INDICES_SNAPSHOT_MIGRATION_CONFIG.safeExtend({
+                // Explicit snapshots retain the empty default; generated backfill passes omit the label.
+                label: z.union([
+                    z.literal(""), USER_PER_INDICES_SNAPSHOT_MIGRATION_CONFIG.shape.label.unwrap().removeDefault(),
+                ]).optional(),
+            })).min(1),
+        ).optional(),
+    })),
+    traffic: NORMALIZED_TRAFFIC_CONFIG.optional(),
+});
+export type NormalizedUserConfig = z.infer<typeof NORMALIZED_USER_CONFIG>;
+const MATERIALIZATION_CONFIG = z.object({
+    userConfig: NORMALIZED_USER_CONFIG,
+    deploymentDefaults: DEPLOYMENT_DEFAULTS_CONFIG,
+});
+// Checksums depend on stored key order. Validate without replacing normalized data: parsing again
+// can move defaulted options. Check this contract both when saving a plan and when loading a round.
+export const BACKFILL_MATERIALIZATION_CONFIG = z.custom<z.infer<typeof MATERIALIZATION_CONFIG>>(value => {
+    const parsed = MATERIALIZATION_CONFIG.safeParse(value);
+    return parsed.success && isDeepStrictEqual(value, parsed.data);
+}, "The saved backfill configuration must contain fully normalized migration options");
+type NormalizedSourceCluster = NormalizedUserConfig["sourceClusters"][string];
 type ClusterAuthConfig = z.infer<typeof SOURCE_CLUSTER_CONFIG>["authConfig"];
-export type NormalizedUserConfig = Omit<InputConfig, "kafkaClusterConfiguration" | "sourceClusters"> & {
-    kafkaClusterConfiguration: Record<string, z.infer<typeof KAFKA_CLUSTER_CONFIG>>;
-    sourceClusters: Record<string, NormalizedSourceCluster>;
-};
 
 /** Kafka version deployed by auto-created clusters. Not user-configurable. */
 const KAFKA_VERSION = "4.2.2";
@@ -167,7 +234,7 @@ function makeProxyServiceEndpoint(proxyName: string, listenPort: number, hasTls:
     return `${hasTls ? "https" : "http"}://${proxyName}:${listenPort}`;
 }
 
-function validateNoExtraKeys(data: any, schema: z.ZodTypeAny, path: string[] = []): void {
+function validateNoExtraKeys(data: any, schema: z.core.$ZodType, path: string[] = []): void {
     const schemaType = schema.constructor.name;
     
     if (schemaType === 'ZodObject') {
@@ -222,9 +289,9 @@ function validateNoExtraKeys(data: any, schema: z.ZodTypeAny, path: string[] = [
             // Prioritize extra key errors over parse errors
             throw extraKeyError || parseError || new Error('No valid union option found');
         }
-    } else if (schemaType === 'ZodOptional' || schemaType === 'ZodDefault' || schemaType === 'ZodPrefault') {
+    } else if (schema instanceof z.ZodOptional || schema instanceof z.ZodDefault || schema instanceof z.ZodPrefault) {
         if (data !== undefined) {
-            validateNoExtraKeys(data, (schema as z.ZodOptional<any> | z.ZodDefault<any> | z.ZodPrefault<any>).unwrap(), path);
+            validateNoExtraKeys(data, schema.unwrap(), path);
         }
     } else if (schemaType === 'ZodRecord' && typeof data === 'object' && data !== null) {
         Object.values(data).forEach((value, index) => {
@@ -763,12 +830,12 @@ function normalizeUserConfigForValidation(userConfig: InputConfig): InputConfig 
 }
 
 export function normalizeUserConfig(userConfig: InputConfig): NormalizedUserConfig {
-    const validationNormalized = expandBackfillPolicies(normalizeUserConfigForValidation(userConfig));
-    return {
+    const validationNormalized = normalizeUserConfigForValidation(userConfig);
+    return expandBackfillPolicies({
         ...validationNormalized,
         kafkaClusterConfiguration: validationNormalized.kafkaClusterConfiguration ?? {},
         sourceClusters: normalizeSourceClusters(validationNormalized.sourceClusters),
-    };
+    });
 }
 
 /** Resolve kafkaClusterConfiguration, auto-injecting autoCreate entries only when no explicit kafka config was provided. */
@@ -894,11 +961,11 @@ function needsSolrExternalPrepare(
 ): snapshotDef is NormalizedSnapshotDefinition & { solrBackupConfig: SolrExternalBackupNormalizedConfig } {
     return isSolrSourceVersion(sourceCluster.version)
         && snapshotDef.solrBackupConfig !== undefined
-        && snapshotDef.solrBackupConfig.externalBackupName !== undefined
+        && "externalBackupName" in snapshotDef.solrBackupConfig
         && isExternalSnapshot(snapshotDef.config);
 }
 
-function solrCreateSnapshotConfigForBackup(snapshotDef: NormalizedSnapshotDefinition & { solrBackupConfig: SolrBackupNormalizedConfig }) {
+function solrCreateSnapshotConfigForBackup(snapshotDef: NormalizedSnapshotDefinition & { solrBackupConfig: SolrExternalBackupNormalizedConfig }) {
     const {
         externalBackupName: _externalBackupName,
         collectionAllowlist,
@@ -958,7 +1025,9 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
     async transform(input: NormalizedUserConfig): Promise<OutputConfig> {
         // Save the normalized user options before repository preprocessing rewrites emulator endpoints.
         const materializationConfig = input.snapshotMigrationConfigs.some(migration => migration.backfill)
-            ? JSON.stringify({userConfig: input, deploymentDefaults: this.deploymentDefaults})
+            ? JSON.stringify(BACKFILL_MATERIALIZATION_CONFIG.parse({
+                userConfig: input, deploymentDefaults: this.deploymentDefaults,
+            }))
             : undefined;
         const processedInput = await this.preprocessInput(input);
         const output = await this.transformSync(processedInput);

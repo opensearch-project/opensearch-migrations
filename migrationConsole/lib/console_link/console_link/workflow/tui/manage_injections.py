@@ -8,6 +8,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, TypedDict
 
+from console_link.workflow.child_workflows import has_snapshot_sequences
 from console_link.workflow.commands.approve import approve_gate
 from console_link.workflow.services.workflow_service import logger, WorkflowService
 
@@ -119,7 +120,7 @@ class ArgoWorkflowInterface:
 def make_argo_service(argo_url: str, insecure: bool, token: str) -> ArgoWorkflowInterface:
     def _get_workflow_data_internal(service, name, namespace) -> tuple[str, dict]:
         res = service.get_workflow_status(name, namespace, argo_url, token, insecure)
-        if 'workflow' in res:
+        if has_snapshot_sequences(res.get('workflow', {})):
             return res, res['workflow']
         headers = {"Authorization": f"Bearer {token}"} if token else {}
         url = f"{argo_url}/api/v1/workflows/{namespace}/{name}"

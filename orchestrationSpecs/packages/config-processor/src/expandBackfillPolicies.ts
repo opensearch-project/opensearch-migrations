@@ -1,17 +1,14 @@
-import {OVERALL_MIGRATION_CONFIG} from "@opensearch-migrations/schemas";
-import {z} from "zod";
-
-type UserConfig = z.infer<typeof OVERALL_MIGRATION_CONFIG>;
+import type {NormalizedUserConfig} from "./migrationConfigTransformer";
 
 /** Materialize only the current snapshot and its predecessor through the ordinary sequence transformer. */
-export function expandBackfillPolicies(config: UserConfig, round = 1): UserConfig {
+export function expandBackfillPolicies(config: NormalizedUserConfig, round = 1): NormalizedUserConfig {
     const sourceClusters = {...config.sourceClusters};
     const snapshotMigrationConfigs = config.snapshotMigrationConfigs.map(migration => {
         const backfill = migration.backfill;
         if (!backfill) return migration;
         const {snapshot, repeat: _repeat, ...migrationOptions} = backfill;
         const source = sourceClusters[migration.fromSource];
-        if (!source || !source.snapshotInfo || !("snapshots" in source.snapshotInfo)) {
+        if (!source?.snapshotInfo) {
             throw new Error(`Repeated backfill source '${migration.fromSource}' has no snapshot repository`);
         }
         const labels = (round === 1 ? [1] : [round - 1, round]).map(number => `backfill-${number}`);

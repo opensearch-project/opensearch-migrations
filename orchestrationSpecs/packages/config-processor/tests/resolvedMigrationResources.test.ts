@@ -1,4 +1,5 @@
 import {describe, expect, it} from "@jest/globals";
+import {ok as assert} from "node:assert";
 import {promises as fs} from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -318,8 +319,10 @@ describe("resolved migration resources", () => {
             "workflow-a",
             {runNumber: 1700000000000}
         );
-        const proxyCr = bundle.customMigrationResources.items.find((resource: any) =>
-            resource.kind === "CaptureProxy" && resource.metadata.name === "source-proxy");
+        const proxyCr = bundle.customMigrationResources.items
+            .filter(resource => resource.kind === "CaptureProxy")
+            .find(resource => resource.metadata.name === "source-proxy");
+        assert(proxyCr);
         expect(proxyCr.metadata.annotations).toEqual(proxyResource?.annotations);
         expect(proxyCr.spec).toEqual(proxyResource?.parameters);
     });

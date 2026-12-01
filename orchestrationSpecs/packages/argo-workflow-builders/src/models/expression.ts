@@ -194,7 +194,7 @@ type DeepStripUndefined<T> =
         // Serialized payload preserved; scrub inside the payload
         T extends Serialized<infer U> ? Serialized<DeepStripUndefined<Exclude<U, undefined>>> :
             // arrays
-            T extends readonly (infer U)[] ? readonly DeepStripUndefined<Exclude<U, undefined>>[] :
+            T extends readonly unknown[] ? { [K in keyof T]: DeepStripUndefined<Exclude<T[K], undefined>> } :
                 // objects (including records)
                 T extends object ? { [K in keyof T]-?: DeepStripUndefined<Exclude<T[K], undefined>> } :
                     // primitives / strings / numbers / booleans
@@ -358,8 +358,8 @@ type DigValue<
 type ElemFromArrayExpr<A extends BaseExpression<any[], any>> =
     ResultOf<A> extends (infer U)[] ? Extract<U, PlainObject> : never;
 
-export class ArrayWithoutKeyExpression<T extends PlainObject> extends BaseExpression<T[], "complicatedExpression"> {
-    constructor(public readonly array: BaseExpression<T[]>, public readonly key: string) {
+export class ArrayWithoutKeyExpression<T extends PlainRecord> extends BaseExpression<T[], "complicatedExpression"> {
+    constructor(public readonly array: BaseExpression<T[]>, public readonly key: Extract<keyof T, string>) {
         super("array_without_key");
     }
 }
@@ -471,20 +471,22 @@ type JsonPathExpressionBrand = {
 // unwrap nested Serialized<...> markers so we serialize the logical payload once
 // instead of producing doubly-serialized nested fields.
 type NormalizeSerializedForToBoundary<T extends PlainObject> =
+    PlainObject extends T ? T :
     T extends Serialized<infer U>
         ? U
-        : T extends readonly (infer U)[]
-            ? U extends PlainObject ? Array<NormalizeSerializedForToBoundary<U>> : never
-            : T extends (infer U)[]
-                ? U extends PlainObject ? Array<NormalizeSerializedForToBoundary<U>> : never
-                : T extends Record<string, PlainObject>
-                    ? {
-                        [K in keyof T]:
-                        T[K] extends PlainObject ? NormalizeSerializedForToBoundary<T[K]> : never
-                    }
-                    : T;
+        : T extends readonly PlainObject[]
+            ? {
+                -readonly [K in keyof T]:
+                T[K] extends PlainObject ? NormalizeSerializedForToBoundary<T[K]> : never
+            }
+            : T extends Record<string, PlainObject>
+                ? {
+                    [K in keyof T]:
+                    T[K] extends PlainObject ? NormalizeSerializedForToBoundary<T[K]> : never
+                }
+                : T;
 type SerializedBoundaryResult<R extends PlainObject> =
-    Serialized<DeepWiden<NormalizeSerializedForToBoundary<R>>>;
+    Serialized<NormalizeSerializedForToBoundary<R>>;
 
 type RejectWithParamHybridForSerialize<T extends PlainObject> =
     T extends ArgoWithParamHybridBrand ? never : T;
@@ -1024,12 +1026,12 @@ class ExprBuilder {
         >("sprig.merge", [left, right] as const);
     }
 
-    withoutKey<T extends PlainObject>(array: BaseExpression<T[]>, key: Extract<keyof T, string>) {
+    withoutKey<T extends PlainRecord>(array: BaseExpression<T[]>, key: Extract<keyof T, string>) {
         return new ArrayWithoutKeyExpression(array, key);
     }
 
     // Array operations
-    asInt(value: BaseExpression<number | string, any>): BaseExpression<number, "complicatedExpression"> {
+    asInt(value: BaseExpression<number | string>): BaseExpression<number, "complicatedExpression"> {
         return fn<number, ExpressionType, "complicatedExpression">("asInt", value);
     }
 

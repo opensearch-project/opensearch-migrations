@@ -4,12 +4,14 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Consumer;
 import java.util.stream.IntStream;
 
 import org.opensearch.migrations.bulkload.SnapshotExtractor;
 import org.opensearch.migrations.bulkload.common.DeltaMode;
 import org.opensearch.migrations.bulkload.common.DocumentChangeType;
 import org.opensearch.migrations.bulkload.common.LuceneDocumentChange;
+import org.opensearch.migrations.bulkload.common.SnapshotDocumentCounts;
 import org.opensearch.migrations.bulkload.models.ShardMetadata;
 import org.opensearch.migrations.bulkload.pipeline.model.Document;
 import org.opensearch.migrations.bulkload.tracing.IRfsContexts;
@@ -129,10 +131,16 @@ class LuceneSnapshotSourceDeltaTest {
         when(extractor.listShards("previous", "removed")).thenReturn(List.of(entry));
         var storedSource = "{\"tenant\":\"tenant-a\"}".getBytes(StandardCharsets.UTF_8);
         when(extractor.readDocuments(eq(entry), eq(WORK_DIR), eq(0), isNull(), eq(false), any()))
-            .thenReturn(Flux.just(new LuceneDocumentChange(
-                8, "old", "type", storedSource, "route", DocumentChangeType.INDEX)));
+            .thenAnswer(call -> Flux.defer(() -> {
+                call.<Consumer<SnapshotDocumentCounts>>getArgument(5).accept(new SnapshotDocumentCounts(7, 2, 3));
+                return Flux.just(new LuceneDocumentChange(
+                    8, "old", "type", storedSource, "route", DocumentChangeType.INDEX));
+            }));
 
-        var docs = source(mode).readDocuments(new EsShardPartition("current", "removed", 0), 0).collectList().block();
+        var source = source(mode);
+        var partition = new EsShardPartition("current", "removed", 0);
+        var docs = source.readDocuments(partition, 0).collectList().block();
+        assertEquals(new SnapshotDocumentCounts(0, 0, 0), source.snapshotDocumentCounts(partition).orElseThrow());
         if (mode == DeltaMode.UPDATES_ONLY) {
             assertEquals(List.of(), docs);
         } else {

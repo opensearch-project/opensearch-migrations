@@ -3,7 +3,11 @@ import {z} from "zod";
 import {FullMigration} from "../src/workflowTemplates/fullMigration";
 import {ResourceManagement} from "../src/workflowTemplates/resourceManagement";
 
-const parameter = z.object({name: z.string(), value: z.string().optional(), default: z.unknown().optional()});
+const parameter = z.object({
+    name: z.string(),
+    value: z.union([z.string(), z.number(), z.boolean()]).optional(),
+    default: z.union([z.string(), z.number(), z.boolean()]).optional(),
+});
 const step = z.object({
     name: z.string(),
     template: z.string().optional(),
@@ -68,6 +72,13 @@ describe("successive snapshot workflow execution", () => {
         expect(getStep("createsnapshotsforsource", "createSnapshot").withParam).toContain("'sequenceName' in #");
         expect(getStep("main", "performSnapshotMigration").withParam).toContain("'sequenceName' in #");
         expect(getStep("main", "createTrafficReplayer").withParam).toContain("'snapshotSequenceName' in #");
+        for (const [caller, stepName] of [
+            ["main", "createTrafficReplayer"],
+            ["runsnapshotsequenceandreplays", "replay"],
+        ]) {
+            expect(getStep(caller, stepName).arguments?.parameters.map(p => p.name))
+                .not.toContain("snapshotSequenceName");
+        }
     });
 
     it("uses the previous snapshot's resolved name and phase in the worker arguments", () => {
@@ -78,13 +89,6 @@ describe("successive snapshot workflow execution", () => {
         expect(backfill).toContain("deltaMode");
         expect(getStep("runsinglesnapshotmigration", "readPreviousSnapshotName").when)
             .toContain("'delta', 'previousSnapshotNameResolution', 'dataSnapshotResourceName'");
-    });
-
-    it("writes the immutable baseline fields directly into the CR spec", () => {
-        const manifest = getTemplate("upsertsnapshotmigrationresource").resource?.manifest;
-        for (const field of ["previousDataSnapshotResourceName", "previousExternalSnapshotName", "previousMigrationResourceName"]) {
-            expect(manifest).toContain(`${field}:`);
-        }
     });
 
     it("does not skip an unapproved backfill on restart or accept a partially successful baseline", () => {

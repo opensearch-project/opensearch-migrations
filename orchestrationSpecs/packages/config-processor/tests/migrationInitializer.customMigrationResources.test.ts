@@ -94,9 +94,10 @@ describe('migration initializer CRD resource generation', () => {
         const enrichScript = (initializer as any).generateWorkflowUidEnrichmentScript(bundle.workflows);
 
         const byKind = (kind: string) =>
-            resources.filter((item: any) => item.kind === kind).map((item: any) => item.metadata.name);
-        const getResource = (kind: string, name: string) =>
-            resources.find((item: any) => item.kind === kind && item.metadata.name === name);
+            resources.filter(item => item.kind === kind).map(item => item.metadata.name);
+        const getResource = <K extends typeof resources[number]["kind"]>(kind: K, name: string) =>
+            resources.find((item): item is Extract<typeof resources[number], {kind: K}> =>
+                item.kind === kind && item.metadata.name === name);
 
         expect(byKind('KafkaCluster')).toContain('default');
         expect(byKind('CapturedTraffic')).toContain('source-proxy-topic');
@@ -134,8 +135,8 @@ describe('migration initializer CRD resource generation', () => {
             'source-proxy',
             'source-target-snap1-migration-0',
         ]);
-        expect(getResource('ApprovalGate', 'evaluatemetadata.source-target-snap1-migration-0')?.spec.dependsOn).toBeUndefined();
-        expect(getResource('ApprovalGate', 'migratemetadata.source-target-snap1-migration-0')?.spec.dependsOn).toBeUndefined();
+        expect(getResource('ApprovalGate', 'evaluatemetadata.source-target-snap1-migration-0')?.spec).not.toHaveProperty('dependsOn');
+        expect(getResource('ApprovalGate', 'migratemetadata.source-target-snap1-migration-0')?.spec).not.toHaveProperty('dependsOn');
 
         expect(getResource('CapturedTraffic', 'source-proxy-topic')?.spec.topicName).toBe('source-proxy');
         expect(getResource('CaptureProxy', 'source-proxy')?.spec.listenPort).toBe(9200);
@@ -145,7 +146,7 @@ describe('migration initializer CRD resource generation', () => {
         expect(getResource('MigrationRun', byKind('MigrationRun')[0])?.spec.resolvedConfig.resources).toEqual(
             bundle.resolvedMigrationResources.resources
         );
-        for (const item of resources.filter((item: any) => item.kind !== 'MigrationRun')) {
+        for (const item of resources.filter(item => item.kind !== 'MigrationRun')) {
             expect(item.status.phase).toBe('Created');
         }
 
@@ -205,9 +206,10 @@ describe('migration initializer CRD resource generation', () => {
         const enrichScript = (initializer as any).generateWorkflowUidEnrichmentScript(bundle.workflows);
 
         const byKind = (kind: string) =>
-            resources.filter((item: any) => item.kind === kind).map((item: any) => item.metadata.name);
-        const getResource = (kind: string, name: string) =>
-            resources.find((item: any) => item.kind === kind && item.metadata.name === name);
+            resources.filter(item => item.kind === kind).map(item => item.metadata.name);
+        const getResource = <K extends typeof resources[number]["kind"]>(kind: K, name: string) =>
+            resources.find((item): item is Extract<typeof resources[number], {kind: K}> =>
+                item.kind === kind && item.metadata.name === name);
 
         expect(byKind("KafkaCluster")).toContain("default");
         expect(byKind("CapturedTraffic")).toContain("loaded-dump-topic");
@@ -219,12 +221,12 @@ describe('migration initializer CRD resource generation', () => {
         ]));
 
         const capturedTraffic = getResource("CapturedTraffic", "loaded-dump-topic");
-        expect(capturedTraffic.metadata.labels).toEqual(expect.objectContaining({
+        expect(capturedTraffic?.metadata.labels).toEqual(expect.objectContaining({
             [MigrationInitializer.GATE_LABEL_SOURCE]: "archived-source",
             [MigrationInitializer.OUTPUT_LABEL_KAFKA_CLUSTER]: "default",
             [MigrationInitializer.WORKFLOW_LABEL]: "byoc-workflow"
         }));
-        expect(capturedTraffic.spec).toEqual(expect.objectContaining({
+        expect(capturedTraffic?.spec).toEqual(expect.objectContaining({
             dependsOn: ["default"],
             kafkaClusterName: "default",
             topicName: "loaded-dump",
@@ -235,7 +237,7 @@ describe('migration initializer CRD resource generation', () => {
             s3SourceUri: "s3://traffic-bucket/captures/one.proto.gz",
             loadStarted: true
         }));
-        expect(getResource("TrafficReplay", "loaded-dump-target-replay").spec.dependsOn).toEqual(["loaded-dump"]);
+        expect(getResource("TrafficReplay", "loaded-dump-target-replay")?.spec.dependsOn).toEqual(["loaded-dump"]);
         expect(bundle.resolvedMigrationResources.resources).toContainEqual(expect.objectContaining({
             kind: "CapturedTraffic",
             name: "loaded-dump-topic",
@@ -287,7 +289,7 @@ describe('migration initializer CRD resource generation', () => {
             runNumber: 52,
             timestamp: new Date('2026-05-18T11:44:15Z'),
         });
-        const gates = bundle.customMigrationResources.items.filter((item: any) => item.kind === 'ApprovalGate');
+        const gates = bundle.customMigrationResources.items.filter(item => item.kind === 'ApprovalGate');
 
         // All gates carry the workflow label plus per-gate context
         for (const gate of gates) {
@@ -302,8 +304,8 @@ describe('migration initializer CRD resource generation', () => {
         }
 
         // SnapshotMigration gates carry source/target/snapshot/migration labels
-        const migGate = gates.find((g: any) => g.metadata.name === 'snapshotmigration.source-target-snap1-migration-0.vapretry');
-        expect(migGate.metadata.labels).toEqual({
+        const migGate = gates.find(g => g.metadata.name === 'snapshotmigration.source-target-snap1-migration-0.vapretry');
+        expect(migGate?.metadata.labels).toEqual({
             [MigrationInitializer.APPROVAL_GATE_LABEL_KEY]: 'my-workflow',
             [MigrationInitializer.WORKFLOW_NAME_LABEL]: 'my-workflow',
             [MigrationInitializer.RUN_NUMBER_LABEL]: '52',
@@ -315,16 +317,16 @@ describe('migration initializer CRD resource generation', () => {
             [MigrationInitializer.GATE_LABEL_MIGRATION]: 'migration-0',
         });
 
-        const migrationRun = bundle.customMigrationResources.items.find((item: any) => item.kind === 'MigrationRun');
-        expect(migrationRun.metadata.name).toBe('my-workflow-run-52');
-        expect(migrationRun.metadata.labels).toMatchObject({
+        const migrationRun = bundle.customMigrationResources.items.find(item => item.kind === 'MigrationRun');
+        expect(migrationRun?.metadata.name).toBe('my-workflow-run-52');
+        expect(migrationRun?.metadata.labels).toMatchObject({
             [MigrationInitializer.WORKFLOW_NAME_LABEL]: 'my-workflow',
             [MigrationInitializer.RUN_NUMBER_LABEL]: '52',
             [MigrationInitializer.RUN_YEAR_LABEL]: '2026',
             [MigrationInitializer.RUN_MONTH_LABEL]: '05',
             [MigrationInitializer.RUN_WEEK_LABEL]: '21',
         });
-        expect(migrationRun.spec).toMatchObject({
+        expect(migrationRun?.spec).toMatchObject({
             workflowName: 'my-workflow',
             runNumber: 52,
             timestamp: '2026-05-18T11:44:15.000Z',
@@ -372,12 +374,12 @@ describe('migration initializer CRD resource generation', () => {
             timestamp: new Date('2026-05-18T11:44:15Z'),
         });
         const beginGate = bundle.customMigrationResources.items.find(
-            (item: any) => item.kind === 'ApprovalGate' && item.metadata.name === 'begin'
+            item => item.kind === 'ApprovalGate' && item.metadata.name === 'begin'
         );
 
         expect(bundle.workflows.requireBeginApproval).toBe(true);
         expect(beginGate).toBeDefined();
-        expect(beginGate.metadata.labels).toMatchObject({
+        expect(beginGate?.metadata.labels).toMatchObject({
             [MigrationInitializer.APPROVAL_GATE_LABEL_KEY]: 'my-workflow',
             [MigrationInitializer.WORKFLOW_NAME_LABEL]: 'my-workflow',
             [MigrationInitializer.RUN_NUMBER_LABEL]: '52',
@@ -426,7 +428,7 @@ describe('migration initializer CRD resource generation', () => {
 
         const initializer = new MigrationInitializer();
         const bundle = await initializer.generateMigrationBundle(config, undefined, {runNumber: 1700000000001});
-        const gates = bundle.customMigrationResources.items.filter((item: any) => item.kind === 'ApprovalGate');
+        const gates = bundle.customMigrationResources.items.filter(item => item.kind === 'ApprovalGate');
 
         // Without a workflow name, gates have resource-context labels but
         // no workflow label.

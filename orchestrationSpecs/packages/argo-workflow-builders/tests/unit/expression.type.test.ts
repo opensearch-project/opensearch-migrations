@@ -12,6 +12,43 @@ import {
 } from '../../src';
 
 describe("expression type contracts", () => {
+    it("serialization preserves literal fields, tuple positions and mixed array element types", () => {
+        type Payload = {
+            enabled: true;
+            disabled: false;
+            mode: "DELTA";
+            flags: readonly [true, false];
+            volumes: readonly ({kind: "configMap"; readOnly: true} | {kind: "image"; readOnly: false})[];
+        };
+        const source = expr.stringToRecord(typeToken<{documentBackfillConfig: Payload}>(), "{}");
+        const serialized = expr.serialize(expr.getLoose(source, "documentBackfillConfig"));
+        const roundTrip = expr.deserializeRecord(serialized);
+        expectTypeOf(roundTrip._resultType).toEqualTypeOf<{
+            enabled: true;
+            disabled: false;
+            mode: "DELTA";
+            flags: [true, false];
+            volumes: ({kind: "configMap"; readOnly: true} | {kind: "image"; readOnly: false})[];
+        }>();
+    });
+
+    it("withoutKey preserves record types and restricts keys; asInt returns a number", () => {
+        const records = expr.toArray(expr.makeDict({name: "round", sequenceName: "backfill"}));
+        const filtered = expr.withoutKey(records, "sequenceName");
+        expectTypeOf(filtered._resultType).toEqualTypeOf<Array<{name: string; sequenceName: string}>>();
+        expectTypeOf(filtered._complexity).toEqualTypeOf<"complicatedExpression">();
+
+        // @ts-expect-error - the key must belong to the record type
+        expr.withoutKey(records, "misspelledSequenceName");
+        // @ts-expect-error - key filtering requires records, not scalar array elements
+        expr.withoutKey(expr.literal(["round"]), "length");
+
+        expectTypeOf(expr.asInt(expr.literal("3")))
+            .toEqualTypeOf<BaseExpression<number, "complicatedExpression">>();
+        // @ts-expect-error - only strings and numbers can be converted
+        expr.asInt(expr.literal(true));
+    });
+
     it("expr.literal() produces the correct value/complexity types", () => {
         const a = expr.literal("a");
         const five = expr.literal(5);

@@ -178,32 +178,31 @@ describe("successive snapshot backfill plans", () => {
         })).rejects.toThrow(/sequence|Sequence/);
     });
 
-    it.each(["none", "first"])(
-        "requires replay to wait for the final snapshot instead of %s",
-        async dependency => {
-            const config = {
-                ...sequenceConfig(),
-                traffic: {
-                    proxies: {capture: {source: "source", proxyConfig: {listenPort: 9200}}},
-                    replayers: {replay: {
-                        fromCapturedTraffic: "capture",
-                        toTarget: "target",
-                        dependsOnSnapshotMigrations: dependency === "none" ? [] : [{source: "source", snapshot: dependency}],
-                    }},
-                },
-            };
+    it.each(["none", "first", "third"])("allows replay only after the final snapshot (dependency=%s)", async dependency => {
+        const config = {
+            ...sequenceConfig(),
+            traffic: {
+                proxies: {capture: {source: "source", proxyConfig: {listenPort: 9200}}},
+                replayers: {replay: {
+                    fromCapturedTraffic: "capture",
+                    toTarget: "target",
+                    dependsOnSnapshotMigrations: dependency === "none" ? [] : [{source: "source", snapshot: dependency}],
+                }},
+            },
+        };
+        if (dependency !== "third") {
             await expect(new MigrationConfigTransformer().processFromObject(config))
                 .rejects.toThrow(/must depend on its final snapshot/);
-            config.traffic.replayers.replay.dependsOnSnapshotMigrations = [{source: "source", snapshot: "third"}];
-            const output = await new MigrationConfigTransformer().processFromObject(config);
-            const finalPhase = output.snapshotMigrations.find(m => m.label === "third")!;
-            expect(output.trafficReplays?.[0].dependsOnSnapshotMigrations)
-                .toEqual(expect.arrayContaining([expect.objectContaining({
-                    resourceName: finalPhase.resourceName,
-                    configChecksum: finalPhase.checksumForReplayer,
-                })]));
-        },
-    );
+            return;
+        }
+        const output = await new MigrationConfigTransformer().processFromObject(config);
+        const finalPhase = output.snapshotMigrations.find(m => m.label === "third")!;
+        expect(output.trafficReplays?.[0].dependsOnSnapshotMigrations)
+            .toEqual(expect.arrayContaining([expect.objectContaining({
+                resourceName: finalPhase.resourceName,
+                configChecksum: finalPhase.checksumForReplayer,
+            })]));
+    });
 
     it.each([
         {serverGeneratedIds: "ALWAYS"},

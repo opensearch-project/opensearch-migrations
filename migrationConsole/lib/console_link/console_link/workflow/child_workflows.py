@@ -8,6 +8,8 @@ import logging
 import requests
 import yaml
 
+from .tree_utils import get_node_input_parameter
+
 logger = logging.getLogger(__name__)
 PARENT_WORKFLOW_LABEL = 'migrations.opensearch.org/parent-workflow'
 SNAPSHOT_SEQUENCE_LABEL = 'migrations.opensearch.org/snapshot-sequence'
@@ -78,14 +80,8 @@ def _sequence_supervisor_name(node):
     template = (node.get('templateRef') or {}).get('template') or node.get('templateName') or ''
     if template.lower() != 'runsnapshotsequence':
         return None
-    plan = next((parameter.get('value', {}) for parameter in node.get('inputs', {}).get('parameters', [])
-                 if parameter.get('name') == 'sequencePlan'), {})
-    if isinstance(plan, str):
-        try:
-            plan = json.loads(plan)
-        except ValueError:
-            return None
-    return plan.get('name') if isinstance(plan, dict) else None
+    name = get_node_input_parameter(node, 'sequenceName')
+    return name if isinstance(name, str) else None
 
 
 def merge_child_workflows(workflow, children):

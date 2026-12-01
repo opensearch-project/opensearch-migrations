@@ -27,7 +27,8 @@ Set `failedDocumentStream` to an S3 bucket or explicitly select `{type: disabled
   materialized, so increasing the budget does not expand the submitted plan.
 - `until.snapshotLag` accepts positive durations such as `30s`, `2m`, `1h`, and
   `1d`. The monitor measures lag from snapshot start to observed backfill
-  completion, including its polling delay. Approval waits do not affect lag.
+  completion, including polling delay and any earlier metadata approval waits.
+  The final backfill approval wait is excluded.
 - Each `SnapshotMigration` records the round, lag and stop reason. When lag
   meets the target, the workflow skips subsequent snapshots and can start
   replay. Exhausting the budget first records `lagTargetNotMet` and fails.

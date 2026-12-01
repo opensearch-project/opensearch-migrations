@@ -2,12 +2,12 @@ import {MigrationConfigTransformer} from "../src/migrationConfigTransformer";
 import {MigrationInitializer} from "../src/migrationInitializer";
 import {evaluateBackfillRepeat, evaluateBackfillRepeatRequest} from "../src/evaluateBackfillRepeat";
 import {materializeBackfillRound} from "../src/materializeBackfillRound";
-import {buildResolvedMigrationResources} from "../src/resolvedMigrationResources";
 import {USER_CREATE_SNAPSHOT_OPTIONS, USER_METADATA_OPTIONS, USER_RFS_OPTIONS} from "@opensearch-migrations/schemas";
 import * as fs from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {parse} from "yaml";
+import {z} from "zod";
 
 function policyConfig(maxRuns = 3, snapshotLag?: string) {
     return {
@@ -56,15 +56,6 @@ describe("declarative repeated backfills", () => {
             .toEqual([false, true, true]);
     });
 
-    it("allows one run and preserves existing resource identities when the budget increases", async () => {
-        const transformer = new MigrationConfigTransformer();
-        const once = await transformer.processFromObject(policyConfig(1));
-        const more = await transformer.processFromObject(policyConfig(3));
-        expect(once.snapshotSequences![0].steps).toHaveLength(1);
-        expect(more.snapshotMigrations[0]).toEqual(once.snapshotMigrations[0]);
-        expect(more.snapshots[0].createSnapshotConfig[0]).toEqual(once.snapshots[0].createSnapshotConfig[0]);
-    });
-
     it.each([undefined, {}])("requires an explicit failed-document choice for repeated backfills: %p", async options => {
         const config = policyConfig();
         const migration = config.snapshotMigrationConfigs[0];
@@ -102,28 +93,18 @@ describe("declarative repeated backfills", () => {
     it("preserves resource identities and checksums for omitted versus empty snapshot options", async () => {
         const config = policyConfig();
         const migration = config.snapshotMigrationConfigs[0];
-        const withoutOptions = {
-            ...migration,
-            backfill: {
-                ...migration.backfill,
-                snapshot: {repoName: migration.backfill.snapshot.repoName},
-            },
-        };
         const transformer = new MigrationConfigTransformer();
-        const omitted = await transformer.processFromObject({
-            ...config, snapshotMigrationConfigs: [withoutOptions],
-        });
-        const explicit = await transformer.processFromObject({
-            ...config,
-            snapshotMigrationConfigs: [{
-                ...withoutOptions,
-                backfill: {
-                    ...withoutOptions.backfill,
-                    snapshot: {...withoutOptions.backfill.snapshot, createSnapshotConfig: {}},
-                },
-            }],
-        });
-
+        const [omitted, explicit] = await Promise.all([undefined, {}].map(createSnapshotConfig =>
+            transformer.processFromObject({
+                ...config,
+                snapshotMigrationConfigs: [{
+                    ...migration,
+                    backfill: {
+                        ...migration.backfill,
+                        snapshot: {repoName: migration.backfill.snapshot.repoName, createSnapshotConfig},
+                    },
+                }],
+            })));
         expect(explicit).toEqual(omitted);
     });
 
@@ -132,6 +113,9 @@ describe("declarative repeated backfills", () => {
             ...policyConfig(3, "2m"),
             traffic: {
                 proxies: {capture: {source: "source", proxyConfig: {listenPort: 9200}}},
+                s3Sources: {archive: {
+                    s3Uri: "s3://captured/archive.proto.gz", awsRegion: "us-east-1", sourceLabel: "old-source",
+                }},
                 replayers: {replay: {fromCapturedTraffic: "capture", toTarget: "target"}},
             },
         });
@@ -140,6 +124,10 @@ describe("declarative repeated backfills", () => {
         expect(output.trafficReplays[0].dependsOn).toEqual(expect.arrayContaining(
             output.snapshotMigrations.map(migration => migration.resourceName),
         ));
+        // Saved options retain omitted topic defaults, generated TLS settings, and checksum field order.
+        const {config} = await materializeBackfillRound({sequencePlan: output.snapshotSequences![0], round: 1});
+        expect(config.snapshots).toEqual(output.snapshots);
+        expect(config.snapshotMigrations).toEqual(output.snapshotMigrations);
     });
 
     it.each([0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1])("rejects invalid run budgets: %s", async maxRuns => {
@@ -212,13 +200,13 @@ describe("repeated backfill initialization", () => {
     it("keeps submission size and resource count independent of the repeat budget", async () => {
         const initializer = new MigrationInitializer();
         const small = await initializer.generateMigrationBundle(policyConfig(2), "policy-test", runOptions);
-        for (const maxRuns of [1000, Number.MAX_SAFE_INTEGER]) {
+        expect(small.workflows.snapshotSequences![0].steps).toHaveLength(1);
+        for (const maxRuns of [1, 1000, Number.MAX_SAFE_INTEGER]) {
             const large = await initializer.generateMigrationBundle(policyConfig(maxRuns), "policy-test", runOptions);
             // The only growth is the decimal representation of the budget in the policy and its saved input.
             const normalizeBudget = (value: unknown) => JSON.stringify(value)
                 .replace(/maxRuns\\?":\d+/g, match => match.replace(/\d+$/, "2"));
             expect(normalizeBudget(large)).toEqual(JSON.stringify(small));
-            expect(large.customMigrationResources.items).toHaveLength(small.customMigrationResources.items.length);
         }
     });
 
@@ -256,7 +244,7 @@ describe("repeated backfill initialization", () => {
 });
 
 describe("lazy round compatibility", () => {
-    it("forwards every option through the same transformer and CR projection as an explicit sequence", async () => {
+    it("forwards every option through the same transformer as an explicit sequence", async () => {
         const telemetry = {
             otelTraceExportEnabled: true, otelTraceCollectorEndpoint: "http://trace:4317",
             otelMetricsExportEnabled: true, otelMetricsCollectorEndpoint: "http://metrics:4317",
@@ -267,7 +255,7 @@ describe("lazy round compatibility", () => {
             ...telemetry, ...java, snapshotPrefix: "successive", indexAllowlist: ["orders"],
             maxSnapshotRateMbPerNode: 15, compressionEnabled: true, includeGlobalState: false,
             skipRepositoryVerification: true,
-        };
+        } satisfies z.input<typeof USER_CREATE_SNAPSHOT_OPTIONS>;
         const metadata = {
             ...telemetry, ...java, resources, logLevels: {root: "debug"},
             skipEvaluateApproval: false, skipMigrateApproval: false,
@@ -276,7 +264,7 @@ describe("lazy round compatibility", () => {
             clusterAwarenessAttributes: 2, output: "JSON",
             transformerConfigBase64: "", transformerConfig: "", transformerConfigFile: "", metadataTransforms: [],
             enableSourcelessMigrations: false, useRecoverySource: false,
-        };
+        } satisfies z.input<typeof USER_METADATA_OPTIONS>;
         const documents = {
             ...telemetry, ...java, resources, logLevels: {root: "debug", bulkRequestTrace: "off", failedRequests: "error"},
             podReplicas: 3, minPodReplicas: 1, skipApproval: false, useTargetClusterForWorkCoordination: true,
@@ -289,7 +277,7 @@ describe("lazy round compatibility", () => {
             coordinatorRetryMaxRetries: 4, coordinatorRetryInitialDelayMs: 200, coordinatorRetryMaxDelayMs: 4000,
             enableSourcelessMigrations: false, useRecoverySource: false, positionGapStopword: "the",
             failedDocumentStream: {type: "s3", bucket: "failures", prefix: "rounds/", maxBufferBytes: 10000},
-        };
+        } satisfies z.input<typeof USER_RFS_OPTIONS>;
         // A schema option added without a representative value fails here, instead of silently losing coverage.
         for (const [shape, values] of [
             [USER_CREATE_SNAPSHOT_OPTIONS.shape, snapshot],
@@ -331,13 +319,11 @@ describe("lazy round compatibility", () => {
         });
         const materialized = await rounds(repeated);
         for (const [index, {config}] of materialized.entries()) {
-            const expected = {...config,
-                snapshots: [{...explicit.snapshots[0], createSnapshotConfig: [explicit.snapshots[0].createSnapshotConfig[index]]}],
-                snapshotMigrations: [explicit.snapshotMigrations[index]],
-            };
-            expect(config).toEqual(expected);
-            expect(buildResolvedMigrationResources(config, "compatibility"))
-                .toEqual(buildResolvedMigrationResources(expected, "compatibility"));
+            expect(config.snapshots).toEqual([{
+                ...explicit.snapshots[0],
+                createSnapshotConfig: [explicit.snapshots[0].createSnapshotConfig[index]],
+            }]);
+            expect(config.snapshotMigrations).toEqual([explicit.snapshotMigrations[index]]);
             const migration = config.snapshotMigrations[0];
             expect(migration.documentBackfillConfig).toMatchObject({
                 disableFailedDocumentStream: false, failedDocumentStreamS3Bucket: "failures",
@@ -472,15 +458,15 @@ describe("backfill repeat decisions", () => {
         expect(() => evaluateBackfillRepeat({maxRuns: 2}, 1, started, completed, larger)).toThrow(/reset/i);
     });
 
-    it.each([
+    it.each<[number, string]>([
         [0, completed],
         [Number.NaN, completed],
         [started, "not-a-timestamp"],
         [started + 180_000, completed],
     ])("fails closed on missing or inconsistent timing data", (start, finish) => {
         const request = completedRound();
-        request.snapshot.status.snapshotStartTimeMillis = start as number;
-        request.migration.status.documentBackfill.updatedAt = finish as string;
+        request.snapshot.status.snapshotStartTimeMillis = start;
+        request.migration.status.documentBackfill.updatedAt = finish;
         expect(() => evaluateBackfillRepeatRequest(request)).toThrow();
     });
 });

@@ -57,22 +57,21 @@ describe('sample migration configs', () => {
         expect(samples.some(sample => sample.dir === dir)).toBe(true);
     });
 
-    it.each(samples.map(s => [s.file, s.data]))('%s passes workflow configure validation', (_file, data) => {
+    it.each(samples.map(s => [s.file, s.data]))('%s passes workflow configure validation', async (_file, data) => {
         try {
-            new MigrationConfigTransformer().validateInput(data);
+            const transformer = new MigrationConfigTransformer();
+            const config = transformer.validateInput(data);
+            if (config.snapshotMigrationConfigs.some(migration => migration.backfill || migration.snapshotSequence)) {
+                return;
+            }
+            const output = transformer.validateOutput(await transformer.transform(config));
+            expect(output).not.toHaveProperty('snapshotSequences');
+            expect(output.snapshotMigrations.every(migration => migration.sequenceName === undefined)).toBe(true);
+            expect(output.snapshots.every(source => source.createSnapshotConfig.every(
+                snapshot => snapshot.sequenceName === undefined,
+            ))).toBe(true);
         } catch (error) {
             throw error instanceof InputValidationError ? new Error(formatInputValidationError(error)) : error;
         }
-    });
-
-    it.each(samples.filter(s => !(s.data.snapshotMigrationConfigs ?? []).some(
-        (migration: {backfill?: unknown; snapshotSequence?: unknown}) => migration.backfill || migration.snapshotSequence,
-    )).map(s => [s.file, s.data]))('%s retains the independent workflow path', async (_file, data) => {
-        const output = await new MigrationConfigTransformer().processFromObject(data);
-        expect(output).not.toHaveProperty('snapshotSequences');
-        expect(output.snapshotMigrations.every(migration => migration.sequenceName === undefined)).toBe(true);
-        expect(output.snapshots.every(source => source.createSnapshotConfig.every(
-            snapshot => snapshot.sequenceName === undefined,
-        ))).toBe(true);
     });
 });

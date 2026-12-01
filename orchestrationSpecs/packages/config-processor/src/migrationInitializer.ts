@@ -21,6 +21,7 @@ type SnapshotConfig = WorkflowConfig["snapshots"][number];
 type SnapshotItemConfig = SnapshotConfig["createSnapshotConfig"][number];
 type SnapshotMigrationConfig = WorkflowConfig["snapshotMigrations"][number];
 type ReplayConfig = WorkflowConfig["trafficReplays"][number];
+type MigrationBundle = Awaited<ReturnType<MigrationInitializer["generateMigrationBundle"]>>;
 
 type MigrationRunOptions = {
     runNumber: number;
@@ -132,7 +133,7 @@ export class MigrationInitializer {
     /**
      * Write bundle to output files
      */
-    private async writeBundleToFiles(bundle: any, outputDir: string, preserveExisting = false): Promise<void> {
+    private async writeBundleToFiles(bundle: MigrationBundle, outputDir: string, preserveExisting = false): Promise<void> {
         await fs.mkdir(outputDir, { recursive: true });
 
         // 1. Write workflow configuration
@@ -199,7 +200,7 @@ export class MigrationInitializer {
 
     private generateHandleK8sResourcesScript(
         entries: { file: string; kind: string; name: string; category: string; hasStatus: boolean }[],
-        allItems: any[],
+        allItems: MigrationBundle["customMigrationResources"]["items"],
         preserveExisting = false,
     ): string {
         const lines: string[] = [
@@ -214,7 +215,7 @@ export class MigrationInitializer {
         // Approval gate label cleanup (delete by label before individual creates)
         const gateEntries = entries.filter(e => e.category === 'approvalgate');
         if (gateEntries.length > 0 && !preserveExisting) {
-            const firstGate = allItems.find((item: any) => item.kind === 'ApprovalGate');
+            const firstGate = allItems.find(item => item.kind === 'ApprovalGate');
             const labelKey = MigrationInitializer.APPROVAL_GATE_LABEL_KEY;
             const labelValue = firstGate?.metadata?.labels?.[labelKey];
             if (labelValue) {
@@ -234,7 +235,7 @@ export class MigrationInitializer {
         lines.push('');
 
         for (const entry of entries) {
-            const statusItem = allItems.find((item: any) =>
+            const statusItem = allItems.find(item =>
                 item.kind === entry.kind && item.metadata.name === entry.name);
             const statusPatchCmd = entry.hasStatus && statusItem?.status
                 ? this.makeStatusPatchCommand(statusItem)
@@ -259,7 +260,7 @@ export class MigrationInitializer {
                 if (statusPatchCmd) lines.push(`    ${statusPatchCmd}`);
                 lines.push(`    echo "RESULT ${entry.kind} ${entry.name} CREATED"`);
                 lines.push(`  elif grep -q 'AlreadyExists' "$err_file"; then`);
-                if (preserveExisting && entry.category === 'approvalgate') {
+                if (preserveExisting && statusItem?.kind === 'ApprovalGate') {
                     // Resubmission may rename the root workflow; keep its existing gate discoverable without resetting approval.
                     const patch = JSON.stringify({metadata: {labels: statusItem.metadata.labels}}).replace(/'/g, "'\\''");
                     lines.push(`    kubectl patch approvalgates.${MigrationInitializer.CRD_GROUP}/${entry.name} --type=merge -p '${patch}'`);
@@ -435,13 +436,13 @@ export class MigrationInitializer {
         };
     }
 
-    private makeApprovalGateResource(nameParts: string[], labels?: Record<string, string>) {
+    private makeApprovalGateResource(nameParts: string[], labels: Record<string, string>) {
         return {
             apiVersion: MigrationInitializer.CRD_API_VERSION,
-            kind: 'ApprovalGate',
+            kind: 'ApprovalGate' as const,
             metadata: {
                 name: nameParts.join('.').toLowerCase(),
-                ...(labels && Object.keys(labels).length > 0 && { labels }),
+                labels,
             },
             spec: {},
             status: { phase: 'Created' }
@@ -474,7 +475,7 @@ export class MigrationInitializer {
             }
             return merged;
         };
-        const items: any[] = [];
+        const items = [];
         if (workflows.requireBeginApproval) {
             items.push(this.makeApprovalGateResource(
                 ['begin'],
@@ -487,7 +488,7 @@ export class MigrationInitializer {
 
         items.push({
             apiVersion: CRD_API_VERSION,
-            kind: 'MigrationRun',
+            kind: 'MigrationRun' as const,
             metadata: {
                 name: migrationRun.name,
                 labels: {
@@ -523,7 +524,7 @@ export class MigrationInitializer {
         for (const kafkaCluster of (workflows.kafkaClusters ?? []) as KafkaClusterConfig[]) {
             items.push({
                 apiVersion: CRD_API_VERSION,
-                kind: 'KafkaCluster',
+                kind: 'KafkaCluster' as const,
                 metadata: {
                     name: kafkaCluster.name,
                     labels: {
@@ -556,7 +557,7 @@ export class MigrationInitializer {
             // CapturedTraffic: topic/stream contract
             items.push({
                 apiVersion: CRD_API_VERSION,
-                kind: 'CapturedTraffic',
+                kind: 'CapturedTraffic' as const,
                 metadata: {
                     name: topicCrName,
                     labels: {
@@ -572,7 +573,7 @@ export class MigrationInitializer {
             // CaptureProxy: proxy deployment contract
             items.push({
                 apiVersion: CRD_API_VERSION,
-                kind: 'CaptureProxy',
+                kind: 'CaptureProxy' as const,
                 metadata: {
                     name: proxy.name,
                     labels: {
@@ -625,7 +626,7 @@ export class MigrationInitializer {
 
             items.push({
                 apiVersion: CRD_API_VERSION,
-                kind: 'CapturedTraffic',
+                kind: 'CapturedTraffic' as const,
                 metadata: {
                     name: topicCrName,
                     labels: {
@@ -653,7 +654,7 @@ export class MigrationInitializer {
             for (const item of snapshot.createSnapshotConfig as SnapshotItemConfig[]) {
                 items.push({
                     apiVersion: CRD_API_VERSION,
-                    kind: 'DataSnapshot',
+                    kind: 'DataSnapshot' as const,
                     metadata: {
                         name: this.makeCrdName(snapshot.sourceConfig.label, item.label),
                         labels: {
@@ -687,7 +688,7 @@ export class MigrationInitializer {
             const snapshotMigrationName = migration.resourceName;
             items.push({
                 apiVersion: CRD_API_VERSION,
-                kind: 'SnapshotMigration',
+                kind: 'SnapshotMigration' as const,
                 metadata: {
                     name: snapshotMigrationName,
                     labels: {
@@ -735,7 +736,7 @@ export class MigrationInitializer {
         for (const replay of (workflows.trafficReplays ?? []) as ReplayConfig[]) {
             items.push({
                 apiVersion: CRD_API_VERSION,
-                kind: 'TrafficReplay',
+                kind: 'TrafficReplay' as const,
                 metadata: {
                     name: replay.name,
                     labels: {

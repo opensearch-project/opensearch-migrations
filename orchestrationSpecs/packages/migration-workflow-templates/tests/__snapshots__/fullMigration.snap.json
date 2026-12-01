@@ -2039,7 +2039,7 @@
         "inputs": {
           "parameters": [
             {
-              "name": "sequencePlan"
+              "name": "sequenceName"
             },
             {
               "name": "roundTemplate",
@@ -2094,7 +2094,7 @@
             },
             {
               "name": "SEQUENCE_NAME",
-              "value": "{{=fromJSON(inputs.parameters.sequencePlan)['name']}}"
+              "value": "{{inputs.parameters.sequenceName}}"
             },
             {
               "name": "ROUND_TEMPLATE",
@@ -2495,149 +2495,6 @@
         }
       },
       {
-        "name": "runconfiguredreplay",
-        "inputs": {
-          "parameters": [
-            {
-              "name": "replayConfig"
-            },
-            {
-              "name": "imageCaptureProxyLocation"
-            },
-            {
-              "name": "imageCaptureProxyPullPolicy"
-            },
-            {
-              "name": "imageTrafficReplayerLocation"
-            },
-            {
-              "name": "imageTrafficReplayerPullPolicy"
-            },
-            {
-              "name": "imageReindexFromSnapshotLocation"
-            },
-            {
-              "name": "imageReindexFromSnapshotPullPolicy"
-            },
-            {
-              "name": "imageMigrationConsoleLocation"
-            },
-            {
-              "name": "imageMigrationConsolePullPolicy"
-            },
-            {
-              "name": "imageCoordinatorClusterLocation"
-            },
-            {
-              "name": "imageCoordinatorClusterPullPolicy"
-            }
-          ]
-        },
-        "steps": [
-          [
-            {
-              "template": "runsinglereplay",
-              "arguments": {
-                "parameters": [
-                  {
-                    "name": "imageMigrationConsoleLocation",
-                    "value": "{{inputs.parameters.imageMigrationConsoleLocation}}"
-                  },
-                  {
-                    "name": "imageMigrationConsolePullPolicy",
-                    "value": "{{inputs.parameters.imageMigrationConsolePullPolicy}}"
-                  },
-                  {
-                    "name": "imageTrafficReplayerLocation",
-                    "value": "{{inputs.parameters.imageTrafficReplayerLocation}}"
-                  },
-                  {
-                    "name": "imageTrafficReplayerPullPolicy",
-                    "value": "{{inputs.parameters.imageTrafficReplayerPullPolicy}}"
-                  },
-                  {
-                    "name": "name",
-                    "value": "{{=fromJSON(inputs.parameters.replayConfig)['name']}}"
-                  },
-                  {
-                    "name": "resourceName",
-                    "value": "{{=fromJSON(inputs.parameters.replayConfig)['name']}}"
-                  },
-                  {
-                    "name": "resourceUid",
-                    "value": "{{=fromJSON(inputs.parameters.replayConfig)['resourceUid']}}"
-                  },
-                  {
-                    "name": "configChecksum",
-                    "value": "{{=fromJSON(inputs.parameters.replayConfig)['configChecksum']}}"
-                  },
-                  {
-                    "name": "dependsOn",
-                    "value": "{{=toJSON(fromJSON(inputs.parameters.replayConfig)['dependsOn'])}}"
-                  },
-                  {
-                    "name": "dependsOnSnapshotMigrations",
-                    "value": "{{=toJSON(fromJSON(inputs.parameters.replayConfig)['dependsOnSnapshotMigrations'])}}"
-                  },
-                  {
-                    "name": "kafkaConfig",
-                    "value": "{{=toJSON(fromJSON(inputs.parameters.replayConfig)['kafkaConfig'])}}"
-                  },
-                  {
-                    "name": "kafkaClusterName",
-                    "value": "{{=fromJSON(inputs.parameters.replayConfig)['kafkaClusterName']}}"
-                  },
-                  {
-                    "name": "sourceLabel",
-                    "value": "{{=fromJSON(inputs.parameters.replayConfig)['sourceLabel']}}"
-                  },
-                  {
-                    "name": "fromCapturedTraffic",
-                    "value": "{{=fromJSON(inputs.parameters.replayConfig)['fromCapturedTraffic']}}"
-                  },
-                  {
-                    "name": "fromCapturedTrafficSourceKind",
-                    "value": "{{=fromJSON(inputs.parameters.replayConfig)['fromCapturedTrafficSourceKind']}}"
-                  },
-                  {
-                    "name": "fromCapturedTrafficConfigChecksum",
-                    "value": "{{=fromJSON(inputs.parameters.replayConfig)['fromCapturedTrafficConfigChecksum']}}"
-                  },
-                  {
-                    "name": "targetConfig",
-                    "value": "{{=toJSON(fromJSON(inputs.parameters.replayConfig)['toTarget'])}}"
-                  },
-                  {
-                    "name": "targetConnectionIdentity",
-                    "value": "{{=toJSON(fromJSON(inputs.parameters.replayConfig)['targetConnectionIdentity'])}}"
-                  },
-                  {
-                    "name": "replayerOptions",
-                    "value": "{{=toJSON(fromJSON(inputs.parameters.replayConfig)['replayerConfig'])}}"
-                  },
-                  {
-                    "name": "useLocalStack",
-                    "value": "{{=sprig.dig('replayerConfig', 'useLocalStack', false, fromJSON(inputs.parameters.replayConfig))}}"
-                  },
-                  {
-                    "name": "groupName_view",
-                    "value": "{{=fromJSON(inputs.parameters.replayConfig)['fromCapturedTraffic']+' → '+sprig.dig('toTarget', 'label', '', fromJSON(inputs.parameters.replayConfig))}}"
-                  },
-                  {
-                    "name": "sortOrder_view",
-                    "value": "5"
-                  }
-                ]
-              },
-              "name": "replay"
-            }
-          ]
-        ],
-        "outputs": {
-          "parameters": []
-        }
-      },
-      {
         "name": "runsnapshotsequenceandreplays",
         "inputs": {
           "parameters": [
@@ -2645,7 +2502,10 @@
               "name": "config"
             },
             {
-              "name": "sequencePlan"
+              "name": "sequenceName"
+            },
+            {
+              "name": "replayIndices"
             },
             {
               "name": "uniqueRunNonce",
@@ -2691,8 +2551,8 @@
               "arguments": {
                 "parameters": [
                   {
-                    "name": "sequencePlan",
-                    "value": "{{inputs.parameters.sequencePlan}}"
+                    "name": "sequenceName",
+                    "value": "{{inputs.parameters.sequenceName}}"
                   },
                   {
                     "name": "uniqueRunNonce",
@@ -2745,17 +2605,17 @@
           ],
           [
             {
-              "template": "runconfiguredreplay",
-              "withParam": "{{=sprig.dig('replayIndices', [], fromJSON(inputs.parameters.sequencePlan))}}",
+              "template": "runsinglereplay",
+              "withParam": "{{inputs.parameters.replayIndices}}",
               "arguments": {
                 "parameters": [
                   {
-                    "name": "imageCaptureProxyLocation",
-                    "value": "{{inputs.parameters.imageCaptureProxyLocation}}"
+                    "name": "imageMigrationConsoleLocation",
+                    "value": "{{inputs.parameters.imageMigrationConsoleLocation}}"
                   },
                   {
-                    "name": "imageCaptureProxyPullPolicy",
-                    "value": "{{inputs.parameters.imageCaptureProxyPullPolicy}}"
+                    "name": "imageMigrationConsolePullPolicy",
+                    "value": "{{inputs.parameters.imageMigrationConsolePullPolicy}}"
                   },
                   {
                     "name": "imageTrafficReplayerLocation",
@@ -2766,32 +2626,84 @@
                     "value": "{{inputs.parameters.imageTrafficReplayerPullPolicy}}"
                   },
                   {
-                    "name": "imageReindexFromSnapshotLocation",
-                    "value": "{{inputs.parameters.imageReindexFromSnapshotLocation}}"
+                    "name": "name",
+                    "value": "{{=jsonpath(toJSON(sprig.omit(fromJSON(inputs.parameters.config)['trafficReplays'][asInt(item)], 'snapshotSequenceName')), '$.name')}}"
                   },
                   {
-                    "name": "imageReindexFromSnapshotPullPolicy",
-                    "value": "{{inputs.parameters.imageReindexFromSnapshotPullPolicy}}"
+                    "name": "sourceLabel",
+                    "value": "{{=jsonpath(toJSON(sprig.omit(fromJSON(inputs.parameters.config)['trafficReplays'][asInt(item)], 'snapshotSequenceName')), '$.sourceLabel')}}"
                   },
                   {
-                    "name": "imageMigrationConsoleLocation",
-                    "value": "{{inputs.parameters.imageMigrationConsoleLocation}}"
+                    "name": "dependsOn",
+                    "value": "{{=jsonpath(toJSON(sprig.omit(fromJSON(inputs.parameters.config)['trafficReplays'][asInt(item)], 'snapshotSequenceName')), '$.dependsOn')}}"
                   },
                   {
-                    "name": "imageMigrationConsolePullPolicy",
-                    "value": "{{inputs.parameters.imageMigrationConsolePullPolicy}}"
+                    "name": "dependsOnSnapshotMigrations",
+                    "value": "{{=jsonpath(toJSON(sprig.omit(fromJSON(inputs.parameters.config)['trafficReplays'][asInt(item)], 'snapshotSequenceName')), '$.dependsOnSnapshotMigrations')}}"
                   },
                   {
-                    "name": "imageCoordinatorClusterLocation",
-                    "value": "{{inputs.parameters.imageCoordinatorClusterLocation}}"
+                    "name": "fromCapturedTraffic",
+                    "value": "{{=jsonpath(toJSON(sprig.omit(fromJSON(inputs.parameters.config)['trafficReplays'][asInt(item)], 'snapshotSequenceName')), '$.fromCapturedTraffic')}}"
                   },
                   {
-                    "name": "imageCoordinatorClusterPullPolicy",
-                    "value": "{{inputs.parameters.imageCoordinatorClusterPullPolicy}}"
+                    "name": "fromCapturedTrafficSourceKind",
+                    "value": "{{=jsonpath(toJSON(sprig.omit(fromJSON(inputs.parameters.config)['trafficReplays'][asInt(item)], 'snapshotSequenceName')), '$.fromCapturedTrafficSourceKind')}}"
                   },
                   {
-                    "name": "replayConfig",
-                    "value": "{{=toJSON(fromJSON(inputs.parameters.config)['trafficReplays'][asInt(item)])}}"
+                    "name": "fromCapturedTrafficConfigChecksum",
+                    "value": "{{=jsonpath(toJSON(sprig.omit(fromJSON(inputs.parameters.config)['trafficReplays'][asInt(item)], 'snapshotSequenceName')), '$.fromCapturedTrafficConfigChecksum')}}"
+                  },
+                  {
+                    "name": "kafkaClusterName",
+                    "value": "{{=jsonpath(toJSON(sprig.omit(fromJSON(inputs.parameters.config)['trafficReplays'][asInt(item)], 'snapshotSequenceName')), '$.kafkaClusterName')}}"
+                  },
+                  {
+                    "name": "kafkaConfig",
+                    "value": "{{=jsonpath(toJSON(sprig.omit(fromJSON(inputs.parameters.config)['trafficReplays'][asInt(item)], 'snapshotSequenceName')), '$.kafkaConfig')}}"
+                  },
+                  {
+                    "name": "replayerConfig",
+                    "value": "{{=jsonpath(toJSON(sprig.omit(fromJSON(inputs.parameters.config)['trafficReplays'][asInt(item)], 'snapshotSequenceName')), '$.replayerConfig')}}"
+                  },
+                  {
+                    "name": "toTarget",
+                    "value": "{{=jsonpath(toJSON(sprig.omit(fromJSON(inputs.parameters.config)['trafficReplays'][asInt(item)], 'snapshotSequenceName')), '$.toTarget')}}"
+                  },
+                  {
+                    "name": "targetConnectionIdentity",
+                    "value": "{{=jsonpath(toJSON(sprig.omit(fromJSON(inputs.parameters.config)['trafficReplays'][asInt(item)], 'snapshotSequenceName')), '$.targetConnectionIdentity')}}"
+                  },
+                  {
+                    "name": "configChecksum",
+                    "value": "{{=jsonpath(toJSON(sprig.omit(fromJSON(inputs.parameters.config)['trafficReplays'][asInt(item)], 'snapshotSequenceName')), '$.configChecksum')}}"
+                  },
+                  {
+                    "name": "resourceUid",
+                    "value": "{{=jsonpath(toJSON(sprig.omit(fromJSON(inputs.parameters.config)['trafficReplays'][asInt(item)], 'snapshotSequenceName')), '$.resourceUid')}}"
+                  },
+                  {
+                    "name": "targetConfig",
+                    "value": "{{=toJSON(fromJSON(inputs.parameters.config)['trafficReplays'][asInt(item)]['toTarget'])}}"
+                  },
+                  {
+                    "name": "replayerOptions",
+                    "value": "{{=toJSON(fromJSON(inputs.parameters.config)['trafficReplays'][asInt(item)]['replayerConfig'])}}"
+                  },
+                  {
+                    "name": "resourceName",
+                    "value": "{{=fromJSON(inputs.parameters.config)['trafficReplays'][asInt(item)]['name']}}"
+                  },
+                  {
+                    "name": "useLocalStack",
+                    "value": "{{=sprig.dig('replayerConfig', 'useLocalStack', false, fromJSON(inputs.parameters.config)['trafficReplays'][asInt(item)])}}"
+                  },
+                  {
+                    "name": "groupName_view",
+                    "value": "{{=fromJSON(inputs.parameters.config)['trafficReplays'][asInt(item)]['fromCapturedTraffic']+' → '+sprig.dig('toTarget', 'label', '', fromJSON(inputs.parameters.config)['trafficReplays'][asInt(item)])}}"
+                  },
+                  {
+                    "name": "sortOrder_view",
+                    "value": "5"
                   }
                 ]
               },
@@ -3329,25 +3241,29 @@
                     "value": "{{inputs.parameters.imageCoordinatorClusterPullPolicy}}"
                   },
                   {
-                    "name": "sequencePlan",
-                    "value": "{{item}}"
+                    "name": "sequenceName",
+                    "value": "{{=item['name']}}"
+                  },
+                  {
+                    "name": "replayIndices",
+                    "value": "{{=sprig.dig('replayIndices', toJSON([]), item)}}"
                   }
                 ]
               },
               "name": "performSnapshotSequence"
             },
             {
-              "template": "runconfiguredreplay",
+              "template": "runsinglereplay",
               "withParam": "{{=filter(fromJSON(inputs.parameters.config)['trafficReplays'], { !('snapshotSequenceName' in #) })}}",
               "arguments": {
                 "parameters": [
                   {
-                    "name": "imageCaptureProxyLocation",
-                    "value": "{{inputs.parameters.imageCaptureProxyLocation}}"
+                    "name": "imageMigrationConsoleLocation",
+                    "value": "{{inputs.parameters.imageMigrationConsoleLocation}}"
                   },
                   {
-                    "name": "imageCaptureProxyPullPolicy",
-                    "value": "{{inputs.parameters.imageCaptureProxyPullPolicy}}"
+                    "name": "imageMigrationConsolePullPolicy",
+                    "value": "{{inputs.parameters.imageMigrationConsolePullPolicy}}"
                   },
                   {
                     "name": "imageTrafficReplayerLocation",
@@ -3358,32 +3274,84 @@
                     "value": "{{inputs.parameters.imageTrafficReplayerPullPolicy}}"
                   },
                   {
-                    "name": "imageReindexFromSnapshotLocation",
-                    "value": "{{inputs.parameters.imageReindexFromSnapshotLocation}}"
+                    "name": "name",
+                    "value": "{{=jsonpath(toJSON(sprig.omit(item, 'snapshotSequenceName')), '$.name')}}"
                   },
                   {
-                    "name": "imageReindexFromSnapshotPullPolicy",
-                    "value": "{{inputs.parameters.imageReindexFromSnapshotPullPolicy}}"
+                    "name": "sourceLabel",
+                    "value": "{{=jsonpath(toJSON(sprig.omit(item, 'snapshotSequenceName')), '$.sourceLabel')}}"
                   },
                   {
-                    "name": "imageMigrationConsoleLocation",
-                    "value": "{{inputs.parameters.imageMigrationConsoleLocation}}"
+                    "name": "dependsOn",
+                    "value": "{{=jsonpath(toJSON(sprig.omit(item, 'snapshotSequenceName')), '$.dependsOn')}}"
                   },
                   {
-                    "name": "imageMigrationConsolePullPolicy",
-                    "value": "{{inputs.parameters.imageMigrationConsolePullPolicy}}"
+                    "name": "dependsOnSnapshotMigrations",
+                    "value": "{{=jsonpath(toJSON(sprig.omit(item, 'snapshotSequenceName')), '$.dependsOnSnapshotMigrations')}}"
                   },
                   {
-                    "name": "imageCoordinatorClusterLocation",
-                    "value": "{{inputs.parameters.imageCoordinatorClusterLocation}}"
+                    "name": "fromCapturedTraffic",
+                    "value": "{{=jsonpath(toJSON(sprig.omit(item, 'snapshotSequenceName')), '$.fromCapturedTraffic')}}"
                   },
                   {
-                    "name": "imageCoordinatorClusterPullPolicy",
-                    "value": "{{inputs.parameters.imageCoordinatorClusterPullPolicy}}"
+                    "name": "fromCapturedTrafficSourceKind",
+                    "value": "{{=jsonpath(toJSON(sprig.omit(item, 'snapshotSequenceName')), '$.fromCapturedTrafficSourceKind')}}"
                   },
                   {
-                    "name": "replayConfig",
-                    "value": "{{item}}"
+                    "name": "fromCapturedTrafficConfigChecksum",
+                    "value": "{{=jsonpath(toJSON(sprig.omit(item, 'snapshotSequenceName')), '$.fromCapturedTrafficConfigChecksum')}}"
+                  },
+                  {
+                    "name": "kafkaClusterName",
+                    "value": "{{=jsonpath(toJSON(sprig.omit(item, 'snapshotSequenceName')), '$.kafkaClusterName')}}"
+                  },
+                  {
+                    "name": "kafkaConfig",
+                    "value": "{{=jsonpath(toJSON(sprig.omit(item, 'snapshotSequenceName')), '$.kafkaConfig')}}"
+                  },
+                  {
+                    "name": "replayerConfig",
+                    "value": "{{=jsonpath(toJSON(sprig.omit(item, 'snapshotSequenceName')), '$.replayerConfig')}}"
+                  },
+                  {
+                    "name": "toTarget",
+                    "value": "{{=jsonpath(toJSON(sprig.omit(item, 'snapshotSequenceName')), '$.toTarget')}}"
+                  },
+                  {
+                    "name": "targetConnectionIdentity",
+                    "value": "{{=jsonpath(toJSON(sprig.omit(item, 'snapshotSequenceName')), '$.targetConnectionIdentity')}}"
+                  },
+                  {
+                    "name": "configChecksum",
+                    "value": "{{=jsonpath(toJSON(sprig.omit(item, 'snapshotSequenceName')), '$.configChecksum')}}"
+                  },
+                  {
+                    "name": "resourceUid",
+                    "value": "{{=jsonpath(toJSON(sprig.omit(item, 'snapshotSequenceName')), '$.resourceUid')}}"
+                  },
+                  {
+                    "name": "targetConfig",
+                    "value": "{{=item['toTarget']}}"
+                  },
+                  {
+                    "name": "replayerOptions",
+                    "value": "{{=item['replayerConfig']}}"
+                  },
+                  {
+                    "name": "resourceName",
+                    "value": "{{=item['name']}}"
+                  },
+                  {
+                    "name": "useLocalStack",
+                    "value": "{{=sprig.dig('useLocalStack', false, fromJSON(item['replayerConfig']))}}"
+                  },
+                  {
+                    "name": "groupName_view",
+                    "value": "{{=item['fromCapturedTraffic']+' → '+sprig.dig('label', '', fromJSON(item['toTarget']))}}"
+                  },
+                  {
+                    "name": "sortOrder_view",
+                    "value": "5"
                   }
                 ]
               },

@@ -273,6 +273,7 @@ public class LuceneSnapshotSource implements DocumentSource {
                 : readRegularDocuments(entry, partition, startingPosition);
         }
         if (entry == null) {
+            snapshotCounts.put(partition, new SnapshotDocumentCounts(0, 0, 0));
             return deltaMode == DeltaMode.UPDATES_ONLY ? Flux.empty()
                 : readRegularDocuments(previousEntry, partition, startingPosition)
                     .map(doc -> new Document(doc.id(), null, Document.Operation.DELETE,
@@ -301,7 +302,8 @@ public class LuceneSnapshotSource implements DocumentSource {
             ? sourcelessMappingContextProvider.apply(esPartition.indexName())
             : null;
         return extractor.readDocuments(entry, workDir, Math.toIntExact(startingPosition), mappingContext, useRecoverySource,
-                count -> snapshotCounts.put(partition, count))
+                // Preserve the known zero current count when reading deletions from a removed index.
+                count -> snapshotCounts.putIfAbsent(partition, count))
             .map(luceneAdapter::fromLucene);
     }
 

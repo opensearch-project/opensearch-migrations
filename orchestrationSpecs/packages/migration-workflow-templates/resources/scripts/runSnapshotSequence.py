@@ -37,8 +37,9 @@ def kubectl(*args, input_data=None):
         time.sleep(2 ** attempt)
 
 
-def get_resource(kind, name):
-    result = kubectl("get", kind, name, "--ignore-not-found", "-o", "json")
+def get_resource(kind, name, ignore_missing=True):
+    options = ["--ignore-not-found"] if ignore_missing else []
+    result = kubectl("get", kind, name, *options, "-o", "json")
     return json.loads(result) if result else None
 
 
@@ -162,7 +163,7 @@ def materialize(plan, run, parent, global_args):
                    "materializeBackfillRound", "--output-dir", output]
         result = subprocess.run(command, text=True, input=json.dumps(request))
         if result.returncode:
-            raise SystemExit(result.returncode)
+            raise SystemExit(75 if result.returncode < 0 else result.returncode)
         check_parent(parent)
         subprocess.run(["sh", f"{output}/handleK8sResources.sh"], check=True)
         config_path = f"{output}/workflowMigration.config.yaml"
@@ -172,14 +173,35 @@ def materialize(plan, run, parent, global_args):
 
 
 def evaluate_repeat(plan, migration, run):
-    env = dict(os.environ, RESOURCE_NAME=migration["resourceName"], RESOURCE_UID=migration["resourceUid"],
-               CONFIG_CHECKSUM=migration["configChecksum"], REPEAT_POLICY=json.dumps(plan["repeat"]),
-               SNAPSHOT_RESOURCE_NAME=migration["snapshotNameResolution"]["dataSnapshotResourceName"],
-               RUN_NUMBER=str(run))
-    result = subprocess.run(["bash", Path(env["WORKFLOW_SCRIPTS_ROOT"]) / "evaluateBackfillRepeat.sh"], env=env)
-    if result.returncode:
-        raise SystemExit(result.returncode)
-    return Path("/tmp/backfill-repeat-action").read_text().strip()
+    for attempt in range(5):
+        request = {
+            "migration": get_resource("snapshotmigration", migration["resourceName"], ignore_missing=False),
+            "snapshot": get_resource("datasnapshot",
+                                     migration["snapshotNameResolution"]["dataSnapshotResourceName"],
+                                     ignore_missing=False),
+            "policy": plan["repeat"], "run": run,
+            "resourceUid": migration["resourceUid"], "configChecksum": migration["configChecksum"],
+        }
+        result = subprocess.run(
+            ["node", str(Path(os.environ.get("CONFIG_PROCESSOR_DIR", "/root/configProcessor")) / "index.js"),
+             "evaluateBackfillRepeat"], input=json.dumps(request), text=True, stdout=subprocess.PIPE)
+        if result.returncode:
+            raise SystemExit(75 if result.returncode < 0 else result.returncode)
+        evaluation = json.loads(result.stdout)
+        try:
+            kubectl("patch", "snapshotmigration", migration["resourceName"], "--subresource=status",
+                    "--type=json", "-p", json.dumps(evaluation["patch"]))
+            break
+        except subprocess.CalledProcessError:
+            if attempt == 4:
+                raise
+            # Re-evaluate against fresh UID/checksum/resourceVersion after a concurrent update.
+            time.sleep(1)
+    print(json.dumps(evaluation["decision"]), flush=True)
+    action = evaluation["decision"]["action"]
+    if action == "fail":
+        raise SystemExit("Backfill run limit reached before the snapshot lag target was met.")
+    return action
 
 
 def main():
@@ -214,8 +236,7 @@ def main():
     common = json.loads(os.environ["ROUND_PARAMETERS"])
     global_args = json.loads(os.environ["WORKFLOW_PARAMETERS"])
     baseline = config["snapshotMigrations"][plan["steps"][0]["migrationIndex"]]
-    state = checkpoint(baseline)
-    run = state["run"]
+    run = checkpoint(baseline)["run"]
     while True:
         check_parent(parent)
         if "materializationConfig" in plan:
@@ -227,23 +248,17 @@ def main():
             "dataSnapshotResourceName")
         if predecessor and not get_resource("datasnapshot", predecessor):
             raise RuntimeError(f"Previous snapshot resource {predecessor} is missing; reset from the sequence baseline")
-        completed = (state.get("completed") and state.get("currentMigrationUid") == migration["resourceUid"] and
-                     state.get("currentConfigChecksum") == migration["configChecksum"])
-        state = {"run": run, "currentMigrationName": migration["resourceName"],
-                 "currentMigrationUid": migration["resourceUid"],
-                 "currentConfigChecksum": migration["configChecksum"],
-                 "currentSnapshotName": migration["snapshotNameResolution"].get("dataSnapshotResourceName", ""),
-                 "completed": bool(completed)}
-        checkpoint(baseline, state)
+        current = get_resource("snapshotmigration", migration["resourceName"])
+        completed = (current and current["metadata"]["uid"] == migration["resourceUid"] and
+                     current.get("status", {}).get("configChecksum") == migration["configChecksum"] and
+                     current.get("status", {}).get("sequenceCompletionChecksum") == migration["configChecksum"])
+        checkpoint(baseline, {"run": run})
         child = round_manifest(parent, plan, round_config, round_step, migration, run, common, global_args)
-        if not completed:
+        # A child can persist completion before its workflow terminates. Do not skip its final outcome.
+        if owned_child(child) or not completed:
             wait_for_round(parent, child)
-            state["completed"] = True
-            checkpoint(baseline, state)
         action = evaluate_repeat(plan, migration, run) if "repeat" in plan else (
             "continue" if run < len(plan["steps"]) else "stop")
-        state["action"] = action
-        checkpoint(baseline, state)
         # Only completed workflows are pruned. Failed rounds remain available for diagnosis.
         if owned_child(child):
             kubectl("delete", "workflow", child["metadata"]["name"],
@@ -251,8 +266,6 @@ def main():
         if action == "stop":
             return
         run += 1
-        state = {"run": run}
-        checkpoint(baseline, state)
 
 
 if __name__ == "__main__":

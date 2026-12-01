@@ -115,9 +115,8 @@ def get_workflow_with_children(namespace, name):
 
 def workflow_pod_selector(namespace, name):
     """Include future rounds when the parent declares the shared pod label."""
-    workflow = get_workflow(namespace, name)
-    if workflow and has_snapshot_sequences(workflow):
-        label = 'migrations.opensearch.org/workflow'
-        if workflow.get('spec', {}).get('podMetadata', {}).get('labels', {}).get(label) == name:
-            return f"{label}={name}"
+    workflow = get_workflow(namespace, name) or {}
+    label = 'migrations.opensearch.org/workflow'
+    if workflow.get('spec', {}).get('podMetadata', {}).get('labels', {}).get(label) == name:
+        return f"{label}={name}"
     return f"workflows.argoproj.io/workflow={name}"

@@ -29,7 +29,7 @@ def workflows():
             'supervisor': {
                 'id': 'supervisor', 'type': 'Pod', 'displayName': 'backfill',
                 'boundaryID': 'migration', 'templateName': 'runsnapshotsequence',
-                'inputs': {'parameters': [{'name': 'sequencePlan', 'value': '{"name":"orders"}'}]},
+                'inputs': {'parameters': [{'name': 'sequenceName', 'value': 'orders'}]},
             },
         }},
     }
