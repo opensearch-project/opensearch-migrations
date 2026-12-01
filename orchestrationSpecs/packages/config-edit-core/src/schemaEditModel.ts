@@ -1,4 +1,5 @@
 import {
+    DUPLICATE_RESOURCE_IDENTITY_ISSUE,
     EffectiveDefaultHint,
     ExternalRefHint,
     FieldMeta,
@@ -8,10 +9,28 @@ import {
 } from "@opensearch-migrations/schemas/browser";
 
 export type EditNodeStatus = "ok" | "required" | "error" | "warning" | "changed" | "gated" | "blocked";
+export type EditDiagnosticCode = typeof DUPLICATE_RESOURCE_IDENTITY_ISSUE;
+
 export interface EditDiagnostic {
     severity: Exclude<EditNodeStatus, "ok" | "changed">;
     message: string;
     path?: string[];
+    code?: EditDiagnosticCode;
+}
+
+export interface EditNodeRename {
+    // "renameConfig" renames the configuration key at `path`; "set" writes the
+    // new name into the field at `path`, so the node keeps its edit target ID.
+    operation: "renameConfig" | "set";
+    path: string[];
+    currentName: string;
+    pattern?: string;
+    message?: string;
+    // Fixed text shown before the editable name, for names composed from other fields.
+    displayPrefix?: string;
+    // Names must be unique among entries that share this scope.
+    collisionScope?: string;
+    conflictingNames?: string[];
 }
 
 export type EditInputHint = UiHint & {
@@ -37,6 +56,12 @@ export interface EditNode {
     essential?: boolean;
     // A navigable effective configuration that is not authored in YAML yet.
     implicit?: boolean;
+    // The label is a user-chosen name, so editors display it exactly as written.
+    labelIsName?: boolean;
+    rename?: EditNodeRename;
+    // When this node is the editing scope, editors show its only child's
+    // contents in its place. Used by sections that wrap a single collection.
+    displayOnlyChildAsScope?: boolean;
     description?: string;
     required?: boolean;
     removable?: boolean;

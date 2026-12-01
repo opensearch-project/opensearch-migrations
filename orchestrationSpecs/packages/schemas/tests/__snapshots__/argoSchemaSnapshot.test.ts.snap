@@ -8476,7 +8476,8 @@ exports[`test schemas matches expected argo user matches expected 1`] = `
             "groupId": "group:Snapshot Migration:Backfill",
             "groupLabel": "Backfill",
             "groupOrder": 1,
-            "addControlId": "section:Snapshot Migration"
+            "addControlId": "section:Snapshot Migration",
+            "entriesInSection": true
           },
           "resource": {
             "kind": "SnapshotMigration",

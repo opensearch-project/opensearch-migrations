@@ -4553,6 +4553,12 @@ test("restores config-only source and target navigation while editing", async ()
       id: "edit:targetClusters.modern",
       path: ["targetClusters", "modern"],
       label: "modern",
+      labelIsName: true,
+      rename: {
+        operation: "renameConfig",
+        path: ["targetClusters", "modern"],
+        currentName: "modern",
+      },
       valueKind: "object",
       presence: "required",
       removable: true,

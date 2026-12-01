@@ -45,6 +45,7 @@ function renameOption(editTargetId: string): ResourceRenameOption {
     path: [...editTargetId.replace(/^edit:/, "").split("."), "slice"],
     placement: {
       collectionPath: "snapshotMigrationConfigs",
+      entryKey: "index" as const,
       groupId: "section:Snapshot Migration",
       groupLabel: "Snapshot Migration",
       nodeKind: "resource",

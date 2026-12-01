@@ -4,6 +4,8 @@ import type { EditNode } from "@opensearch-migrations/config-edit-core";
 export interface ResourceAddPlacement {
   addControlId?: string;
   collectionPath: string;
+  // Entries of a list are keyed by position even when the user names them.
+  entryKey: "name" | "index";
   groupId: string;
   groupLabel: string;
   nodeKind: "resource" | "config-definition";
@@ -93,10 +95,11 @@ export function resourceAddPlacement(
   const collection = node.inputHint?.resourceCollection;
   if (collection) {
     const { navigation, resource } = collection;
-    const directSectionPlacement = resource.plural === "snapshotmigrations";
+    const directSectionPlacement = navigation.entriesInSection === true;
     return {
       addControlId: navigation.addControlId ?? undefined,
       collectionPath: node.path.join("."),
+      entryKey: resource.identity.kind === "indexed-config" ? "index" : "name",
       groupId: directSectionPlacement
         ? navigation.sectionId
         : navigation.groupId,
@@ -114,6 +117,7 @@ export function resourceAddPlacement(
   if (!definition?.navigation.groupId) return null;
   return {
     collectionPath: node.path.join("."),
+    entryKey: "name",
     groupId: definition.navigation.groupId,
     groupLabel: definition.navigation.groupLabel,
     nodeKind: "config-definition",
@@ -127,9 +131,7 @@ export function pendingResourceAddition(
   name: string,
   index: number,
 ): PendingResourceAddition {
-  const namedArrayItem = option.placement.collectionPath
-    === "snapshotMigrationConfigs";
-  const targetKey = option.requiresName && !namedArrayItem
+  const targetKey = option.requiresName && option.placement.entryKey === "name"
     ? name
     : String(index);
   const editTargetId = `edit:${option.placement.collectionPath}.${targetKey}`;
@@ -203,7 +205,7 @@ export function resourceRenameCollisionProblem(
   ) {
     return "";
   }
-  return `Snapshot migration '${
+  return `${option.placement.resourceType} '${
     option.collisionScope
   }-${candidate}' is already configured. Choose another name.`;
 }

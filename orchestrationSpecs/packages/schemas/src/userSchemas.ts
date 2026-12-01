@@ -20,7 +20,13 @@ export interface ResourceNavigationHint {
     parentGroupLabel?: string;
     parentGroupOrder?: number;
     addControlId?: string;
+    // Entries are listed directly under the section instead of under the group.
+    entriesInSection?: boolean;
 }
+
+// Carried in a custom Zod issue's params so editors can recognize the issue
+// without matching its message text.
+export const DUPLICATE_RESOURCE_IDENTITY_ISSUE = "duplicate-resource-identity";
 export type ResourceIdentityHint =
     | {
         kind: 'named';
@@ -161,7 +167,10 @@ const TARGET_RESOURCE_COLLECTION = resourceCollection(
     'Target cluster',
 );
 const SNAPSHOT_MIGRATION_RESOURCE_COLLECTION = resourceCollection(
-    resourceNavigation('Snapshot Migration', 2, 'Backfill', 1, true),
+    {
+        ...resourceNavigation('Snapshot Migration', 2, 'Backfill', 1, true),
+        entriesInSection: true,
+    },
     'SnapshotMigration',
     'snapshotmigrations',
     'Snapshot migration',
@@ -3540,6 +3549,7 @@ const OVERALL_MIGRATION_CONFIG_OBJECT = //validateOptionalDefaultConsistency
                         code: z.ZodIssueCode.custom,
                         message: `Snapshot migration '${identityParts.join("-")}' is already configured at snapshotMigrationConfigs[${previousIndex}]. Choose a different name, source, target, or snapshot.`,
                         path: ['snapshotMigrationConfigs', i, 'slice'],
+                        params: {code: DUPLICATE_RESOURCE_IDENTITY_ISSUE},
                     });
                 } else {
                     migrationIdentityIndexes.set(identityKey, i);

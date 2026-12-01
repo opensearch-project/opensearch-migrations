@@ -38,6 +38,7 @@ import {
 
 import {
   configRemovalImpact as localConfigRemovalImpact,
+  DUPLICATE_RESOURCE_IDENTITY_ISSUE,
   type ConfigRemovalImpactEntry,
   type EditDiagnostic,
   type EditNode,
@@ -227,16 +228,9 @@ function editPathsOverlap(left: string[], right: string[]): boolean {
 
 
 function contentScope(scope: EditNode | null): EditNode | null {
-  if (scope?.id !== "edit:snapshotMigration") return scope;
+  if (!scope?.displayOnlyChildAsScope) return scope;
   const children = propertyChildren(scope);
-  const collection = children.length === 1 ? children[0] : null;
-  return (
-    collection?.valueKind === "array"
-    && collection.path.length === 1
-    && collection.path[0] === "snapshotMigrationConfigs"
-  )
-    ? collection
-    : scope;
+  return children.length === 1 ? children[0] : scope;
 }
 
 
@@ -340,152 +334,37 @@ function provisionalReferenceName(
 }
 
 
-function renameableConfigPath(path: readonly string[]): boolean {
-  if (
-    path.length === 2
-    && ["sourceClusters", "targetClusters"].includes(path[0])
-  ) {
-    return true;
-  }
-  if (
-    path.length === 3
-    && path[0] === "traffic"
-    && ["kafkaClusters", "proxies", "s3Sources", "replayers"]
-      .includes(path[1])
-  ) {
-    return true;
-  }
-  if (
-    path.length === 5
-    && path[0] === "traffic"
-    && path[1] === "kafkaClusters"
-    && path[3] === "topics"
-  ) {
-    return true;
-  }
-  return (
-    path.length === 5
-    && path[0] === "sourceClusters"
-    && path[2] === "snapshotInfo"
-    && ["repos", "snapshots", "backups"].includes(path[3])
-  );
-}
-
-
-const KUBERNETES_NAME_PATTERN =
-  String.raw`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`;
-const KUBERNETES_NAME_MESSAGE =
-  "Use a valid Kubernetes DNS name: lowercase letters, numbers, '-' or '.', starting and ending with an alphanumeric character.";
-
-
 function resourceRenameOptions(nodes: EditNode[]): ResourceRenameOption[] {
   const result: ResourceRenameOption[] = [];
   const visit = (node: EditNode) => {
     const placement = resourceAddPlacement(node);
-    const command = addCommand(node);
-    if (
-      placement
-      && placement.resourcePlural !== "snapshotmigrations"
-      && command?.command?.requiresName !== false
-    ) {
-      const collectionDepth = node.path.length;
-      propertyChildren(node).forEach((child) => {
-        if (
-          child.path.length !== collectionDepth + 1
-          || child.implicit === true
-        ) {
-          return;
-        }
-        const currentName = child.path.at(-1) ?? "";
-        const parentHint = hintRecord(node.inputHint);
-        const childValidation = hintRecord(child.validation);
-        const kubernetesBacked = (
-          child.path.length === 3 && child.path[0] === "traffic"
-        );
+    if (placement) {
+      propertyChildren(node).forEach((entry) => {
+        const rename = entry.rename;
+        if (!rename) return;
         result.push({
-          currentName,
-          editTargetId: child.id,
-          label: currentName,
-          path: child.path,
-          pattern: kubernetesBacked
-            ? KUBERNETES_NAME_PATTERN
-            : typeof parentHint.keyPattern === "string"
-              ? parentHint.keyPattern
-              : typeof childValidation.pattern === "string"
-                ? childValidation.pattern
-                : undefined,
+          collisionScope: rename.collisionScope,
+          conflictingNames: rename.conflictingNames,
+          currentName: rename.currentName,
+          editTargetStable: rename.operation === "set",
+          editTargetId: entry.id,
+          label: rename.displayPrefix
+            ? `${rename.displayPrefix}${rename.currentName || "<NAME>"}`
+            : rename.currentName,
+          labelPrefix: rename.displayPrefix,
+          operation: rename.operation,
+          path: rename.path,
+          pattern: rename.pattern,
           placement,
-          validationMessage: kubernetesBacked
-            ? KUBERNETES_NAME_MESSAGE
-            : typeof parentHint.message === "string"
-              ? parentHint.message
-              : typeof childValidation.message === "string"
-                ? childValidation.message
-                : undefined,
-        });
-      });
-    }
-    if (placement?.resourcePlural === "snapshotmigrations") {
-      propertyChildren(node).forEach((migration) => {
-        const migrationValue = hintRecord(migration.value);
-        const source = typeof migrationValue.fromSource === "string"
-          ? migrationValue.fromSource
-          : "";
-        const target = typeof migrationValue.toTarget === "string"
-          ? migrationValue.toTarget
-          : "";
-        const snapshot = typeof migrationValue.fromSnapshot === "string"
-          ? migrationValue.fromSnapshot
-          : "";
-        const currentName = typeof migrationValue.slice === "string"
-          ? migrationValue.slice
-          : "";
-        const sliceField = propertyChildren(migration).find(
-          (child) => child.path.at(-1) === "slice",
-        );
-        const validation = hintRecord(sliceField?.validation);
-        const collisionScope = source && target && snapshot
-          ? `${source}-${target}-${snapshot}`
-          : undefined;
-        const displayPrefix = `${
-          source || "<SOURCE>"
-        }-${target || "<TARGET>"}-${snapshot || "<SNAPSHOT>"}-`;
-        result.push({
-          collisionScope,
-          currentName,
-          editTargetStable: true,
-          editTargetId: migration.id,
-          label: `${displayPrefix}${currentName || "<NAME>"}`,
-          labelPrefix: displayPrefix,
-          operation: "set",
-          path: [...migration.path, "slice"],
-          pattern: typeof validation.pattern === "string"
-            ? validation.pattern
-            : KUBERNETES_NAME_PATTERN,
-          placement,
-          resourceNamePrefix: displayPrefix,
-          validationMessage: typeof validation.message === "string"
-            ? validation.message
-            : KUBERNETES_NAME_MESSAGE,
+          resourceNamePrefix: rename.displayPrefix,
+          validationMessage: rename.message,
         });
       });
     }
     propertyChildren(node).forEach(visit);
   };
   nodes.forEach(visit);
-  return result.map((option) => (
-    option.collisionScope
-      ? {
-          ...option,
-          conflictingNames: result.flatMap((candidate) => (
-            candidate.editTargetId !== option.editTargetId
-            && candidate.collisionScope === option.collisionScope
-              ? [candidate.currentName]
-              : []
-          )),
-        }
-      : option
-  ));
+  return result;
 }
 
 
@@ -504,11 +383,7 @@ function fieldName(node: EditNode, parent: EditNode | null = null): string {
   const prefix = node.label.split(":", 1)[0].replace(/^\+ Add /, "");
   if (
     node.valueKind === "command"
-    || renameableConfigPath(node.path)
-    || (
-      node.path.length === 2
-      && node.path[0] === "snapshotMigrationConfigs"
-    )
+    || node.labelIsName
     || (parent?.valueKind === "record" || parent?.valueKind === "array")
   ) {
     return prefix || node.path.at(-1) || "Configuration";
@@ -1600,21 +1475,9 @@ function ConfigPropertyRow({
   const addingCommand = commands.find(
     (candidate) => candidate.id === addingCommandId,
   ) ?? null;
-  const canRename = renameableConfigPath(node.path) && node.implicit !== true;
-  const renamePattern = (
-    node.path.length === 3 && node.path[0] === "traffic"
-      ? KUBERNETES_NAME_PATTERN
-      : typeof hintRecord(parent?.inputHint).keyPattern === "string"
-        ? String(hintRecord(parent?.inputHint).keyPattern)
-        : undefined
-  );
-  const renameMessage = (
-    node.path.length === 3 && node.path[0] === "traffic"
-      ? KUBERNETES_NAME_MESSAGE
-      : typeof hintRecord(parent?.inputHint).message === "string"
-        ? String(hintRecord(parent?.inputHint).message)
-        : undefined
-  );
+  const canRename = node.rename?.operation === "renameConfig";
+  const renamePattern = node.rename?.pattern;
+  const renameMessage = node.rename?.message;
   const renameValidationProblem = fieldValidationProblem(
     newName,
     renamePattern,
@@ -2190,8 +2053,8 @@ function ConfigPropertyRow({
                       pattern={renamePattern}
                       required
                       title={
-                        node.path.length === 3 && node.path[0] === "traffic"
-                          ? `${KUBERNETES_NAME_MESSAGE} Dependent workflow references will be updated.`
+                        renameMessage
+                          ? `${renameMessage} Dependent workflow references will be updated.`
                           : "Dependent workflow references will be updated."
                       }
                       value={newName}
@@ -2649,14 +2512,12 @@ export function ConfigEditor({
   );
   const titleRenameProblem = titleRenameValidationProblem
     || titleRenameCollisionProblem;
-  const titleIdentityProblem = useMemo(() => {
-    if (!scope?.path[0]?.startsWith("snapshotMigrationConfigs")) return "";
-    return (scope.diagnostics ?? [])
-      .find((diagnostic) => (
-        diagnostic.severity === "error"
-        && diagnostic.message.includes("already configured")
-      ))?.message ?? "";
-  }, [scope]);
+  const titleIdentityProblem = useMemo(() => (
+    (scope?.diagnostics ?? []).find((diagnostic) => (
+      diagnostic.severity === "error"
+      && diagnostic.code === DUPLICATE_RESOURCE_IDENTITY_ISSUE
+    ))?.message ?? ""
+  ), [scope]);
   const titleRenameFormRef = useEscapeCancel<HTMLFormElement>(
     () => setTitleRenaming(false),
     !titleRenaming,

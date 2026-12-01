@@ -1,3 +1,4 @@
+export {DUPLICATE_RESOURCE_IDENTITY_ISSUE} from "@opensearch-migrations/schemas/browser";
 export {
     annotateDraftChanges,
     applyEditOperation,
@@ -30,8 +31,10 @@ export type {
 export type {
     EditApplyResultV1,
     EditDiagnostic,
+    EditDiagnosticCode,
     EditInputHint,
     EditNode,
+    EditNodeRename,
     EditNodeStatus,
     EditOperation,
     EditStateV1,

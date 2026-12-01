@@ -14,9 +14,11 @@
 import {
     CLUSTER_CONFIG,
     CAPTURE_CONFIG,
+    DUPLICATE_RESOURCE_IDENTITY_ISSUE,
     ELASTICSEARCH_DYNAMIC_SNAPSHOT_CONFIG,
     ELASTICSEARCH_SNAPSHOT_INFO,
     ELASTICSEARCH_SNAPSHOT_NAME_CONFIG,
+    K8S_NAMING_PATTERN,
     KAFKA_CLUSTER_CONFIG,
     KAFKA_CLUSTERS_MAP,
     normalizeLegacySnapshotMigrationSlices,
@@ -58,8 +60,10 @@ import {validateInputAgainstUnifiedSchema} from "./unifiedSchemaValidator";
 import {
     EditApplyResultV1,
     EditDiagnostic,
+    EditDiagnosticCode,
     EditInputHint,
     EditNode,
+    EditNodeRename,
     EditOperation,
     EditStateV1,
     JsonSchema,
@@ -1011,7 +1015,7 @@ function workflowConfigurationNode(config: any, ctx: EditContext): EditNode {
 }
 
 function snapshotMigrationSectionNode(config: any, ctx: EditContext): EditNode {
-    return sectionNode(
+    const section = sectionNode(
         "edit:snapshotMigration",
         "Snapshot Migration",
         "Snapshot and backfill migration configuration.",
@@ -1019,6 +1023,8 @@ function snapshotMigrationSectionNode(config: any, ctx: EditContext): EditNode {
             snapshotMigrationGroupNode(config?.snapshotMigrationConfigs, ctx),
         ],
     );
+    section.displayOnlyChildAsScope = true;
+    return section;
 }
 
 function diagnosticPath(path: PropertyKey[]): string[] {
@@ -1031,6 +1037,13 @@ function messageSeverity(message: string): EditDiagnostic["severity"] {
         return "required";
     }
     return "error";
+}
+
+function zodIssueDiagnosticCode(issue: z.core.$ZodIssue): EditDiagnosticCode | undefined {
+    return issue.code === "custom"
+        && issue.params?.code === DUPLICATE_RESOURCE_IDENTITY_ISSUE
+        ? DUPLICATE_RESOURCE_IDENTITY_ISSUE
+        : undefined;
 }
 
 function zodIssueSeverity(issue: z.core.$ZodIssue): EditDiagnostic["severity"] {
@@ -1063,11 +1076,15 @@ export function validationFromError(error: unknown, config?: unknown): EditState
         return {
             valid: false,
             errors: issues.map(issue => `${issue.path.join(".")}: ${issue.message}`),
-            diagnostics: issues.map(issue => ({
-                severity: zodIssueSeverity(issue),
-                message: issue.message,
-                path: diagnosticPath(issue.path),
-            })),
+            diagnostics: issues.map(issue => {
+                const code = zodIssueDiagnosticCode(issue);
+                return {
+                    severity: zodIssueSeverity(issue),
+                    message: issue.message,
+                    path: diagnosticPath(issue.path),
+                    ...(code ? {code} : {}),
+                };
+            }),
         };
     }
     const message = error instanceof Error ? error.message : String(error);
@@ -1243,6 +1260,7 @@ export function buildEditStateFromObject(
         snapshotMigrationSectionNode(normalizedConfig, ctx),
         trafficGroupNode(normalizedConfig?.traffic, ctx),
     ];
+    annotateEntryNames(nodes);
     const validation = validationOverride ?? validationForConfig(normalizedConfig, options);
     applyValidationDiagnostics(nodes, validation.diagnostics ?? []);
     return {
@@ -1622,6 +1640,100 @@ function renameableConfigPath(path: string[]): boolean {
         && path[2] === "snapshotInfo"
         && ["repos", "snapshots"].includes(path[3])
     );
+}
+
+const KUBERNETES_NAME_MESSAGE =
+    "Use a valid Kubernetes DNS name: lowercase letters, numbers, '-' or '.', starting and ending with an alphanumeric character.";
+
+function hintString(hint: EditInputHint | undefined, key: string): string | undefined {
+    const value = (hint as Record<string, unknown> | undefined)?.[key];
+    return typeof value === "string" ? value : undefined;
+}
+
+// Traffic resources become Kubernetes objects, so their names must be valid
+// Kubernetes names regardless of the collection's own key pattern.
+function trafficResourcePath(path: string[]): boolean {
+    return path.length === 3 && path[0] === "traffic";
+}
+
+function recordEntryRename(entry: EditNode, collection: EditNode): EditNodeRename {
+    const kubernetesName = trafficResourcePath(entry.path);
+    const pattern = kubernetesName
+        ? K8S_NAMING_PATTERN.source
+        : hintString(collection.inputHint, "keyPattern") ?? entry.validation?.pattern;
+    const message = kubernetesName
+        ? KUBERNETES_NAME_MESSAGE
+        : hintString(collection.inputHint, "message") ?? entry.validation?.message;
+    return {
+        operation: "renameConfig",
+        path: [...entry.path],
+        currentName: entry.path[entry.path.length - 1] ?? "",
+        ...(pattern ? {pattern} : {}),
+        ...(message ? {message} : {}),
+    };
+}
+
+// A snapshot migration's name is "<source>-<target>-<snapshot>-<slice>". Only
+// the slice is edited directly, and it must be unique among migrations that
+// share the same source, target, and snapshot.
+function annotateSnapshotMigrationRenames(collection: EditNode): void {
+    const entries = (collection.children ?? [])
+        .filter(migration => migration.valueKind !== "command")
+        .map(migration => {
+            const value = isPlainObject(migration.value) ? migration.value : {};
+            const text = (key: string) => typeof value[key] === "string" ? value[key] as string : "";
+            const source = text("fromSource");
+            const target = text("toTarget");
+            const snapshot = text("fromSnapshot");
+            const rename: EditNodeRename = {
+                operation: "set",
+                path: [...migration.path, "slice"],
+                currentName: text("slice"),
+                pattern: K8S_NAMING_PATTERN.source,
+                message: KUBERNETES_NAME_MESSAGE,
+                displayPrefix: `${source || "<SOURCE>"}-${target || "<TARGET>"}-${snapshot || "<SNAPSHOT>"}-`,
+                ...(source && target && snapshot ? {collisionScope: `${source}-${target}-${snapshot}`} : {}),
+            };
+            return {migration, rename};
+        });
+    for (const {migration, rename} of entries) {
+        migration.rename = rename.collisionScope
+            ? {
+                ...rename,
+                conflictingNames: entries
+                    .filter(other => other.migration !== migration
+                        && other.rename.collisionScope === rename.collisionScope)
+                    .map(other => other.rename.currentName),
+            }
+            : rename;
+    }
+}
+
+function annotateEntryNames(nodes: EditNode[]): void {
+    const visit = (node: EditNode) => {
+        const children = node.children ?? [];
+        if (node.inputHint?.resourceCollection || node.inputHint?.definitionCollection) {
+            for (const child of children) {
+                if (child.valueKind !== "command") {
+                    child.labelIsName = true;
+                }
+            }
+        }
+        if (node.path.length === 1 && node.path[0] === "snapshotMigrationConfigs") {
+            annotateSnapshotMigrationRenames(node);
+        }
+        for (const child of children) {
+            if (
+                child.valueKind !== "command"
+                && child.implicit !== true
+                && renameableConfigPath(child.path)
+            ) {
+                child.rename = recordEntryRename(child, node);
+            }
+            visit(child);
+        }
+    };
+    nodes.forEach(visit);
 }
 
 function renameConfigKeyAtPath(config: any, path: string[], newName: string): void {

@@ -11,6 +11,7 @@ import {
 
 const snapshotPlacement = {
   collectionPath: "snapshotMigrationConfigs",
+  entryKey: "index" as const,
   groupId: "section:Snapshot Migration",
   groupLabel: "Snapshot Migration",
   nodeKind: "resource" as const,
@@ -31,10 +32,12 @@ test("places optimistic snapshot migrations directly under their section", () =>
           sectionLabel: "Snapshot Migration",
           groupId: "group:Snapshot Migration:Backfill",
           groupLabel: "Backfill",
+          entriesInSection: true,
         },
         resource: {
           plural: "snapshotmigrations",
           typeLabel: "Snapshot migration",
+          identity: { kind: "indexed-config", prefix: "slice-", firstIndex: 0 },
         },
       },
     },
