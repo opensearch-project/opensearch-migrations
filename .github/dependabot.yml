@@ -14,6 +14,7 @@ updates:
   - package-ecosystem: "npm"
     directories:
       - "/deployment/migration-assistant-solution"
+      - "/migrationConsole/web"
       - "/orchestrationSpecs"
       - "/transformation/standardJavascriptTransforms"
       - "/TrafficCapture/SolrTransformations/transforms"
