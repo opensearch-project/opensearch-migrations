@@ -671,3 +671,34 @@ export const configDraft: ConfigDraft = {
     }],
   },
 };
+
+
+export function configurationYaml(secretName = "") {
+  return `sourceClusters:
+  legacy:
+    endpoint: https://legacy.example.com:9200
+    version: ES 7.10
+    allowInsecure: false
+    authConfig:
+      basic:
+        secretName: ${JSON.stringify(secretName)}
+targetClusters:
+  target:
+    endpoint: https://target.example.com:9200
+snapshotMigrationConfigs: []
+traffic:
+  kafkaClusters:
+    default:
+      autoCreate: {}
+  proxies:
+    capture:
+      source: legacy
+      kafka: default
+      proxyConfig:
+        listenPort: 9201
+  replayers:
+    replay:
+      fromCapturedTraffic: capture
+      toTarget: target
+`;
+}

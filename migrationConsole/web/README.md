@@ -5,6 +5,25 @@ compiled bundle, `/api/v1/*`, API documentation, and event streams from one orig
 The browser only connects to this FastAPI port; it does not need direct access to Argo
 or another cluster service.
 
+## Try the editor with sample data
+
+With Node.js 22.19 or later, run this from the repository root. The first run
+installs the WebUI's locked npm dependencies.
+
+```sh
+npm --prefix migrationConsole/web run sample
+```
+
+Open `http://127.0.0.1:5174` and look for **Sample cluster / ma** in the header.
+Choose **Edit configuration**, then **legacy** under **Sources**. Replace its
+**Endpoint** with `updated.example` to see the validation message. Change it to
+`https://updated.example:9200` and choose **Save and submit**. The review shows
+the old and new endpoints. Submission stops at review in this preview.
+
+The sample uses the real editor and browser test fixtures. Saved edits survive
+reloads in that tab. Open the address in a fresh tab to start over. The preview
+runs entirely on localhost and needs only Node.js and npm.
+
 ## Run the packaged application
 
 The migration-console image contains both the FastAPI implementation and the compiled

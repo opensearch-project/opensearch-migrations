@@ -1,6 +1,7 @@
 import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
 
+import { editorHandlers } from "./editorHandlers";
 import { manageSnapshot } from "./fixtures";
 
 
@@ -16,6 +17,7 @@ snapshotMigrationConfigs: []
 
 
 export const server = setupServer(
+  ...editorHandlers,
   http.get("*/api/v1/system/health", () =>
     HttpResponse.json({
       status: "ok",
@@ -25,20 +27,6 @@ export const server = setupServer(
   ),
   http.get("*/api/v1/manage/state", () =>
     HttpResponse.json(manageSnapshot),
-  ),
-  http.get("*/api/v1/nodes/:nodeId/runtime-status", ({ params }) =>
-    HttpResponse.json({
-      nodeId: params.nodeId,
-      observedAt: "2026-08-30T14:00:00Z",
-      pollAfterMs: null,
-      sections: [{
-        key: "fixture",
-        title: "Runtime status",
-        state: "unsupported",
-        summary: "Resource-specific runtime status is not implemented yet.",
-        source: "not available",
-      }],
-    }),
   ),
   http.post("*/api/v1/nodes/:nodeId/cluster-curl", ({ params }) =>
     HttpResponse.json({
@@ -50,15 +38,6 @@ export const server = setupServer(
       success: true,
       output: "green open test",
       error: null,
-    }),
-  ),
-  http.get("*/api/v1/operations", () =>
-    HttpResponse.json({ operations: [] }),
-  ),
-  http.get("*/api/v1/approval-gates", () =>
-    HttpResponse.json({
-      workflowName: "migration",
-      gates: [],
     }),
   ),
   http.get("*/api/v1/approvals/review", ({ request }) => {
@@ -104,14 +83,6 @@ export const server = setupServer(
       rawYaml: defaultRawConfig,
     }),
   ),
-  http.get("*/api/v1/config/schema", () =>
-    HttpResponse.json({
-      unifiedSchema: {
-        type: "object",
-        properties: {},
-      },
-    }),
-  ),
   http.put("*/api/v1/config/document", async ({ request }) => {
     const body = await request.json() as {
       rawYaml: string;
@@ -120,23 +91,6 @@ export const server = setupServer(
       modelVersion: "1",
       persistedRevision: "config-base-saved",
       rawYaml: body.rawYaml,
-    });
-  }),
-  http.post("*/api/v1/config/diagnostics", async ({ request }) => {
-    const body = await request.json() as {
-      draftNonce: string;
-    };
-    return HttpResponse.json({
-      draftNonce: body.draftNonce,
-      status: "valid",
-      diagnostics: [],
-    });
-  }),
-  http.post("*/api/v1/config/connectivity/inventory", async ({ request }) => {
-    const body = await request.json() as { configNonce: string };
-    return HttpResponse.json({
-      configNonce: body.configNonce,
-      targets: [],
     });
   }),
   http.post("*/api/v1/config/connectivity/checks", async ({ request }) => {
