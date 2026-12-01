@@ -252,6 +252,7 @@ defaultBucketConfiguration:
   useLocalStack: true
   endpoint: localstack
   serviceAccountName: "migrations-service-account"
+  # renovate: depName=mirror.gcr.io/amazon/aws-cli
   bucketOperationImage: "amazon/aws-cli:2.25.11"
   bucketOperationImagePullPolicy: "IfNotPresent"
 
@@ -335,6 +336,7 @@ extraOtelConfiguration:
       - xray
 
 # Shared OTEL collector image used by the metrics and trace collectors.
+# renovate: depName=public.ecr.aws/aws-observability/aws-otel-collector
 otelCollectorImage: "public.ecr.aws/aws-observability/aws-otel-collector:v0.49.0"
 
 # For OTEL Operator
@@ -515,7 +517,9 @@ awsPrivateCA:
 charts:
 
   cert-manager:
-    version: 1.17.2
+    # The chart publishes v-prefixed versions; the exact form matters for OCI
+    # mirrors (private ECR), which pull charts by tag.
+    version: v1.17.4
     repository: https://charts.jetstack.io
     values:
       crds:
@@ -578,7 +582,8 @@ charts:
           limits:   { cpu: 100m, memory: 128Mi }
 
   aws-privateca-issuer:
-    version: "1.4.0"
+    # v-prefixed to match the published chart version; see cert-manager note.
+    version: "v1.4.1"
     repository: "https://cert-manager.github.io/aws-privateca-issuer"
     dependsOn: cert-manager
     values:
@@ -589,7 +594,7 @@ charts:
         limits:   { cpu: 100m, memory: 128Mi }
 
   ack-acmpca-controller:
-    version: "1.2.2"
+    version: "1.8.0"
     repository: "oci://public.ecr.aws/aws-controllers-k8s/acmpca-chart"
     dependsOn: cert-manager
     values:
@@ -597,7 +602,7 @@ charts:
         name: ack-acmpca-controller
 
   ack-cloudwatch-controller:
-    version: "1.4.2"
+    version: "1.12.0"
     repository: "oci://public.ecr.aws/aws-controllers-k8s/cloudwatch-chart"
     deletionPolicy: delete
     values:
@@ -620,11 +625,12 @@ charts:
           enabled: false # default
         collectorImage:
           repository: "public.ecr.aws/aws-observability/aws-otel-collector"
+          # renovate: depName=public.ecr.aws/aws-observability/aws-otel-collector
           tag: "v0.49.0"
 
 
   strimzi-kafka-operator:
-    version: 0.50.1
+    version: 1.3.1
     repository: "https://strimzi.io/charts/"
     values:
       storageType: ephemeral # strimzi is stateless
@@ -748,9 +754,13 @@ charts:
           name: argo-workflow-executor
 
   fluent-bit:
-    version: "0.51.0"
+    version: "0.58.3"
     repository: "https://fluent.github.io/helm-charts"
     values:
+      # Chart 0.58.3 defaults to 5.1.3; 5.2.0 has newer Debian security fixes.
+      image:
+        # renovate: depName=cr.fluentbit.io/fluent/fluent-bit
+        tag: "5.2.0"
       resources:
         requests: { cpu: 50m, memory: 32Mi }
         limits:   { cpu: 200m, memory: 64Mi }
@@ -825,6 +835,9 @@ charts:
               Merge_Log          On
               Merge_Log_Key      log_processed
               Annotations        Off
+              # Without a limit: pod specs over the 32k default (the chart's installer job) fail the
+              # metadata lookup, and their records are dropped because rewrite_tag cannot re-tag them.
+              Buffer_Size        0
           
           [FILTER]
               Name               rewrite_tag
@@ -898,9 +911,16 @@ charts:
   # Will likely be required for auto-scaling.
   # Notice that we don't install otel-collector yet, so we can't take advantage of this anyway.
   kube-prometheus-stack:
-    version: "72.0.0"
+    version: "93.10.0"
     repository: "https://prometheus-community.github.io/helm-charts"
     values:
+      crds:
+        # Helm never upgrades CRDs, and they outlive an MA uninstall; this hook applies the chart's CRDs.
+        upgradeJob:
+          enabled: true
+          image:
+            kubectl:
+              tag: "v1.35.3"  # mirrored tag; the chart default follows the cluster version
       prometheus:
         prometheusSpec:
           serviceMonitorSelector: { }  # Select all ServiceMonitors
@@ -959,15 +979,20 @@ charts:
           limits:   { cpu: 100m, memory: 32Mi }
       grafana:
         image:
-          tag: "11.6.13"
+          # renovate: depName=mirror.gcr.io/grafana/grafana
+          tag: "13.3.2-distroless"
+        # Grafana 13 uses ~290Mi; a 256Mi limit OOM-kills it at startup.
         resources:
-          requests: { cpu: 100m, memory: 128Mi }
-          limits:   { cpu: 500m, memory: 256Mi }
+          requests: { cpu: 100m, memory: 384Mi }
+          limits:   { cpu: 500m, memory: 1Gi }
+        testFramework:
+          enabled: false  # never run by the installer; its bats image is not mirrored
         sidecar:
           image:
             # 1.30.11 never loads a dashboard: after loading the in-cluster config, its watches call
             # localhost:80. 2.14.1 loads them (checked on kind and EKS).
-            tag: 2.14.1
+            # renovate: depName=quay.io/kiwigrid/k8s-sidecar
+            tag: 2.14.3
           dashboards:
             resources:
               requests: { cpu: 50m, memory: 100Mi }
@@ -1019,12 +1044,18 @@ charts:
     values:
       image:
         repository: "localstack/localstack"
+        # renovate: depName=mirror.gcr.io/localstack/localstack
         tag: "4.3.0"
 
   grafana:
-    version: "8.15.0"
-    repository: "https://grafana.github.io/helm-charts"
+    version: "14.5.0"
+    repository: "https://grafana-community.github.io/helm-charts"
     values:
+      image:
+        # renovate: depName=mirror.gcr.io/grafana/grafana
+        tag: "13.3.2-distroless"
+      testFramework:
+        enabled: false  # never run by the installer; its bats image is not mirrored
       ## Grafana data sources configuration
       datasources:
         datasources.yaml:

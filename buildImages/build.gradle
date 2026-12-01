@@ -37,7 +37,8 @@ def getRepoNameIfPublishing = { Map cfg ->
     return publishedRepoByImageName[imageName]
 }
 
-def correttoBase = ptc.baseImageConfig("docker.io", "library", "amazoncorretto", "21-al2023-headless")
+// Pinned by Corretto version tag and digest; keep in sync with the reindex_from_snapshot base below.
+def correttoBase = ptc.baseImageConfig("docker.io", "library", "amazoncorretto", "21.0.13-al2023-headless@sha256:f8a793166c52b283f647980492ca88312d2de60f30849c1db98b4da3015d1c9a")
 
 def defaultJvmFlags = ['-XX:MaxRAMPercentage=80.0', '-XX:+ExitOnOutOfMemoryError']
 
@@ -79,9 +80,13 @@ def buildKitProjects = [
                 contextDir: "TrafficCapture/dockerSolution/src/main/docker/elasticsearchTestConsole",
                 imageName:  "elasticsearch_test_console",
                 imageTag:   "latest",
+                // Duplicates the Dockerfile ARG default only so the Jenkins ECR pull-through-cache rewrite
+                // (ptc.rewrite) can redirect the pull. Jenkins isn't used for these builds today and this path
+                // may be removed; keep in sync with the Dockerfile default (a dependency bot is expected to
+                // update both).
                 buildArgs: [
-                        BUILDER_IMAGE: ptc.rewrite("docker.io/library/amazonlinux:2023"),
-                        RUNTIME_IMAGE: ptc.rewrite("docker.io/library/amazonlinux:2023"),
+                        BUILDER_IMAGE: ptc.rewrite("docker.io/library/amazonlinux:2023.12.20261120.0@sha256:edd3297df7d444ab9a7896b763d5305d4bab57d2fb3943e831c1713b97d32d9d"),
+                        RUNTIME_IMAGE: ptc.rewrite("docker.io/library/amazonlinux:2023.12.20261120.0@sha256:edd3297df7d444ab9a7896b763d5305d4bab57d2fb3943e831c1713b97d32d9d"),
                 ]
         ],
         [
@@ -89,8 +94,12 @@ def buildKitProjects = [
                 contextDir: "DocumentsFromSnapshotMigration/docker",
                 imageName:  "reindex_from_snapshot",
                 imageTag:   "latest",
+                // Duplicates the Dockerfile ARG default only so the Jenkins ECR pull-through-cache rewrite
+                // (ptc.rewrite) can redirect the pull. Jenkins isn't used for these builds today and this path
+                // may be removed; keep in sync with the Dockerfile default (a dependency bot is expected to
+                // update both).
                 buildArgs: [
-                        BASE_IMAGE: ptc.rewrite("docker.io/library/amazoncorretto:21-al2023-headless"),
+                        BASE_IMAGE: ptc.rewrite("docker.io/library/amazoncorretto:21.0.13-al2023-headless@sha256:f8a793166c52b283f647980492ca88312d2de60f30849c1db98b4da3015d1c9a"),
                 ],
                 requiredDependencies: [
                         ":DocumentsFromSnapshotMigration:copyDockerRuntimeJars",
@@ -139,7 +148,13 @@ def k6Entry = [
     // through rather than naming a mirror here; empty is identical to unset, which is the Go
     // default. Networks that block proxy.golang.org set GOPROXY in the environment instead.
     buildArgs: [
-        GOPROXY: System.getenv("GOPROXY") ?: ""
+        GOPROXY: System.getenv("GOPROXY") ?: "",
+        BUILDER_IMAGE: ptc.rewrite(
+            "docker.io/grafana/xk6:1.5.1@sha256:d1a2b492dd587d3d6e16bae37ec13ee7cbe2d6de89a700965ec4f453ee4d8c4f"
+        ),
+        RUNTIME_IMAGE: ptc.rewrite(
+            "docker.io/grafana/k6:2.4.0@sha256:d41bb79cd8de5a7ad619b53570e3712633e8bff0937010a5c6c57a4747e7a276"
+        )
     ]
 ]
 

@@ -1,7 +1,11 @@
 # Load-test-only k6 runner. xk6 extensions are compiled into the k6 executable; they cannot be
 # loaded from JavaScript at runtime. Keep both versions pinned so rebuilding this image is the only
 # way its executable changes.
-FROM grafana/xk6:1.4.3 AS builder
+# Pinned by version tag and digest; keep in sync with buildImages/build.gradle.
+ARG BUILDER_IMAGE=docker.io/grafana/xk6:1.5.1@sha256:d1a2b492dd587d3d6e16bae37ec13ee7cbe2d6de89a700965ec4f453ee4d8c4f
+ARG RUNTIME_IMAGE=docker.io/grafana/k6:2.4.0@sha256:d41bb79cd8de5a7ad619b53570e3712633e8bff0937010a5c6c57a4747e7a276
+
+FROM ${BUILDER_IMAGE} AS builder
 
 # Unset (and empty) means the Go default, https://proxy.golang.org,direct. Networks that block the
 # public Go module proxy supply their own mirror, so no mirror is named here: `docker build
@@ -14,7 +18,8 @@ FROM grafana/xk6:1.4.3 AS builder
 # sum.golang.org still verifies their checksums.
 ARG GOPROXY
 
-RUN xk6 build v2.2.0 \
+# The k6 version must match the RUNTIME_IMAGE tag.
+RUN xk6 build v2.4.0 \
       --with github.com/grafana/xk6-redis@v0.4.1 \
       --output /tmp/k6
 
@@ -48,7 +53,7 @@ COPY k6-config/ /tmp/sequences/k6-config/
 COPY tests/sequences.js /tmp/sequences/tests/sequences.js
 RUN /tmp/k6 run --quiet /tmp/sequences/tests/sequences.js
 
-FROM grafana/k6:2.2.0
+FROM ${RUNTIME_IMAGE}
 
 COPY --from=builder /tmp/k6 /usr/bin/k6
 

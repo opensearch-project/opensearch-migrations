@@ -10,12 +10,12 @@
   },
   "devDependencies": {
     "@types/jest": "^30.0.0",
-    "@types/node": "^26.6.5",
+    "@types/node": "^26.6.11",
     "esbuild": "^0.28.2",
     "eslint": "^9.39.5",
     "expect-type": "^1.4.0",
-    "prettier": "^3.9.10",
-    "ts-jest": "^29.4.14",
+    "prettier": "^3.10.1",
+    "ts-jest": "^29.4.15",
     "tsx": "^4.23.15",
     "typescript": "^5.9.3"
   },
@@ -60,6 +60,22 @@
     "initialize-workflow-state": "npm run dev-initialize-workflow-state -- "
   },
   "overrides": {
-    "uuid": "11.1.1"
+    "uuid": "11.1.1",
+    "@jest/reporters": {
+      "glob": "^14.0.2"
+    },
+    "archiver-utils": {
+      "glob": "^14.0.2"
+    },
+    "jest-config": {
+      "glob": "^14.0.2"
+    },
+    "jest-runtime": {
+      "glob": "^14.0.2"
+    },
+    "test-exclude": {
+      "glob": "^14.0.2",
+      "minimatch": "^11.0.1"
+    }
   }
 }
