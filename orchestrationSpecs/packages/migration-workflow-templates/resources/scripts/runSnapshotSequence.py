@@ -15,8 +15,26 @@ class ParentStopped(RuntimeError):
     pass
 
 
+class SupervisorInterrupted(RuntimeError):
+    pass
+
+
 def kubectl(*args, input_data=None):
-    return subprocess.check_output(["kubectl", *args], text=True, input=input_data).strip()
+    # Recover brief outages here instead of spending a workflow retry for every polling error.
+    for attempt in range(5):
+        result = subprocess.run(["kubectl", *args], text=True, input=input_data, capture_output=True)
+        if result.returncode == 0:
+            return result.stdout.strip()
+        transient = any(message in result.stderr.lower() for message in (
+            "timeout", "timed out", "too many requests", "toomanyrequests", "serviceunavailable",
+            "internalerror", "unable to connect", "connection refused", "connection reset",
+            "unexpected eof", "server is currently unable", "no such host",
+        ))
+        if not transient or attempt == 4:
+            raise subprocess.CalledProcessError(
+                result.returncode, result.args, output=result.stdout, stderr=result.stderr)
+        print(f"Kubernetes request interrupted; retrying: {result.stderr.strip()}", file=sys.stderr)
+        time.sleep(2 ** attempt)
 
 
 def get_resource(kind, name):
@@ -30,9 +48,9 @@ def parameters(values):
 
 
 def check_parent(parent):
-    current = get_resource("workflow", parent["metadata"]["name"])
-    if (not current or current["metadata"]["uid"] != parent["metadata"]["uid"]
-            or current["metadata"].get("deletionTimestamp") or current["spec"].get("shutdown")):
+    fields = kubectl("get", "workflow", parent["metadata"]["name"], "--ignore-not-found", "-o",
+                     'jsonpath={.metadata.uid}{"\\n"}{.metadata.deletionTimestamp}{"\\n"}{.spec.shutdown}').split("\n")
+    if fields[0] != parent["metadata"]["uid"] or any(fields[1:]):
         raise ParentStopped("The parent workflow has stopped or been replaced")
 
 
@@ -166,7 +184,8 @@ def evaluate_repeat(plan, migration, run):
 
 def main():
     def interrupted(signum, frame):
-        raise ParentStopped("The supervisor was stopped")
+        # Evicting this pod does not stop its parent or its independently owned child.
+        raise SupervisorInterrupted("The supervisor was interrupted; a retry will reattach to the round")
 
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)
@@ -188,6 +207,10 @@ def main():
         else:
             round_config, round_step = config, plan["steps"][run - 1]
         migration = round_config["snapshotMigrations"][round_step["migrationIndex"]]
+        predecessor = migration.get("delta", {}).get("previousSnapshotNameResolution", {}).get(
+            "dataSnapshotResourceName")
+        if predecessor and not get_resource("datasnapshot", predecessor):
+            raise RuntimeError(f"Previous snapshot resource {predecessor} is missing; reset from the sequence baseline")
         completed = (state.get("completed") and state.get("currentMigrationUid") == migration["resourceUid"]
                      and state.get("currentConfigChecksum") == migration["configChecksum"])
         state = {"run": run, "currentMigrationName": migration["resourceName"],
@@ -207,7 +230,8 @@ def main():
         checkpoint(baseline, state)
         # Only completed workflows are pruned. Failed rounds remain available for diagnosis.
         if owned_child(child):
-            kubectl("delete", "workflow", child["metadata"]["name"], "--cascade=foreground", "--wait=true")
+            kubectl("delete", "workflow", child["metadata"]["name"],
+                    "--cascade=foreground", "--wait=true", "--ignore-not-found")
         if action == "stop":
             return
         run += 1
@@ -218,6 +242,9 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except SupervisorInterrupted as error:
+        print(error, file=sys.stderr)
+        sys.exit(75)
     except subprocess.CalledProcessError as error:
-        print(f"Kubernetes API request failed: {error}", file=sys.stderr)
+        print(f"Kubernetes API request failed: {error.stderr or error}", file=sys.stderr)
         sys.exit(75)

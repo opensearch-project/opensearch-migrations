@@ -764,6 +764,7 @@ export const FullMigration = WorkflowBuilder.create({
         )
         .addRetryParameters({
             ...CONTAINER_TEMPLATE_RETRY_STRATEGY,
+            limit: "20",
             retryPolicy: "Always",
             expression: "lastRetry.status == 'Error' || lastRetry.exitCode == '75'",
         })

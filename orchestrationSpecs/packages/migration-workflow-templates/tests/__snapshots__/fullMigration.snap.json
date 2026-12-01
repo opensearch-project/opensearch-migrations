@@ -2134,7 +2134,7 @@
           }
         },
         "retryStrategy": {
-          "limit": "3",
+          "limit": "20",
           "retryPolicy": "Always",
           "backoff": {
             "duration": "10",
