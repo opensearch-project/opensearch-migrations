@@ -259,6 +259,11 @@ export class MigrationInitializer {
                 if (statusPatchCmd) lines.push(`    ${statusPatchCmd}`);
                 lines.push(`    echo "RESULT ${entry.kind} ${entry.name} CREATED"`);
                 lines.push(`  elif grep -q 'AlreadyExists' "$err_file"; then`);
+                if (preserveExisting && entry.category === 'approvalgate') {
+                    // Resubmission may rename the root workflow; keep its existing gate discoverable without resetting approval.
+                    const patch = JSON.stringify({metadata: {labels: statusItem.metadata.labels}}).replace(/'/g, "'\\''");
+                    lines.push(`    kubectl patch approvalgates.${MigrationInitializer.CRD_GROUP}/${entry.name} --type=merge -p '${patch}'`);
+                }
                 lines.push(`    echo "RESULT ${entry.kind} ${entry.name} ALREADY_EXISTS - reusing existing resource"`);
                 lines.push(`  else`);
                 lines.push(`    cat "$err_file" >&2`);

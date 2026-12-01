@@ -315,6 +315,15 @@ describe("repeated backfill initialization", () => {
             const handler = await fs.readFile(join(outputDir, "handleK8sResources.sh"), "utf8");
             expect(handler).not.toContain("kubectl delete");
             expect(handler).toContain("AlreadyExists");
+            const gatePatches = [...handler.matchAll(/kubectl patch approvalgates\.\S+ --type=merge -p '([^']+)'/g)];
+            expect(gatePatches).toHaveLength(manifests.filter(resource => resource.kind === "ApprovalGate").length);
+            for (const [, patch] of gatePatches) {
+                expect(JSON.parse(patch)).toEqual({metadata: {labels: expect.objectContaining({
+                    "migrations.opensearch.org/workflow": "policy-test",
+                    "migrations.opensearch.org/workflow-name": "policy-test",
+                    "migrations.opensearch.org/run-number": "1",
+                })}});
+            }
         } finally {
             await fs.rm(outputDir, {recursive: true, force: true});
         }
