@@ -40,8 +40,8 @@ def _workflow_config(workflow):
 
 def has_snapshot_sequences(workflow):
     return bool(_workflow_config(workflow).get('snapshotSequences')) or any(
-        ((node.get('templateRef') or {}).get('template') or node.get('templateName') or '').lower()
-        == 'runsnapshotsequence'
+        ((node.get('templateRef') or {}).get('template') or node.get('templateName') or '').lower() ==
+        'runsnapshotsequence'
         for node in workflow_nodes(workflow).values()
     )
 
@@ -66,9 +66,9 @@ def owned_children(workflow, children):
     return [
         child for child in children
         if metadata.get('uid') and any(
-            owner.get('kind') == 'Workflow'
-            and owner.get('uid') == metadata['uid']
-            and owner.get('name') == metadata.get('name')
+            owner.get('kind') == 'Workflow' and
+            owner.get('uid') == metadata['uid'] and
+            owner.get('name') == metadata.get('name')
             for owner in child.get('metadata', {}).get('ownerReferences', [])
         )
     ]

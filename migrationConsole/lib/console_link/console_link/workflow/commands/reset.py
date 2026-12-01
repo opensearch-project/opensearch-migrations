@@ -749,9 +749,9 @@ def _remove_snapshot_round_workflows(namespace, name):
         if not workflow or not has_snapshot_sequences(workflow):
             return True
         if not (
-            migration.get('spec', {}).get('previousMigrationResourceName')
-            or 'backfillSequence' in migration.get('status', {})
-            or name in snapshot_sequence_migration_names(workflow)
+            migration.get('spec', {}).get('previousMigrationResourceName') or
+            'backfillSequence' in migration.get('status', {}) or
+            name in snapshot_sequence_migration_names(workflow)
         ):
             return True
         # Foreground removal waits for both the supervisor and its owned rounds.
