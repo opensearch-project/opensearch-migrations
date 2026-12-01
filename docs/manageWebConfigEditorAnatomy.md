@@ -277,28 +277,32 @@ Another browser tab, or someone using the command-line tools, can save the confi
 while this editor is open. The server announces every save by sending the browser a
 "configuration-saved" event over its server-sent event stream, which is a connection the
 server uses to push updates to the browser as they happen. The handler for that event in
-`App.tsx` is the only code that changes the draft in response to someone else's save, and
-it follows two rules:
+`App.tsx` delegates to `acknowledgeExternalConfigurationSave` in `draftSession.ts`, which
+never replaces a loaded draft while the user is editing. Even a draft with no committed
+changes may sit behind a focused field holding text the user has not committed yet, so
+replacing it could still lose work. Instead, the draft is only marked as out of date,
+using `markBrowserConfigDraftStale`.
 
-- If the local draft has no unsaved changes, the handler replaces it with the newly saved
-  configuration. The user has nothing to lose, so the editor simply shows the latest
-  version.
-- If the local draft does have unsaved changes, the handler keeps the draft as it is and
-  only marks it as out of date, using `markBrowserConfigDraftStale`. While the draft is out
-  of date, the editor will not save or submit it. Instead, it shows a message explaining
-  that the saved configuration changed elsewhere and that the user must revert before
-  continuing. This prevents the user from unknowingly overwriting someone else's changes.
+While the draft is out of date, the editor will not save or submit it, but the user can
+keep editing. The editor fetches the newly saved document for comparison (the
+`comparisonDocumentKey` query) and shows a field-level summary of what changed remotely,
+computed by `savedFieldChanges` in `browserDraft.ts` from the two saved YAML documents.
+The banner offers a "Reload saved version" button; reloading is guarded by a
+confirmation when there is unsaved work, and it loads exactly the document that was
+compared. If an even newer save arrives after the comparison was shown, `revert()`
+detects the changed remote revision and declines, and the banner updates to the newer
+comparison.
 
-The Refresh button in the application header follows the same principle. It refreshes the
-runtime state shown in the application, but it does not reload the draft while the draft
-has unsaved changes. Reloading the draft builds a clean copy from the server, which would
-erase the user's edits.
+The Refresh button in the application header follows the same principle. It refreshes
+the runtime state, and in edit mode it additionally fetches the saved document to run
+the same comparison a save notification would — it never rebuilds the draft over the
+user's edits.
 
-The `revert()` function discards the user's local changes in one of two ways. If the draft
-is still based on the current saved version, it rebuilds the draft from
-`savedRawDocument` without contacting the server. If the draft is out of date, it fetches
-the current saved configuration and schema from the server and builds a new draft from
-them.
+The `revert()` function discards the user's local changes in one of two ways, after a
+confirmation whenever there is unsaved work. If the draft is still based on the current
+saved version, it rebuilds the draft from `savedRawDocument` without contacting the
+server. If the draft is out of date, it rebuilds the draft from the fetched comparison
+document.
 
 The rule behind all of this is that **any code that writes to the draft must either keep
 the user's unsaved changes or be a discard that the user explicitly asked for.** The
@@ -485,10 +489,11 @@ intact. Each rule is explained in more detail in the section linked after it.
    edits must be reapplied on top of the newly saved version by
    `acknowledgeSavedBrowserConfigDraft`, not lost. See
    [Saving, including edits made during a save](#saving-including-edits-made-during-a-save).
-4. **Never silently discard unsaved changes.** No code may overwrite a draft that has
-   unsaved changes unless the user asked to discard them. When someone else saves, a draft
-   with unsaved changes is marked as out of date rather than replaced, and it cannot be
-   saved or submitted until the user reverts. See
+4. **Never silently discard unsaved changes.** No code may overwrite a loaded draft
+   while the user is editing unless the user asked to discard it. When someone else
+   saves, the draft is marked as out of date rather than replaced — even a draft with no
+   committed changes, since a focused field can hold uncommitted text — and it cannot be
+   saved or submitted until the user reloads the compared version. See
    [When someone else saves, and reverting](#when-someone-else-saves-and-reverting).
 5. **Submit only what was just saved and reviewed.** A draft with unsaved changes is
    always saved before the review opens, and the submission is tied to the revision from

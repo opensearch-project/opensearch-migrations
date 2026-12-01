@@ -235,8 +235,7 @@ When the saved configuration changes remotely:
 | Browser state | Behavior |
 | --- | --- |
 | Outside edit mode | Reload automatically |
-| Editing without local changes | Reload automatically |
-| Editing with local changes | Keep the draft, mark its base stale, and require explicit conflict resolution |
+| Editing | Keep the draft and mark its base stale — even when the draft has no committed changes, because a focused field can still hold uncommitted text. The editor shows a field-level summary of what changed remotely; the user keeps editing, but saving and submitting are blocked until they explicitly reload the compared version. |
 
 Silent overwrite is never acceptable in either direction.
 
