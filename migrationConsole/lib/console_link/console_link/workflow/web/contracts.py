@@ -5,8 +5,10 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Any, Dict, List, Literal, Mapping, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, GetJsonSchemaHandler
 from pydantic.alias_generators import to_camel
+from pydantic.json_schema import JsonSchemaValue
+from pydantic_core import CoreSchema
 
 from ..application.models import (
     ManageCapability,
@@ -67,7 +69,20 @@ class WebModel(BaseModel):
         alias_generator=to_camel,
         populate_by_name=True,
         extra="forbid",
+        json_schema_serialization_defaults_required=True,
     )
+
+    @classmethod
+    def __get_pydantic_json_schema__(cls, core_schema: CoreSchema, handler: GetJsonSchemaHandler) -> JsonSchemaValue:
+        schema = super().__get_pydantic_json_schema__(core_schema, handler)
+        if handler.mode == "serialization" and "required" in schema:
+            # Responses materialize defaults such as empty lists, but endpoints
+            # using response_model_exclude_none may omit a field defaulting to None.
+            schema["required"] = [
+                key for key in schema["required"]
+                if schema["properties"][key].get("default", ...) is not None
+            ]
+        return schema
 
 
 class DeploymentV1(WebModel):

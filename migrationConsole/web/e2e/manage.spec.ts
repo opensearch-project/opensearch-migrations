@@ -3,27 +3,6 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { manageSnapshot } from "../src/test/fixtures";
 
 
-interface BrowserAnimation {
-  id: string;
-  playState: string;
-  effect: {
-    getKeyframes: () => Array<Record<string, unknown>>;
-    getTiming: () => { fill: string };
-  } | null;
-}
-
-
-interface BrowserAnimatedElement {
-  dataset: { nodeId?: string };
-  getAnimations: () => BrowserAnimation[];
-}
-
-
-interface BrowserPositionedElement {
-  getBoundingClientRect: () => { top: number };
-}
-
-
 interface BrowserMotionWindow {
   __treeMotionSamples?: number[];
   performance: { now: () => number };
@@ -37,17 +16,9 @@ interface BrowserControlledMotionWindow extends BrowserMotionWindow {
 }
 
 
-interface BrowserButtonElement {
-  click: () => void;
-  ownerDocument: {
-    querySelector: (selector: string) => BrowserAnimatedElement | null;
-  };
-}
-
-
-function animatedNodeIds(elements: unknown[]): string[] {
+function animatedNodeIds(elements: (HTMLElement | SVGElement)[]): string[] {
   const nodeIds: string[] = [];
-  for (const row of elements as BrowserAnimatedElement[]) {
+  for (const row of elements) {
     const nodeId = row.dataset.nodeId;
     if (!nodeId) continue;
     for (const animation of row.getAnimations()) {
@@ -61,16 +32,16 @@ function animatedNodeIds(elements: unknown[]): string[] {
 }
 
 
-function treeTransitionDetails(elements: unknown[]) {
+function treeTransitionDetails(elements: (HTMLElement | SVGElement)[]) {
   const details: Array<{
     fill: string | undefined;
     usesOpacity: boolean;
     yDistance: number;
   }> = [];
-  for (const row of elements as BrowserAnimatedElement[]) {
+  for (const row of elements) {
     for (const animation of row.getAnimations()) {
       if (animation.id !== "tree-layout-transition") continue;
-      const keyframes = animation.effect?.getKeyframes() ?? [];
+      const keyframes = animation.effect instanceof KeyframeEffect ? animation.effect.getKeyframes() : [];
       const transform = keyframes[0]?.["transform"];
       const match = typeof transform === "string"
         ? /^translate\([^,]+,\s*(-?[\d.]+)px\)$/.exec(transform)
@@ -88,9 +59,9 @@ function treeTransitionDetails(elements: unknown[]) {
 }
 
 
-function treeLayoutAnimationCount(elements: unknown[]): number {
+function treeLayoutAnimationCount(elements: (HTMLElement | SVGElement)[]): number {
   let count = 0;
-  for (const row of elements as BrowserAnimatedElement[]) {
+  for (const row of elements) {
     for (const animation of row.getAnimations()) {
       if (animation.id === "tree-layout-transition") count += 1;
     }
@@ -100,7 +71,7 @@ function treeLayoutAnimationCount(elements: unknown[]): number {
 
 
 async function beginTreeMotionSampling(row: Locator) {
-  await row.evaluate((element: BrowserPositionedElement) => {
+  await row.evaluate((element) => {
     const motion = globalThis as unknown as BrowserMotionWindow;
     motion.__treeMotionSamples = [];
     const startedAt = motion.performance.now();
@@ -1172,9 +1143,8 @@ test("animates resource filters and entry into configuration mode", async ({ pag
   );
   const filterY = (await filterInput.boundingBox())!.y;
   const initialIds = await tree.locator(".tree-row").evaluateAll(
-    (elements: unknown[]) => (
-      (elements as BrowserAnimatedElement[])
-        .flatMap((row) => row.dataset.nodeId ?? [])
+    (elements: (HTMLElement | SVGElement)[]) => (
+      elements.flatMap((row) => row.dataset.nodeId ?? [])
     ),
   );
   const movingRows = () => tree.locator(".tree-row").evaluateAll(
@@ -1226,7 +1196,8 @@ test("animates resource filters and entry into configuration mode", async ({ pag
   const immediateAnimationStates = await page.getByRole(
     "button",
     { name: "Edit configuration" },
-  ).evaluate(async (button: BrowserButtonElement) => {
+  ).evaluate(async (button) => {
+    if (!(button instanceof HTMLButtonElement)) throw new Error("Expected an edit button");
     button.click();
     await Promise.resolve();
     const row = button.ownerDocument.querySelector(
@@ -1260,7 +1231,7 @@ test("animates resource filters and entry into configuration mode", async ({ pag
   await expect.poll(movingRows).not.toEqual([]);
   expect((await filterInput.boundingBox())!.y).toBeCloseTo(filterY, 0);
   const rowAnimationDetails = await replayRow.evaluate(
-    (element: BrowserAnimatedElement) => (
+    (element) => (
       element.getAnimations().flatMap((animation) => {
         if (![
           "tree-layout-transition",
@@ -1270,7 +1241,7 @@ test("animates resource filters and entry into configuration mode", async ({ pag
         }
         return [{
           id: animation.id,
-          keyframes: animation.effect?.getKeyframes() ?? [],
+          keyframes: animation.effect instanceof KeyframeEffect ? animation.effect.getKeyframes() : [],
         }];
       })
     ),
@@ -1288,11 +1259,12 @@ test("animates resource filters and entry into configuration mode", async ({ pag
   expect(sizeFrames?.at(-1)?.["height"]).toBe("34px");
 
   const labelFrames = await replayLabel.evaluate(
-    (element: BrowserAnimatedElement) => (
-      element.getAnimations().find(
+    (element) => {
+      const effect = element.getAnimations().find(
         (animation) => animation.id === "tree-label-transition",
-      )?.effect?.getKeyframes() ?? []
-    ),
+      )?.effect;
+      return effect instanceof KeyframeEffect ? effect.getKeyframes() : [];
+    },
   );
   const labelTransform = labelFrames[0]?.["transform"];
   expect(typeof labelTransform).toBe("string");
@@ -1300,11 +1272,12 @@ test("animates resource filters and entry into configuration mode", async ({ pag
 
   const statusOpacityFrames = await replayRow.locator(
     ".tree-status-slot",
-  ).evaluate((element: BrowserAnimatedElement) => (
-    element.getAnimations().find(
+  ).evaluate((element) => {
+    const effect = element.getAnimations().find(
       (animation) => animation.id === "tree-icon-transition",
-    )?.effect?.getKeyframes() ?? []
-  ));
+    )?.effect;
+    return effect instanceof KeyframeEffect ? effect.getKeyframes() : [];
+  });
   expect(statusOpacityFrames[0]?.["opacity"]).toBe("1");
   expect(statusOpacityFrames.at(-1)?.["opacity"]).toBe("0");
 

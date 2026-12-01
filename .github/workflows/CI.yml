@@ -315,6 +315,9 @@ jobs:
         run: pipenv install --deploy
       - name: Install NPM dependencies
         run: npm ci
+      - name: Type-check the workflow WebUI
+        if: matrix.npm-project == './migrationConsole/web'
+        run: npm run typecheck
       - name: Run NPM tests
         run: npm run test
       - name: Run orchestration CRD integration tests

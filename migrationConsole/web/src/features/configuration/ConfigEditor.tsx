@@ -476,7 +476,7 @@ export function ConfigEditor({
       )),
       ...(
         renderedScope && renderedScope !== scope
-          ? renderedScope.diagnostics
+          ? renderedScope.diagnostics ?? []
           : []
       ).flatMap((diagnostic) => (
         ["required", "error", "gated", "blocked"].includes(
@@ -1102,7 +1102,7 @@ export function ConfigEditor({
   const rowAncestors = useMemo(() => {
     const stack: EditRow[] = [];
     return rows.map((row) => {
-      while (stack.at(-1)?.depth >= row.depth) stack.pop();
+      while (stack.length && stack[stack.length - 1].depth >= row.depth) stack.pop();
       const ancestors = [...stack];
       stack.push(row);
       return ancestors;
@@ -1263,7 +1263,7 @@ export function ConfigEditor({
   ) => {
     setProblem("");
     try {
-      if (!applyDraftOperations(queryClient, operations)) return false;
+      if (!applyDraftOperations(queryClient, operations)) return Promise.resolve(false);
       setNotice(operationNotice ?? "");
       return Promise.resolve(true);
     } catch (error) {

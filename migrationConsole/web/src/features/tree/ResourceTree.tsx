@@ -360,10 +360,8 @@ const TreeRow = memo(function TreeRow({
   ].includes(node.status)
     ? node.status
     : node.phase ?? node.status;
-  const configurationStateVisible = Boolean(
-    configurationState
-    && (!configurationOnly || explicitConfigurationState),
-  );
+  const configurationStateVisible = configurationState
+    && (!configurationOnly || explicitConfigurationState);
   const singleLine = configurationOnly
     && !resourceType
     && !draftChange
@@ -878,7 +876,7 @@ export function ResourceTree({
   const paintedRects = useRef(new Map<string, RowLayout>());
   const layoutSampleFrame = useRef<number | null>(null);
   const rowElements = useRef(new Map<string, HTMLDivElement>());
-  const inlineCreateElement = useRef<HTMLFormElement>(null);
+  const inlineCreateElement = useRef<HTMLFormElement | null>(null);
   const focusAfterMutation = useRef(false);
 
   useEffect(() => {
@@ -1484,10 +1482,11 @@ export function ResourceTree({
   }, [inlineCreate, resourceAdds, restoreTreeContext]);
 
   const beginAdd = useCallback((optionId: string, groupId: string) => {
-    const option = resourceAdds?.options.find(
+    if (!resourceAdds || resourceAdds.busy) return;
+    const option = resourceAdds.options.find(
       (candidate) => candidate.id === optionId,
     );
-    if (!option || option.disabled || resourceAdds?.busy) return;
+    if (!option || option.disabled) return;
     setAddMenuGroupId(null);
     setInlineRename(null);
     setExpanded((current) => new Set(current).add(groupId));

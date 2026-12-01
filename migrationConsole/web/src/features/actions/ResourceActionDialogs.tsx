@@ -222,6 +222,7 @@ export function ApprovalDialog({
         <div className="approval-review-list">
           {candidates.map((candidate) => {
             const review = reviewFor(candidate.targetId);
+            const reason = candidate.immutableReason ?? review?.data?.reason;
             const busy = submitting.has(candidate.targetId);
             const waiting = processing.has(candidate.targetId);
             const impossible = candidate.immutable;
@@ -274,13 +275,11 @@ export function ApprovalDialog({
                     <p className="approval-item-effect">
                       {review.data.effect}
                     </p>
-                    {candidate.immutableReason ?? review.data.reason ? (
+                    {reason ? (
                       <div className="action-warning">
                         <AlertTriangle aria-hidden="true" />
                         <span>
-                          {presentResourceActionText(
-                            candidate.immutableReason ?? review.data.reason,
-                          )}
+                          {presentResourceActionText(reason)}
                         </span>
                       </div>
                     ) : null}

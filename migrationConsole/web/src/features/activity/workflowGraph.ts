@@ -95,12 +95,12 @@ function workflowStepsFor(
     const node = snapshot.nodes[nodeId];
     if (!node || node.kind !== "workflow-step") return;
     steps.push({
-      activityAt: node.activityAt,
+      activityAt: node.activityAt ?? null,
       depth,
       id: node.id,
       label: node.label,
       node,
-      phase: node.phase,
+      phase: node.phase ?? null,
       status: node.status,
     });
     node.childIds.forEach((childId) => visit(childId, depth + 1));
@@ -166,14 +166,14 @@ function graphResources(
       - (order.get(right.id) ?? Number.MAX_SAFE_INTEGER)
     ))
     .map((node): WorkflowGraphNode => ({
-      activityAt: node.activityAt,
+      activityAt: node.activityAt ?? null,
       depth: 0,
       id: node.id,
       node,
       label: node.label,
-      resourcePlural: node.resourcePlural,
+      resourcePlural: node.resourcePlural ?? null,
       resourceType: node.resourceType,
-      phase: node.phase,
+      phase: node.phase ?? null,
       status: node.status,
       steps: workflowStepsFor(snapshot, node),
       unresolved: false,

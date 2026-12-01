@@ -279,7 +279,11 @@ function ManageApp() {
     queryFn: getManageState,
     refetchInterval: 10_000,
     structuralSharing: (previous, incoming) =>
-      reconcileManageState(previous, incoming),
+      // TanStack declares this callback's arguments as unknown even for typed queries.
+      reconcileManageState(
+        previous as ManageSnapshot | undefined,
+        incoming as ManageSnapshot,
+      ),
   });
   const noteSavedConfiguration = useCallback((persistedRevision: string) => {
     setSavedConfigurationRevision(persistedRevision);
@@ -1438,7 +1442,7 @@ function ManageApp() {
             Try again
           </button>
         </main>
-      ) : state.data ? (
+      ) : state.data && displayedState ? (
         <>
           {health.isError ? (
             <output className="state-banner problem-banner">

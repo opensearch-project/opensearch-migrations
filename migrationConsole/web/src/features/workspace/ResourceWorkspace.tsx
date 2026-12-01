@@ -783,7 +783,7 @@ function ResourceCollectionTable({
   const resourceIds = new Set(resources.map((resource) => resource.id));
   const scopedGates = workflowActive
     ? approvalGates.filter((gate) => (
-      Boolean(gate.resourceId)
+      gate.resourceId != null
       && resourceIds.has(gate.resourceId)
     ))
     : [];

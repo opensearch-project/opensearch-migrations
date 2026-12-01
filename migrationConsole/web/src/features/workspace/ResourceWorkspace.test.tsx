@@ -25,6 +25,7 @@ describe("resource workspace connectivity", () => {
     render(
       <QueryClientProvider client={new QueryClient()}>
         <ResourceWorkspace
+          onSelect={vi.fn()}
           connectivityState={connectivityState}
           node={manageSnapshot.nodes["resource:captureproxies:capture"]}
           onCheckConnectivity={vi.fn()}
@@ -67,6 +68,7 @@ describe("resource workspace connectivity", () => {
     render(
       <QueryClientProvider client={new QueryClient()}>
         <ResourceWorkspace
+          onSelect={vi.fn()}
           connectivityState={connectivityState}
           node={manageSnapshot.nodes["resource:captureproxies:capture"]}
           onCheckConnectivity={onCheckConnectivity}
@@ -111,6 +113,7 @@ describe("resource workspace runtime presentation", () => {
     render(
       <QueryClientProvider client={new QueryClient()}>
         <ResourceWorkspace
+          onSelect={vi.fn()}
           node={manageSnapshot.nodes["resource:captureproxies:capture"]}
           nodes={manageSnapshot.nodes}
           workflowPhase="Running"
@@ -165,6 +168,7 @@ describe("resource workspace runtime presentation", () => {
     render(
       <QueryClientProvider client={new QueryClient()}>
         <ResourceWorkspace
+          onSelect={vi.fn()}
           node={source}
           nodes={{
             [source.id]: source,
@@ -210,6 +214,7 @@ describe("resource workspace runtime presentation", () => {
     render(
       <QueryClientProvider client={new QueryClient()}>
         <ResourceWorkspace
+          onSelect={vi.fn()}
           node={node}
           workflowPhase="Succeeded"
         />
@@ -226,6 +231,7 @@ describe("resource workspace runtime presentation", () => {
     render(
       <QueryClientProvider client={new QueryClient()}>
         <ResourceWorkspace
+          onSelect={vi.fn()}
           approvalGates={[upcomingGate]}
           node={manageSnapshot.nodes["resource:captureproxies:capture"]}
           onTogglePreapprovals={vi.fn()}
@@ -242,6 +248,7 @@ describe("resource workspace runtime presentation", () => {
     render(
       <QueryClientProvider client={new QueryClient()}>
         <ResourceWorkspace
+          onSelect={vi.fn()}
           node={manageSnapshot.nodes["resource:captureproxies:capture"]}
           onDelete={vi.fn()}
           workflowPhase="Succeeded"

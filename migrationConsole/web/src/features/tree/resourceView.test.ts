@@ -33,6 +33,8 @@ function node(
     configPresence: {},
     configState: null,
     navigationKey: [],
+    sourceRefs: [],
+    targetRefs: [],
     ...overrides,
   };
 }
@@ -50,6 +52,7 @@ function topicTransition(): ManageSnapshot {
   return {
     formatVersion: 1,
     revision: "snapshot-1",
+    configurationPending: false,
     observedAt: "2026-09-14T00:00:00Z",
     namespace: "ma",
     workflowName: "migration-workflow",

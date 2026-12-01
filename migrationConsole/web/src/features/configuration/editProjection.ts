@@ -203,6 +203,9 @@ function appendAddition(
         details: [],
         relationships: [],
         comparisons: [],
+        navigationKey: [],
+        sourceRefs: [],
+        targetRefs: [],
         resourcePlural: null,
         resourceName: null,
         resourceType: null,
@@ -245,6 +248,9 @@ function appendAddition(
     }],
     relationships: [],
     comparisons: [],
+    navigationKey: [],
+    sourceRefs: [],
+    targetRefs: [],
     resourcePlural: addition.resourcePlural ?? null,
     resourceName: addition.nodeKind === "resource"
       ? addition.resourceName

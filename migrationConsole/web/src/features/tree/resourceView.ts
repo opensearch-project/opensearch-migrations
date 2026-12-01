@@ -149,6 +149,8 @@ function emptyTopicGroup(
     configPresence: {},
     configState: null,
     navigationKey: [],
+    sourceRefs: [],
+    targetRefs: [],
   };
 }
 
@@ -157,12 +159,12 @@ function projectKafkaTopicNavigation(
   snapshot: ManageSnapshot,
   mode: ResourceViewMode,
 ): ManageSnapshot {
-  const nodes = Object.fromEntries(
+  const nodes: ManageSnapshot["nodes"] = Object.fromEntries(
     Object.entries(snapshot.nodes).map(([nodeId, node]) => [
       nodeId,
       { ...node, childIds: [...(node.childIds ?? [])] },
     ]),
-  ) as ManageSnapshot["nodes"];
+  );
   const topicNodes = Object.values(nodes).filter(
     (node) => (
       node.kind === "resource"

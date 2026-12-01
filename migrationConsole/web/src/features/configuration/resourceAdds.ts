@@ -83,7 +83,7 @@ export interface PendingResourceRename {
   oldEditTargetId: string;
   oldId: string;
   resourceName: string;
-  resourcePlural: string;
+  resourcePlural?: string;
   resourceType: string;
   status: "syncing" | "applied";
 }

@@ -155,7 +155,7 @@ export function buildValidityItems(
       if (item.connectivity?.target.kind === "repository") return 1;
       const category = item.environment?.references[0]?.category;
       if (category === "secret") return 2;
-      if (category === "configmap") return 3;
+      if (category === "config-map") return 3;
       if (category === "image") return 4;
       return 5;
     };

@@ -7,7 +7,7 @@ import json
 import logging
 import os
 from pathlib import Path
-from typing import Annotated, Any, AsyncIterator, Dict, Optional, Tuple
+from typing import Annotated, Any, AsyncIterator, Optional, Tuple
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import (
@@ -1615,7 +1615,6 @@ def create_app(
             )
         return FileResponse(index_file, media_type="text/html")
 
-    _register_contract_schemas(app)
     return app
 
 
@@ -1673,24 +1672,6 @@ def _encode_log_status_sse(status: Any) -> str:
         sort_keys=True,
     )
     return f"event: stream-state\ndata: {data}\n\n"
-
-
-def _register_contract_schemas(app: FastAPI) -> None:
-    """Include contracts that are introduced before their resource routes."""
-    default_openapi = app.openapi
-
-    def contract_openapi() -> Dict[str, Any]:
-        document = default_openapi()
-        schemas = document.setdefault("components", {}).setdefault("schemas", {})
-        snapshot_schema = ManageSnapshotV1.model_json_schema(
-            ref_template="#/components/schemas/{model}",
-        )
-        definitions = snapshot_schema.pop("$defs", {})
-        schemas.update(definitions)
-        schemas["ManageSnapshotV1"] = snapshot_schema
-        return document
-
-    app.openapi = contract_openapi
 
 
 app = create_app()

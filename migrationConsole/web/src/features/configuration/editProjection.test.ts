@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 
+import { nodeDefaults } from "../../test/fixtures";
 import type { ManageNode, ManageSnapshot } from "../../api/client";
 import {
   projectEditSnapshot,
@@ -19,6 +20,7 @@ function migrationNode(
   status: string,
 ): ManageNode {
   return {
+    ...nodeDefaults(),
     id,
     revision: `${id}-1`,
     parentId: "section:Snapshot Migration",
@@ -148,6 +150,9 @@ test("settles a stable-target rename applied in place", () => {
 
 test("projects a named pending resource into an otherwise empty group", () => {
   const snapshot: ManageSnapshot = {
+    configurationPending: false,
+    problems: [],
+    stale: false,
     formatVersion: 1,
     revision: "draft-1",
     observedAt: "2026-09-10T12:00:00Z",
@@ -157,6 +162,7 @@ test("projects a named pending resource into an otherwise empty group", () => {
     rootIds: ["section:Snapshot Migration"],
     nodes: {
       "section:Snapshot Migration": {
+        ...nodeDefaults(),
         id: "section:Snapshot Migration",
         revision: "section-1",
         parentId: null,

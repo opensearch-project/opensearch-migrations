@@ -1594,9 +1594,6 @@ export function optionalSingleKeyUnionNode(
     const hasObjectValue = value !== undefined && value !== null;
     const unknown = hasObjectValue && !presentBranch;
     const selectedValue = presentBranch?.value ?? options.unsetValue;
-    const branchValue = presentBranch && isPlainObject(value) && isPlainObject(value[presentBranch.value])
-        ? value[presentBranch.value]
-        : {};
     const diagnostics: EditDiagnostic[] = unknown
         ? [{
             severity: "error",

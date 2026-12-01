@@ -220,21 +220,16 @@ def test_openapi_exposes_the_versioned_manage_snapshot_contract(tmp_path):
     assert "ManageSnapshotV1" in schemas
     assert "ManageNodeV1" in schemas
     assert schemas["ManageSnapshotV1"]["properties"]["formatVersion"]["const"] == 1
-    assert schemas["ManageNodeV1"]["properties"]["configState"] == {
-        "anyOf": [
-            {"$ref": "#/components/schemas/ConfigNodeStateV1"},
-            {"type": "null"},
-        ],
-        "default": None,
-    }
-    assert schemas["ManageNodeV1"]["properties"]["activityAt"] == {
-        "anyOf": [
-            {"format": "date-time", "type": "string"},
-            {"type": "null"},
-        ],
-        "default": None,
-        "title": "Activityat",
-    }
+    node = schemas["ManageNodeV1"]
+    assert node["properties"]["configState"]["anyOf"] == [
+        {"$ref": "#/components/schemas/ConfigNodeStateV1"}, {"type": "null"},
+    ]
+    assert node["properties"]["activityAt"]["anyOf"] == [
+        {"format": "date-time", "type": "string"}, {"type": "null"},
+    ]
+    assert {"childIds", "diagnostics", "configPresence"} <= set(node["required"])
+    assert schemas["ClusterCurlRequestV1"]["required"] == ["path"]
+    assert "error" not in schemas["ClusterCurlResultV1"]["required"]
     assert "ConfigDraftV1" not in schemas
     assert "ApplyEditOperationRequestV1" not in schemas
 

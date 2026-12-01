@@ -76,14 +76,14 @@ export interface ResourceGraphRelationship {
 export interface ResourceGraphNode {
     id: string;
     revision: string;
-    parentId: string | null;
+    parentId?: string | null;
     childIds?: string[];
     kind: string;
     label: string;
-    description: string | null;
+    description?: string | null;
     status: string;
-    phase: string | null;
-    valueSummary: string | null;
+    phase?: string | null;
+    valueSummary?: string | null;
     activityAt?: string | null;
     diagnostics?: ResourceGraphDiagnostic[];
     capabilities?: Array<ResourceGraphEditCapability | {kind: string}>;
@@ -94,9 +94,9 @@ export interface ResourceGraphNode {
     }>;
     relationships?: ResourceGraphRelationship[];
     comparisons?: unknown[];
-    resourcePlural: string | null;
-    resourceName: string | null;
-    resourceType: string | null;
+    resourcePlural?: string | null;
+    resourceName?: string | null;
+    resourceType?: string | null;
     configPresence?: Record<string, boolean>;
     configState?: {
         validationErrors: number;
@@ -399,6 +399,9 @@ function emptyNavigationNode<TNode extends ResourceGraphNode>(
         resourceType: null,
         configPresence: {},
         configState: null,
+        navigationKey: [],
+        sourceRefs: [],
+        targetRefs: [],
     } as unknown as TNode;
 }
 
@@ -1080,7 +1083,7 @@ function snapshotGroupId(prefix: string[]): string {
 }
 
 
-function snapshotGroupDepth(nodeId: string | null): number {
+function snapshotGroupDepth(nodeId: string | null | undefined): number {
     if (!nodeId?.startsWith(SNAPSHOT_DYNAMIC_GROUP_PREFIX)) return 0;
     return Number(nodeId.split(":", 3)[1]) || 0;
 }

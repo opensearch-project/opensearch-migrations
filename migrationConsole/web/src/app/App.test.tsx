@@ -21,6 +21,7 @@ import {
 import {
   configDraft,
   manageSnapshot,
+  nodeDefaults,
   type ConfigDraft,
 } from "../test/fixtures";
 import { server } from "../test/server";
@@ -64,17 +65,17 @@ function configFromEditNodes(draft: ConfigDraft): unknown {
       node.path.length > 0
       && node.value !== undefined
       && node.valueKind !== "command"
-      && node.children.length === 0
+      && !node.children?.length
     ) {
       assign(node.path, node.value);
     } else if (
       node.path.length > 0
       && node.valueKind === "object"
-      && node.children.length === 0
+      && !node.children?.length
     ) {
       assign(node.path, {});
     }
-    node.children.forEach(visit);
+    node.children?.forEach(visit);
   };
   draft.editState.nodes.forEach(visit);
   return config;
@@ -188,6 +189,7 @@ function ensureNavigationGroup(
 ) {
   if (!navigation.nodes[sectionId]) {
     navigation.nodes[sectionId] = {
+      ...nodeDefaults(),
       id: sectionId,
       revision: `test:${sectionId}`,
       parentId: null,
@@ -213,6 +215,7 @@ function ensureNavigationGroup(
   const section = navigation.nodes[sectionId];
   if (!navigation.nodes[groupId]) {
     navigation.nodes[groupId] = {
+      ...nodeDefaults(),
       id: groupId,
       revision: `test:${groupId}`,
       parentId: sectionId,
@@ -265,6 +268,7 @@ function addConfigNavigationResource(
   const group = navigation.nodes[groupId];
   if (!group) throw new Error(`Missing test navigation group ${groupId}`);
   navigation.nodes[id] = {
+    ...nodeDefaults(),
     id,
     revision: `test:${id}`,
     parentId: groupId,
@@ -365,9 +369,9 @@ function addSourceDefinitionCollection(
   },
 ) {
   const sourceEdit = draft.editState.nodes
-    .flatMap((node) => node.children)
+    .flatMap((node) => node.children ?? [])
     .find((node) => node.id === "edit:sourceClusters.legacy");
-  if (!sourceEdit) throw new Error("Missing source edit node");
+  if (!sourceEdit?.children) throw new Error("Missing source edit node");
   let snapshotInfo = sourceEdit.children.find(
     (node) => node.id === "edit:sourceClusters.legacy.snapshotInfo",
   );
@@ -394,7 +398,7 @@ function addSourceDefinitionCollection(
     collectionName,
   ];
   const groupId = `definition-group:${collectionTargetId}`;
-  snapshotInfo.children.push({
+  (snapshotInfo.children ??= []).push({
     id: collectionTargetId,
     path: collectionPath,
     label: groupLabel,
@@ -438,6 +442,7 @@ function addSourceDefinitionCollection(
   const source = navigation.nodes[sourceId];
   if (!source) throw new Error("Missing source navigation node");
   navigation.nodes[groupId] = {
+    ...nodeDefaults(),
     id: groupId,
     revision: `test:${groupId}`,
     parentId: sourceId,
@@ -1054,6 +1059,7 @@ test("surfaces failed prerequisites in navigation and workflow activity", async 
     }],
   };
   blockedSnapshot.nodes[failedStepId] = {
+    ...nodeDefaults(),
     id: failedStepId,
     revision: "failed-endpoint-1",
     parentId: captureId,
@@ -1163,6 +1169,7 @@ test("lifts a VAP retry failure and requires reset before resubmitting", async (
     ],
   };
   blockedSnapshot.nodes[applyStepId] = {
+    ...nodeDefaults(),
     id: applyStepId,
     revision: "apply-blocked-1",
     parentId: captureId,
@@ -2817,13 +2824,13 @@ test("expands authored expert sections and supports animated collapse and expand
   const sources = expertDraft.editState.nodes.find(
     (node) => node.id === "edit:sourceClusters",
   );
-  const legacy = sources?.children.find(
+  const legacy = sources?.children?.find(
     (node) => node.id === "edit:sourceClusters.legacy",
   );
-  const advanced = legacy?.children.find(
+  const advanced = legacy?.children?.find(
     (node) => node.id === "edit:sourceClusters.legacy.advanced",
   );
-  if (!advanced) throw new Error("Missing expert fixture");
+  if (!legacy?.children || !advanced) throw new Error("Missing expert fixture");
   advanced.valueKind = "object";
   advanced.collapsed = true;
   advanced.children = [{
@@ -2917,10 +2924,10 @@ test("starts dense subtrees collapsed and reopens one level at a time", async ()
   const sources = denseDraft.editState.nodes.find(
     (node) => node.id === "edit:sourceClusters",
   );
-  const legacy = sources?.children.find(
+  const legacy = sources?.children?.find(
     (node) => node.id === "edit:sourceClusters.legacy",
   );
-  if (!legacy) throw new Error("Missing source fixture");
+  if (!legacy?.children) throw new Error("Missing source fixture");
 
   legacy.children.push({
     id: "edit:sourceClusters.legacy.largeSettings",
@@ -3439,7 +3446,7 @@ test("shows compact resource validation in navigation and hides valid detail", a
   const sourceCollection = validDraft.editState.nodes.find(
     (node) => node.id === "edit:sourceClusters",
   );
-  const sourceEdit = sourceCollection?.children.find(
+  const sourceEdit = sourceCollection?.children?.find(
     (node) => node.id === "edit:sourceClusters.legacy",
   );
   if (!sourceEdit) throw new Error("Missing source fixture");
@@ -3531,13 +3538,13 @@ test("taints validation errors and their configuration and navigation parents", 
   const sourceCollection = invalidDraft.editState.nodes.find(
     (node) => node.id === "edit:sourceClusters",
   );
-  const sourceEdit = sourceCollection?.children.find(
+  const sourceEdit = sourceCollection?.children?.find(
     (node) => node.id === "edit:sourceClusters.legacy",
   );
-  const authentication = sourceEdit?.children.find(
+  const authentication = sourceEdit?.children?.find(
     (node) => node.id === "edit:sourceClusters.legacy.authConfig",
   );
-  const secret = authentication?.children.find(
+  const secret = authentication?.children?.find(
     (node) => (
       node.id
       === "edit:sourceClusters.legacy.authConfig.basic.secretName"
@@ -3872,7 +3879,7 @@ test("creates and selects a proxy topic under the selected Kafka cluster", async
   const traffic = draft.editState.nodes.find(
     (node) => node.id === "edit:traffic",
   );
-  if (!traffic) throw new Error("Missing traffic edit node");
+  if (!traffic?.children) throw new Error("Missing traffic edit node");
   traffic.children.unshift({
     id: "edit:traffic.proxies.capture.kafkaTopic",
     path: ["traffic", "proxies", "capture", "kafkaTopic"],
@@ -3959,13 +3966,13 @@ test("offers topic creation beside a populated topic selector", async () => {
   const traffic = draft.editState.nodes.find(
     (node) => node.id === "edit:traffic",
   );
-  if (!traffic) throw new Error("Missing traffic edit node");
+  if (!traffic?.children) throw new Error("Missing traffic edit node");
   traffic.children.unshift({
     id: "edit:traffic.proxies.capture.kafkaTopic",
     path: ["traffic", "proxies", "capture", "kafkaTopic"],
     label: "Kafka topic",
     value: "existing",
-    valueAuthored: "existing",
+    valueAuthored: true,
     valueKind: "scalar",
     valueType: "string",
     presence: "required",
@@ -4035,7 +4042,7 @@ test("keeps resource creation adjacent to an existing reference", async () => {
   const traffic = draft.editState.nodes.find(
     (node) => node.id === "edit:traffic",
   );
-  if (!traffic) throw new Error("Missing traffic edit node");
+  if (!traffic?.children) throw new Error("Missing traffic edit node");
   traffic.children.unshift({
     id: "edit:traffic.source",
     path: ["traffic", "source"],
@@ -4416,6 +4423,7 @@ test("raw repair identifies and selects an unmapped configuration path", async (
 
 test("opens raw repair when runtime and configuration navigation are empty", async () => {
   const emptySnapshot = structuredClone(manageSnapshot);
+  emptySnapshot.configurationPending = false;
   emptySnapshot.workflow = null;
   emptySnapshot.rootIds = [];
   emptySnapshot.nodes = {};
@@ -4450,6 +4458,7 @@ test("opens raw repair when runtime and configuration navigation are empty", asy
 
 test("opens a blank workflow with add controls and no missing-record errors", async () => {
   const emptySnapshot = structuredClone(manageSnapshot);
+  emptySnapshot.configurationPending = false;
   emptySnapshot.workflow = null;
   emptySnapshot.rootIds = [];
   emptySnapshot.nodes = {};
@@ -4640,7 +4649,7 @@ test("guards browser back navigation before leaving workflow manage", async () =
   renderApp();
   await screen.findByRole("tree", { name: "Workflow resources" });
 
-  fireEvent.popState(globalThis);
+  fireEvent.popState(window);
 
   await waitFor(() => expect(confirm).toHaveBeenCalledWith(
     "Leave Workflow Manage? Active operations will continue in the cluster.",
@@ -5424,13 +5433,13 @@ test("selects an HTTP Basic Auth Secret in the shared resource dialog", async ()
   const sourceClusters = secretDraft.editState.nodes.find(
     (node) => node.id === "edit:sourceClusters",
   );
-  const source = sourceClusters?.children.find(
+  const source = sourceClusters?.children?.find(
     (node) => node.id === "edit:sourceClusters.legacy",
   );
-  const auth = source?.children.find(
+  const auth = source?.children?.find(
     (node) => node.id === "edit:sourceClusters.legacy.authConfig",
   );
-  const secret = auth?.children.find(
+  const secret = auth?.children?.find(
     (node) => node.id.endsWith("basic.secretName"),
   );
   if (!secret) throw new Error("Missing HTTP Basic Secret fixture");
@@ -6231,9 +6240,9 @@ test("cancels inline resource naming and restores tree selection and focus", asy
   const existingSource = within(tree).getByRole("treeitem", {
     name: /^legacy, Addition pending submission$/,
   });
-  expect(existingSource.compareDocumentPosition(
-    nameInput.closest('[role="treeitem"]'),
-  )).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  const newRow = nameInput.closest('[role="treeitem"]');
+  if (!newRow) throw new Error("Missing inline creation row");
+  expect(existingSource.compareDocumentPosition(newRow)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   expect(capture).toHaveAttribute("aria-selected", "false");
 
   await userEvent.keyboard("{Escape}");
@@ -6931,6 +6940,7 @@ test("offers one reset and resubmit action for immutable preflight failures", as
 test("explains why submission is unavailable after validation state changes", async () => {
   let response = structuredClone(manageSnapshot);
   const currentState = structuredClone(manageSnapshot);
+  currentState.configurationPending = false;
   currentState.revision = "snapshot-current";
   const capture = currentState.nodes["resource:captureproxies:capture"];
   capture.revision = "capture-current";
@@ -7001,6 +7011,7 @@ test("enables submit from snapshot-level configuration dirtiness", async () => {
 
 test("offers resubmission when a configured resource is missing", async () => {
   const currentState = structuredClone(manageSnapshot);
+  currentState.configurationPending = false;
   const capture = currentState.nodes["resource:captureproxies:capture"];
   capture.status = "pending";
   capture.phase = "Pending Config";
@@ -7058,6 +7069,7 @@ test("offers resubmission when a configured resource is missing", async () => {
 
 test("offers resubmission when a managed resource has failed", async () => {
   const currentState = structuredClone(manageSnapshot);
+  currentState.configurationPending = false;
   const capture = currentState.nodes["resource:captureproxies:capture"];
   capture.status = "error";
   capture.phase = "Failed";
@@ -7108,7 +7120,10 @@ test("offers submission for a pending resource addition without field diffs", as
     diagnostics: [],
   };
   server.use(
-    http.get("*/api/v1/manage/state", () => HttpResponse.json(pendingState)),
+    http.get("*/api/v1/manage/state", () => HttpResponse.json({
+      ...pendingState,
+      configurationPending: undefined, // Exercise node-level fallback for older snapshots.
+    })),
   );
   renderApp(validDraft);
 

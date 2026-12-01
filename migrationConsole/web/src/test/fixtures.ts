@@ -16,8 +16,20 @@ export interface ConfigDraft {
 }
 
 
+export function nodeDefaults() {
+  return {
+    configPresence: {},
+    navigationKey: [],
+    relationships: [],
+    sourceRefs: [],
+    targetRefs: [],
+  };
+}
+
+
 export const manageSnapshot: ManageSnapshot = {
   formatVersion: 1,
+  configurationPending: true,
   revision: "snapshot-1",
   observedAt: "2026-08-12T16:00:00Z",
   namespace: "ma",
@@ -31,6 +43,7 @@ export const manageSnapshot: ManageSnapshot = {
   rootIds: ["section:Sources", "section:Live Traffic Migration"],
   nodes: {
     "section:Sources": {
+      ...nodeDefaults(),
       id: "section:Sources",
       revision: "sources-section-1",
       parentId: null,
@@ -49,6 +62,7 @@ export const manageSnapshot: ManageSnapshot = {
       resourceName: null,
     },
     "group:Sources:Sources": {
+      ...nodeDefaults(),
       id: "group:Sources:Sources",
       revision: "sources-group-1",
       parentId: "section:Sources",
@@ -67,6 +81,7 @@ export const manageSnapshot: ManageSnapshot = {
       resourceName: null,
     },
     "section:Live Traffic Migration": {
+      ...nodeDefaults(),
       id: "section:Live Traffic Migration",
       revision: "section-1",
       parentId: null,
@@ -88,6 +103,7 @@ export const manageSnapshot: ManageSnapshot = {
       resourceName: null,
     },
     "group:Live Traffic Migration:Capture": {
+      ...nodeDefaults(),
       id: "group:Live Traffic Migration:Capture",
       revision: "capture-group-1",
       parentId: "section:Live Traffic Migration",
@@ -106,6 +122,7 @@ export const manageSnapshot: ManageSnapshot = {
       resourceName: null,
     },
     "resource:captureproxies:capture": {
+      ...nodeDefaults(),
       id: "resource:captureproxies:capture",
       revision: "capture-1",
       parentId: "group:Live Traffic Migration:Capture",
@@ -172,6 +189,7 @@ export const manageSnapshot: ManageSnapshot = {
       resourceType: "Capture proxy",
     },
     "group:Live Traffic Migration:Replay": {
+      ...nodeDefaults(),
       id: "group:Live Traffic Migration:Replay",
       revision: "replay-group-1",
       parentId: "section:Live Traffic Migration",
@@ -190,6 +208,7 @@ export const manageSnapshot: ManageSnapshot = {
       resourceName: null,
     },
     "resource:trafficreplays:replay": {
+      ...nodeDefaults(),
       id: "resource:trafficreplays:replay",
       revision: "replay-1",
       parentId: "group:Live Traffic Migration:Replay",
@@ -226,6 +245,7 @@ export const manageSnapshot: ManageSnapshot = {
       resourceType: "Traffic replay",
     },
     "workflow-step:resource:trafficreplays:replay:deploy": {
+      ...nodeDefaults(),
       id: "workflow-step:resource:trafficreplays:replay:deploy",
       revision: "step-1",
       parentId: "resource:trafficreplays:replay",
@@ -267,6 +287,7 @@ const zeroCounts = {
 
 
 export const configDraft: ConfigDraft = {
+  notices: [],
   baseRevision: "config-base-1",
   draftRevision: "config-draft-1",
   dirty: false,

@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 
+import { nodeDefaults } from "../../test/fixtures";
 import type { ManageNode, ManageSnapshot } from "../../api/client";
 import type { ResourceRenameOption } from "../configuration/resourceAdds";
 import { resourceIdForRenameOption } from "./resourceRenameMatching";
@@ -10,6 +11,7 @@ function migrationNode(
   editTargetId: string | null,
 ): ManageNode {
   return {
+    ...nodeDefaults(),
     id,
     revision: `${id}-1`,
     parentId: "section:Snapshot Migration",
@@ -62,6 +64,9 @@ test("matches duplicate snapshot migration names by stable edit target", () => {
   const firstId = "config:snapshotMigrationConfigs:0";
   const secondId = "config:snapshotMigrationConfigs:1";
   const snapshot: ManageSnapshot = {
+    configurationPending: false,
+    problems: [],
+    stale: false,
     formatVersion: 1,
     revision: "draft-1",
     observedAt: "2026-09-11T12:00:00Z",
