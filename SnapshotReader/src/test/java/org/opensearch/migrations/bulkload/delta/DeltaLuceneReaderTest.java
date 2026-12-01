@@ -132,7 +132,8 @@ class DeltaLuceneReaderTest {
         when(leaf.openNumericValueReader("_version"))
             .thenReturn(docId -> (Long) leaf.getNumericValue(docId, "_version"));
         when(leaf.getSegmentName()).thenReturn(name);
-        when(leaf.getSegmentId()).thenReturn(segmentId == null ? null : segmentId.getBytes(StandardCharsets.UTF_8));
+        when(leaf.getSegmentIdBytes()).thenReturn(segmentId == null ? null : segmentId.getBytes(StandardCharsets.UTF_8));
+        when(leaf.getSegmentId()).thenCallRealMethod();
         when(leaf.maxDoc()).thenReturn(ids.length);
         for (int i = 0; i < ids.length; i++) {
             var id = mock(LuceneField.class);

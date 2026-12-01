@@ -134,7 +134,7 @@ public class LeafReader6 implements LuceneLeafReader {
     }
 
     @Override
-    public byte[] getSegmentId() {
+    public byte[] getSegmentIdBytes() {
         return getSegmentReader().getSegmentInfo().info.getId();
     }
 

@@ -2,6 +2,7 @@ package org.opensearch.migrations.bulkload.lucene;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -41,7 +42,12 @@ public interface LuceneLeafReader {
     public String getSegmentName();
 
     /** Immutable segment ID bytes (do not modify), or null for legacy formats without IDs. */
-    byte[] getSegmentId();
+    byte[] getSegmentIdBytes();
+
+    default String getSegmentId() {
+        var id = getSegmentIdBytes();
+        return id == null ? null : Base64.getEncoder().encodeToString(id);
+    }
 
     public String getSegmentInfoString();
 

@@ -301,7 +301,7 @@ class SolrLuceneDocReaderTest {
             @Override
             public String getSegmentName() { return realReader.getSegmentName(); }
             @Override
-            public byte[] getSegmentId() { return realReader.getSegmentId(); }
+            public byte[] getSegmentIdBytes() { return realReader.getSegmentIdBytes(); }
             @Override
             public String getSegmentInfoString() { return realReader.getSegmentInfoString(); }
         };

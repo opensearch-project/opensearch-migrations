@@ -131,7 +131,7 @@ class SegmentTermIndexTest {
         }
         @Override public int maxDoc() { return 0; }
         @Override public String getSegmentName() { return "stub"; }
-        @Override public byte[] getSegmentId() { return null; }
+        @Override public byte[] getSegmentIdBytes() { return null; }
         @Override public String getSegmentInfoString() { return "stub-info"; }
         @Override public String getContextString() { return "stub-ctx"; }
         @Override public LuceneDocument document(int docId) { return null; }
