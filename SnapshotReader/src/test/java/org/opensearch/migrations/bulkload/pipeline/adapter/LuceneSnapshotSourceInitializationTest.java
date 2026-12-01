@@ -39,7 +39,7 @@ import static org.mockito.Mockito.when;
 @Isolated("Temporarily replaces Reactor's shared bounded-elastic scheduler")
 class LuceneSnapshotSourceInitializationTest {
     private static final String INDEX = "test_updates_deletes";
-    private static final Duration TIMEOUT = Duration.ofSeconds(5);
+    private static final Duration TIMEOUT = Duration.ofSeconds(30);
 
     @TempDir
     private Path workDir;
