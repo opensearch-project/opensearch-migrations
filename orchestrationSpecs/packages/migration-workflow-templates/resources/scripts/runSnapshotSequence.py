@@ -183,8 +183,23 @@ def evaluate_repeat(plan, migration, run):
 
 
 def main():
+    parent = {"metadata": {"name": os.environ["WORKFLOW_NAME"], "uid": os.environ["WORKFLOW_UID"]}}
+
     def interrupted(signum, frame):
         # Evicting this pod does not stop its parent or its independently owned child.
+        # Argo Terminate skips onExit, so stop owned rounds when shutdown is confirmed.
+        try:
+            check_parent(parent)
+        except ParentStopped:
+            children = json.loads(kubectl("get", "workflows", "-l",
+                                          f'migrations.opensearch.org/parent-workflow={parent["metadata"]["name"]}',
+                                          "-o", "json"))["items"]
+            for child in children:
+                if any(owner.get("uid") == parent["metadata"]["uid"] and owner.get("kind") == "Workflow"
+                       for owner in child["metadata"].get("ownerReferences", [])):
+                    stop_child(child)
+        except subprocess.CalledProcessError as error:
+            print(f"Could not confirm parent shutdown: {error.stderr or error}", file=sys.stderr)
         raise SupervisorInterrupted("The supervisor was interrupted; a retry will reattach to the round")
 
     signal.signal(signal.SIGTERM, interrupted)

@@ -95,6 +95,8 @@ the next snapshot begins. Each round runs in a separate child workflow; the
 parent records its position before removing the completed child. Workflow status
 and the live child count stay bounded as rounds accumulate. Snapshot and migration
 resources retain their history, and storage usage grows with retained snapshots.
+The supervisor retries transient Kubernetes errors and allows up to 20 workflow
+retries across the sequence; a persistent failure requires resubmission.
 
 The usual workflow status and approval commands include the active child.
 Stopping the parent stops its child. Resubmission resumes the current round with
