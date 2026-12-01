@@ -310,6 +310,10 @@
               "value": "{{workflow.name}}"
             },
             {
+              "name": "WORKFLOW_UID",
+              "value": "{{workflow.uid}}"
+            },
+            {
               "name": "WORKFLOW_SCRIPTS_ROOT",
               "value": "{{workflow.parameters.workflowScriptsRoot}}"
             }

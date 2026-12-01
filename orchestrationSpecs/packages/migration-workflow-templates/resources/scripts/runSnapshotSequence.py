@@ -211,8 +211,8 @@ def main():
             "dataSnapshotResourceName")
         if predecessor and not get_resource("datasnapshot", predecessor):
             raise RuntimeError(f"Previous snapshot resource {predecessor} is missing; reset from the sequence baseline")
-        completed = (state.get("completed") and state.get("currentMigrationUid") == migration["resourceUid"]
-                     and state.get("currentConfigChecksum") == migration["configChecksum"])
+        completed = (state.get("completed") and state.get("currentMigrationUid") == migration["resourceUid"] and
+                     state.get("currentConfigChecksum") == migration["configChecksum"])
         state = {"run": run, "currentMigrationName": migration["resourceName"],
                  "currentMigrationUid": migration["resourceUid"],
                  "currentConfigChecksum": migration["configChecksum"],

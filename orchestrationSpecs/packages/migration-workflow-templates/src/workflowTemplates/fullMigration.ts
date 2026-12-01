@@ -132,6 +132,7 @@ export const FullMigration = WorkflowBuilder.create({
             .addCommand(["/bin/bash", "-lc"])
             .addEnvVarsFromRecord({
                 WORKFLOW_NAME: expr.getWorkflowValue("name"),
+                WORKFLOW_UID: expr.getWorkflowValue("uid"),
                 ...workflowScriptRootEnvVars(t.inputs.workflowParameters.workflowScriptsRoot)
             })
             .addArgs([workflowScriptCommand("cleanupApprovalGates.sh")])
