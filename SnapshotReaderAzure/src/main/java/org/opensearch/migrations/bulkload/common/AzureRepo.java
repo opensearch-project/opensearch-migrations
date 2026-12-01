@@ -135,6 +135,11 @@ public class AzureRepo implements SourceRepo {
         return fetch(fileFinder.getBlobFilePath(localDir, indexId, shardId, blobName));
     }
 
+    @Override
+    public void releaseShardFiles(String indexId, int shardId) {
+        SourceRepo.deleteCachedShard(localDir, getShardDirPath(indexId, shardId));
+    }
+
     private Path fetch(Path path) {
         ensureFileExistsLocally(makeAzureUri(path), path);
         return path;

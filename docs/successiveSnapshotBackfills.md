@@ -72,8 +72,18 @@ traffic replay for an explicit sequence to depend on its final snapshot.
 
 Each delta uses one RFS session. Within a shard, deletes complete before
 additions. Lucene segment merges can cause an unchanged document to be deleted
-and re-added. RFS rejects a change in an index's primary shard count. Moving a
-document ID between shards via custom routing also requires a fresh full backfill.
+and re-added. A deleted and recreated index has a new source UUID: RFS treats its
+old segments as deletions and its new segments as additions through the same diff.
+One coordinated work item completes all old-shard deletions before writing any
+replacement document, including when the recreated index has a different shard
+count. The target index and its metadata remain in place. Checkpoints resume the
+ordered stream after interruption.
+
+Moving a document ID between shards via custom routing within the same index
+UUID requires a fresh full backfill. A shard-count change without a new source
+UUID is rejected in `UPDATES_AND_DELETES` mode. Explicit external versioning can
+conflict when recreated source documents reset their versions; target-managed
+internal versioning supports the replacement flow.
 
 A round must complete without document errors and pass its approval gate before
 the next snapshot begins. Each round runs in a separate child workflow; the

@@ -6,6 +6,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
@@ -15,6 +16,7 @@ import java.util.function.Supplier;
 
 import org.opensearch.migrations.bulkload.SnapshotExtractor;
 import org.opensearch.migrations.bulkload.common.DeltaMode;
+import org.opensearch.migrations.bulkload.common.LuceneDocumentChange;
 import org.opensearch.migrations.bulkload.common.SnapshotDocumentCounts;
 import org.opensearch.migrations.bulkload.lucene.FieldMappingContext;
 import org.opensearch.migrations.bulkload.pipeline.model.CollectionMetadata;
@@ -57,6 +59,11 @@ public class LuceneSnapshotSource implements DocumentSource {
     private final Map<EsShardPartition, SnapshotExtractor.ShardEntry> previousShardEntryCache = new HashMap<>();
     private final Map<String, Set<String>> snapshotIndices = new HashMap<>();
     private final Set<String> loadedCollections = new HashSet<>();
+    private final Map<EsShardPartition, DeltaShardGroup> deltaShardGroups = new HashMap<>();
+
+    private record DeltaShardGroup(
+        List<SnapshotExtractor.ShardEntry> current, List<SnapshotExtractor.ShardEntry> previous
+    ) {}
 
     private final Map<Partition, SnapshotDocumentCounts> snapshotCounts = new ConcurrentHashMap<>();
 
@@ -194,9 +201,17 @@ public class LuceneSnapshotSource implements DocumentSource {
         if (isDeltaMode() && indicesInSnapshot(previousSnapshotName).contains(collectionName)) {
             extractor.validateDeltaSource(previousSnapshotName, collectionName);
             var previousShards = extractor.listShards(previousSnapshotName, collectionName);
+            if (hasCurrentIndex && !Objects.equals(extractor.getIndexUuid(previousSnapshotName, collectionName),
+                extractor.getIndexUuid(snapshotName, collectionName))) {
+                var currentShards = result.stream().map(shardEntryCache::get).toList();
+                var partition = new EsShardPartition(snapshotName, collectionName, 0);
+                deltaShardGroups.put(partition, new DeltaShardGroup(currentShards, previousShards));
+                loadedCollections.add(collectionName);
+                return List.of(partition);
+            }
             if (deltaMode == DeltaMode.UPDATES_AND_DELETES && hasCurrentIndex && previousShards.size() != result.size()) {
-                throw new IllegalArgumentException("Cannot apply a delta for " + collectionName + ": primary shard count changed from "
-                    + previousShards.size() + " to " + result.size() + ". Start a new full backfill.");
+                throw new IllegalArgumentException("Cannot apply a delta for " + collectionName
+                    + ": primary shard count changed without a new source index UUID");
             }
             for (var entry : previousShards) {
                 var partition = new EsShardPartition(snapshotName, collectionName, entry.shardId());
@@ -244,6 +259,21 @@ public class LuceneSnapshotSource implements DocumentSource {
         var esPartition = (EsShardPartition) partition;
         var entry = resolveShardEntry(esPartition, shardEntryCache);
         var previousEntry = isDeltaMode() ? resolveShardEntry(esPartition, previousShardEntryCache) : null;
+        var group = deltaShardGroups.get(esPartition);
+        if (group != null) {
+            if (maxShardSizeBytes > 0) {
+                var sizes = new HashMap<Integer, Long>();
+                java.util.stream.Stream.concat(group.previous().stream(), group.current().stream())
+                    .forEach(shard -> sizes.merge(shard.shardId(), shard.metadata().getTotalSizeBytes(), Long::sum));
+                for (var size : sizes.values()) {
+                    if (size > maxShardSizeBytes) {
+                        return Flux.error(new ShardTooLargeException(partition, size, maxShardSizeBytes));
+                    }
+                }
+            }
+            return withStreamPositions(extractor.readDeltaDocuments(group.current(), group.previous(), deltaMode,
+                workDir, deltaContextFactory, count -> snapshotCounts.put(partition, count)), startingPosition);
+        }
         if (entry == null && previousEntry == null) {
             return Flux.error(new IllegalArgumentException("Partition not found: " + partition));
         }
@@ -280,17 +310,17 @@ public class LuceneSnapshotSource implements DocumentSource {
                         doc.hints(), doc.sourceMetadata()));
         }
         log.info("Reading delta documents from {} (mode={}, offset={})", partition, deltaMode, startingPosition);
-        return extractor.readDeltaDocuments(entry, previousEntry, deltaMode, workDir, deltaContextFactory,
-                count -> snapshotCounts.put(partition, count))
-            // Delta doc numbers can overlap across snapshots; resume by stream ordinal.
-            .index()
-            .skip(startingPosition)
-            .map(indexed -> {
-                var doc = luceneAdapter.fromLucene(indexed.getT2());
-                var metadata = new HashMap<>(doc.sourceMetadata());
-                metadata.put(Document.SOURCE_META_POSITION, indexed.getT1());
-                return new Document(doc.id(), doc.source(), doc.operation(), doc.hints(), metadata);
-            });
+        return withStreamPositions(extractor.readDeltaDocuments(entry, previousEntry, deltaMode, workDir,
+            deltaContextFactory, count -> snapshotCounts.put(partition, count)), startingPosition);
+    }
+
+    private Flux<Document> withStreamPositions(Flux<LuceneDocumentChange> changes, long startingPosition) {
+        return changes.index().skip(startingPosition).map(indexed -> {
+            var doc = luceneAdapter.fromLucene(indexed.getT2());
+            var metadata = new HashMap<>(doc.sourceMetadata());
+            metadata.put(Document.SOURCE_META_POSITION, indexed.getT1());
+            return new Document(doc.id(), doc.source(), doc.operation(), doc.hints(), metadata);
+        });
     }
 
     private Flux<Document> readRegularDocuments(
@@ -323,6 +353,7 @@ public class LuceneSnapshotSource implements DocumentSource {
         previousShardEntryCache.clear();
         snapshotIndices.clear();
         loadedCollections.clear();
+        deltaShardGroups.clear();
         snapshotCounts.clear();
     }
 }

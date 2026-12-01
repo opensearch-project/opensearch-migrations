@@ -42,6 +42,26 @@ class SnapshotExtractorTest {
     }
 
     @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void indexIdentityComesFromSnapshotSettingsRatherThanTheRepositoryIndexId(boolean flatSettings) {
+        var extractor = createExtractor();
+        var previous = mock(IndexMetadata.class);
+        var current = mock(IndexMetadata.class);
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        when(previous.getSettings()).thenReturn(flatSettings ? mapper.createObjectNode().put("index.uuid", "old-uuid")
+            : mapper.createObjectNode().set("index", mapper.createObjectNode().put("uuid", "old-uuid")));
+        when(current.getSettings()).thenReturn(flatSettings ? mapper.createObjectNode().put("index.uuid", "new-uuid")
+            : mapper.createObjectNode().set("index", mapper.createObjectNode().put("uuid", "new-uuid")));
+        when(indexMetadataFactory.fromRepo("previous", "idx")).thenReturn(previous);
+        when(indexMetadataFactory.fromRepo("current", "idx")).thenReturn(current);
+
+        assertEquals("old-uuid", extractor.getIndexUuid("previous", "idx"));
+        assertEquals("new-uuid", extractor.getIndexUuid("current", "idx"));
+        when(current.getSettings()).thenReturn(mapper.createObjectNode());
+        assertThrows(IllegalArgumentException.class, () -> extractor.getIndexUuid("current", "idx"));
+    }
+
+    @ParameterizedTest
     @ValueSource(ints = {0, 1_07_06_99, 7_10_02_99, 0x08000000 | 1_03_00_99})
     void legacyIndexCreationVersionsUseTypeMetadata(int version) {
         assertEquals("_type", SnapshotExtractor.nestedPathField(version));
