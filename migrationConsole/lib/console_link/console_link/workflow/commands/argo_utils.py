@@ -120,7 +120,4 @@ def workflow_pod_selector(namespace, name):
         label = 'migrations.opensearch.org/workflow'
         if workflow.get('spec', {}).get('podMetadata', {}).get('labels', {}).get(label) == name:
             return f"{label}={name}"
-        names = [name, *(child['metadata']['name'] for child in list_child_workflows(namespace, workflow))]
-        if len(names) > 1:
-            return f"workflows.argoproj.io/workflow in ({','.join(names)})"
     return f"workflows.argoproj.io/workflow={name}"

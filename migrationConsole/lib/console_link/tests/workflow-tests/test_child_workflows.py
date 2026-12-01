@@ -83,8 +83,6 @@ def test_waiting_approval_and_artifacts_follow_only_children_of_the_current_pare
         api.return_value.list_namespaced_custom_object.assert_not_called()
         assert waiting_gates('ma', 'migration') == [('round-42-approval', None, 'step')]
         combined = argo_utils.get_workflow_with_children('ma', 'migration')
-        assert argo_utils.workflow_pod_selector('ma', 'migration') == \
-            'workflows.argoproj.io/workflow in (migration,round-42)'
         root['spec'] = {'podMetadata': {'labels': {'migrations.opensearch.org/workflow': 'migration'}}}
         assert argo_utils.workflow_pod_selector('ma', 'migration') == 'migrations.opensearch.org/workflow=migration'
     assert 'approval' not in root['status']['nodes']
@@ -137,7 +135,8 @@ def test_stop_command_stops_parent_before_children_and_delete_waits_for_cascadin
 
 def test_resubmit_waits_for_sequence_children_before_starting_a_new_parent():
     root, _, _ = workflows()
-    with patch.object(submit, 'get_workflow', return_value=root), \
+    with patch.object(submit, 'workflow_exists', return_value=True), \
+            patch.object(submit, 'get_workflow', return_value=root), \
             patch.object(submit, 'stop_workflow', return_value=True), \
             patch.object(submit, 'delete_workflow', return_value=True) as delete, \
             patch.object(submit, 'wait_until_workflow_deleted', return_value=True) as wait:

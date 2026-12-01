@@ -353,7 +353,7 @@ class TestSubmitHints:
         return [
             patch("console_link.workflow.commands.submit.verify_configured_secrets_exist"),
             patch("console_link.workflow.commands.submit.get_credentials_secret_store_for_namespace"),
-            patch("console_link.workflow.commands.submit.get_workflow", return_value=None),
+            patch("console_link.workflow.commands.submit.workflow_exists", return_value=False),
             patch("console_link.workflow.commands.submit.load_k8s_config"),
         ]
 
@@ -370,7 +370,7 @@ class TestSubmitHints:
     @patch("console_link.workflow.commands.submit.WorkflowConfigStore")
     @patch("console_link.workflow.commands.submit.ScriptRunner")
     @patch("console_link.workflow.commands.submit.load_k8s_config")
-    @patch("console_link.workflow.commands.submit.get_workflow", return_value=None)
+    @patch("console_link.workflow.commands.submit.workflow_exists", return_value=False)
     @patch("console_link.workflow.commands.submit.get_credentials_secret_store_for_namespace")
     @patch("console_link.workflow.commands.submit.verify_configured_secrets_exist")
     def test_success_no_wait_shows_manage_hint(
@@ -391,7 +391,7 @@ class TestSubmitHints:
     @patch("console_link.workflow.commands.submit.WorkflowService")
     @patch("console_link.workflow.commands.submit.ScriptRunner")
     @patch("console_link.workflow.commands.submit.load_k8s_config")
-    @patch("console_link.workflow.commands.submit.get_workflow", return_value=None)
+    @patch("console_link.workflow.commands.submit.workflow_exists", return_value=False)
     @patch("console_link.workflow.commands.submit.get_credentials_secret_store_for_namespace")
     @patch("console_link.workflow.commands.submit.verify_configured_secrets_exist")
     def test_wait_succeeded_shows_complete_hint(
@@ -413,7 +413,7 @@ class TestSubmitHints:
     @patch("console_link.workflow.commands.submit.WorkflowService")
     @patch("console_link.workflow.commands.submit.ScriptRunner")
     @patch("console_link.workflow.commands.submit.load_k8s_config")
-    @patch("console_link.workflow.commands.submit.get_workflow", return_value=None)
+    @patch("console_link.workflow.commands.submit.workflow_exists", return_value=False)
     @patch("console_link.workflow.commands.submit.get_credentials_secret_store_for_namespace")
     @patch("console_link.workflow.commands.submit.verify_configured_secrets_exist")
     def test_wait_failed_shows_fix_hint(
@@ -435,7 +435,7 @@ class TestSubmitHints:
     @patch("console_link.workflow.commands.submit.WorkflowService")
     @patch("console_link.workflow.commands.submit.ScriptRunner")
     @patch("console_link.workflow.commands.submit.load_k8s_config")
-    @patch("console_link.workflow.commands.submit.get_workflow", return_value=None)
+    @patch("console_link.workflow.commands.submit.workflow_exists", return_value=False)
     @patch("console_link.workflow.commands.submit.get_credentials_secret_store_for_namespace")
     @patch("console_link.workflow.commands.submit.verify_configured_secrets_exist")
     def test_wait_timeout_shows_manage_hint(
@@ -457,7 +457,7 @@ class TestSubmitHints:
     @patch("console_link.workflow.commands.submit.WorkflowService")
     @patch("console_link.workflow.commands.submit.ScriptRunner")
     @patch("console_link.workflow.commands.submit.load_k8s_config")
-    @patch("console_link.workflow.commands.submit.get_workflow", return_value=None)
+    @patch("console_link.workflow.commands.submit.workflow_exists", return_value=False)
     @patch("console_link.workflow.commands.submit.get_credentials_secret_store_for_namespace")
     @patch("console_link.workflow.commands.submit.verify_configured_secrets_exist")
     def test_wait_monitor_error_shows_monitor_hint(
@@ -482,7 +482,7 @@ class TestSubmitHints:
     @patch("console_link.workflow.commands.submit.WorkflowConfigStore")
     @patch("console_link.workflow.commands.submit.ScriptRunner")
     @patch("console_link.workflow.commands.submit.load_k8s_config")
-    @patch("console_link.workflow.commands.submit.get_workflow", return_value=None)
+    @patch("console_link.workflow.commands.submit.workflow_exists", return_value=False)
     @patch("console_link.workflow.commands.submit.get_credentials_secret_store_for_namespace")
     @patch("console_link.workflow.commands.submit.verify_configured_secrets_exist")
     def test_script_error_shows_fix_above_hint(
@@ -502,7 +502,7 @@ class TestSubmitHints:
     @patch("console_link.workflow.commands.submit.WorkflowConfigStore")
     @patch("console_link.workflow.commands.submit.ScriptRunner")
     @patch("console_link.workflow.commands.submit.load_k8s_config")
-    @patch("console_link.workflow.commands.submit.get_workflow", return_value=None)
+    @patch("console_link.workflow.commands.submit.workflow_exists", return_value=False)
     @patch("console_link.workflow.commands.submit.get_credentials_secret_store_for_namespace")
     @patch("console_link.workflow.commands.submit.verify_configured_secrets_exist")
     def test_general_exception_shows_fix_above_hint(
@@ -520,7 +520,7 @@ class TestSubmitHints:
     @patch("console_link.workflow.commands.submit.WorkflowConfigStore")
     @patch("console_link.workflow.commands.submit.ScriptRunner")
     @patch("console_link.workflow.commands.submit.load_k8s_config")
-    @patch("console_link.workflow.commands.submit.get_workflow", return_value=None)
+    @patch("console_link.workflow.commands.submit.workflow_exists", return_value=False)
     @patch("console_link.workflow.commands.submit.get_credentials_secret_store_for_namespace")
     @patch("console_link.workflow.commands.submit.verify_configured_secrets_exist")
     def test_file_not_found_does_not_show_fix_hint(

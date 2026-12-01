@@ -56,7 +56,7 @@ class TestWorkflowCLICommands:
     @patch('console_link.workflow.commands.submit.get_credentials_secret_store_for_namespace')
     @patch('console_link.workflow.commands.submit.delete_workflow')
     @patch('console_link.workflow.commands.submit.stop_workflow')
-    @patch('console_link.workflow.commands.submit.get_workflow')
+    @patch('console_link.workflow.commands.submit.workflow_exists')
     @patch('console_link.workflow.commands.submit.load_k8s_config')
     @patch('console_link.workflow.services.script_runner.subprocess.run')
     @patch('console_link.workflow.commands.submit.WorkflowConfigStore')
@@ -65,7 +65,7 @@ class TestWorkflowCLICommands:
         mock_store_class,
         mock_subprocess,
         _mock_k8s,
-        mock_workflow,
+        mock_exists,
         mock_stop,
         mock_delete,
         _mock_get_secret_store,
@@ -77,7 +77,7 @@ class TestWorkflowCLICommands:
             returncode=0,
             stdout='{"workflow_name": "test-workflow-abc", "workflow_uid": "uid-123", "namespace": "ma"}'
         )
-        mock_workflow.return_value = None
+        mock_exists.return_value = False
 
         runner = CliRunner()
 
@@ -159,7 +159,7 @@ class TestWorkflowCLICommands:
     @patch('console_link.workflow.commands.submit.get_credentials_secret_store_for_namespace')
     @patch('console_link.workflow.commands.submit.delete_workflow')
     @patch('console_link.workflow.commands.submit.stop_workflow')
-    @patch('console_link.workflow.commands.submit.get_workflow')
+    @patch('console_link.workflow.commands.submit.workflow_exists')
     @patch('console_link.workflow.commands.submit.load_k8s_config')
     @patch('console_link.workflow.services.script_runner.subprocess.run')
     @patch('console_link.workflow.commands.submit.WorkflowService')
@@ -170,7 +170,7 @@ class TestWorkflowCLICommands:
         mock_service_class,
         mock_subprocess,
         _mock_k8s,
-        mock_workflow,
+        mock_exists,
         mock_stop,
         mock_delete,
         _mock_get_secret_store,
@@ -182,7 +182,7 @@ class TestWorkflowCLICommands:
             returncode=0,
             stdout='{"workflow_name": "test-workflow-abc", "workflow_uid": "uid-123", "namespace": "ma"}'
         )
-        mock_workflow.return_value = None
+        mock_exists.return_value = False
 
         runner = CliRunner()
 
@@ -228,7 +228,8 @@ class TestWorkflowCLICommands:
     @patch('console_link.workflow.commands.submit.delete_workflow')
     @patch('console_link.workflow.commands.submit.wait_until_workflow_deleted')
     @patch('console_link.workflow.commands.submit.stop_workflow')
-    @patch('console_link.workflow.commands.submit.get_workflow')
+    @patch('console_link.workflow.commands.submit.get_workflow', return_value={})
+    @patch('console_link.workflow.commands.submit.workflow_exists')
     @patch('console_link.workflow.commands.submit.load_k8s_config')
     @patch('console_link.workflow.services.script_runner.subprocess.run')
     @patch('console_link.workflow.commands.submit.WorkflowConfigStore')
@@ -237,7 +238,8 @@ class TestWorkflowCLICommands:
         mock_store_class,
         mock_subprocess,
         _mock_k8s,
-        mock_workflow,
+        mock_exists,
+        _mock_workflow,
         mock_stop,
         mock_wait_until_deleted,
         mock_delete,
@@ -249,7 +251,7 @@ class TestWorkflowCLICommands:
             returncode=0,
             stdout='{"workflow_name": "test-workflow-abc", "workflow_uid": "uid-123", "namespace": "ma"}'
         )
-        mock_workflow.return_value = {'metadata': {'name': 'migration-workflow'}}
+        mock_exists.return_value = True
         mock_stop.return_value = True
         mock_delete.return_value = True
         mock_wait_until_deleted.return_value = True
@@ -273,7 +275,7 @@ class TestWorkflowCLICommands:
         assert "Existing workflow 'migration-workflow' found; replacing..." in result.output
         assert 'Stopped' in result.output
         assert 'Deleted' in result.output
-        mock_workflow.assert_called_once_with('ma', 'migration-workflow')
+        mock_exists.assert_called_once_with('ma', 'migration-workflow')
         mock_stop.assert_called_once_with('ma', 'migration-workflow')
         mock_delete.assert_called_once_with('ma', 'migration-workflow')
         mock_wait_until_deleted.assert_called_once_with('ma', 'migration-workflow')
@@ -1688,7 +1690,7 @@ class TestWorkflowCLICommands:
     @patch('console_link.workflow.commands.submit.get_credentials_secret_store_for_namespace')
     @patch('console_link.workflow.commands.submit.delete_workflow')
     @patch('console_link.workflow.commands.submit.stop_workflow')
-    @patch('console_link.workflow.commands.submit.get_workflow')
+    @patch('console_link.workflow.commands.submit.workflow_exists')
     @patch('console_link.workflow.commands.submit.load_k8s_config')
     @patch('console_link.workflow.services.script_runner.subprocess.run')
     @patch('console_link.workflow.commands.submit.WorkflowConfigStore')
@@ -1697,7 +1699,7 @@ class TestWorkflowCLICommands:
         mock_store_class,
         mock_subprocess,
         _mock_k8s,
-        mock_workflow,
+        mock_exists,
         mock_stop,
         mock_delete,
         _mock_get_secret_store,
@@ -1709,7 +1711,7 @@ class TestWorkflowCLICommands:
             returncode=0,
             stdout='{"workflow_name": "test-workflow-def", "workflow_uid": "uid-789", "namespace": "ma"}'
         )
-        mock_workflow.return_value = None
+        mock_exists.return_value = False
 
         runner = CliRunner()
 

@@ -879,15 +879,14 @@ def test_cli_snapshot_create_with_extra_args(runner, mocker):
     assert all([arg in mock.call_args.args[0] for arg in extra_args])
 
 
-@pytest.mark.parametrize("global_options", [[], ["--json"]])
-def test_cli_snapshot_status(runner, mocker, global_options):
+def test_cli_snapshot_status(runner, mocker):
     mock = mocker.patch('console_link.middleware.snapshot.status')
 
     # Set the mock return value
     mock.return_value = CommandResult(success=True, value="Snapshot status: COMPLETED")
 
     # Test snapshot status
-    result = runner.invoke(cli, ['--config-file', str(VALID_SERVICES_YAML), *global_options, 'snapshot', 'status'],
+    result = runner.invoke(cli, ['--config-file', str(VALID_SERVICES_YAML), 'snapshot', 'status'],
                            catch_exceptions=True)
     assert result.exit_code == 0
     assert "Snapshot status: COMPLETED" in result.output

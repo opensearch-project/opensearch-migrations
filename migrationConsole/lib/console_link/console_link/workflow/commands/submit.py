@@ -15,7 +15,7 @@ from ..models.utils import ExitCode, load_k8s_config, get_current_namespace
 from ..models.workflow_config_store import WorkflowConfigStore
 from ..services.workflow_service import WorkflowService
 from ..services.script_runner import ScriptRunner
-from .argo_utils import get_workflow, stop_workflow, delete_workflow, wait_until_workflow_deleted
+from .argo_utils import get_workflow, workflow_exists, stop_workflow, delete_workflow, wait_until_workflow_deleted
 from ..child_workflows import has_snapshot_sequences
 from .autocomplete_workflows import DEFAULT_WORKFLOW_NAME, get_workflow_completions
 from .secret_utils import get_credentials_secret_store_for_namespace, verify_configured_secrets_exist
@@ -68,11 +68,10 @@ def _handle_workflow_wait(
 
 def _remove_existing_workflow(workflow_name, namespace):
     """Stop and delete an existing workflow if one is found. Returns True if removed."""
-    workflow = get_workflow(namespace, workflow_name)
-    if not workflow:
+    if not workflow_exists(namespace, workflow_name):
         return False
 
-    has_rounds = has_snapshot_sequences(workflow)
+    has_rounds = has_snapshot_sequences(get_workflow(namespace, workflow_name) or {})
     click.echo(f"Existing workflow '{workflow_name}' found; replacing...")
     if stop_workflow(namespace, workflow_name):
         click.echo("  Stopped")
