@@ -182,7 +182,9 @@ def _serve_native_manage_app(
     help='Argo Server URL (default: ARGO_SERVER env var, or ARGO_SERVER_SERVICE_HOST:ARGO_SERVER_SERVICE_PORT)'
 )
 @click.option('--namespace', default=get_current_namespace, hidden=True, envvar='WORKFLOW_NAMESPACE')
-@click.option('--insecure', is_flag=True, default=True, hidden=True, envvar='WORKFLOW_INSECURE')
+@click.option('--insecure/--no-insecure', default=True, hidden=True, envvar='WORKFLOW_INSECURE',
+              help='Skip TLS verification for the Argo server. On by default because the '
+                   'in-cluster Argo server uses a self-signed certificate.')
 @click.option('--token', hidden=True, envvar='ARGO_TOKEN')
 @click.option('--resource-view/--step-view', default=True, show_default='resource-view',
               help='Show the resource-centric view (--resource-view) or the current Argo '

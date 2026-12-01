@@ -246,7 +246,14 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         "--argo-server",
         default=DEFAULT_ARGO_SERVER_URL,
     )
-    parser.add_argument("--insecure", action="store_true", default=True)
+    parser.add_argument(
+        "--insecure",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Skip TLS verification for the Argo server. On by default because "
+             "the in-cluster Argo server uses a self-signed certificate; pass "
+             "--no-insecure to verify its certificate.",
+    )
     parser.add_argument("--token")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", default=8000, type=int)

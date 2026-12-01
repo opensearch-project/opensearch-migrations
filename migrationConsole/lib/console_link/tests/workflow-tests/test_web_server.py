@@ -79,3 +79,17 @@ def test_cloudwatch_log_group_url_requires_explicit_configuration(
     log_group,
 ):
     assert cloudwatch_log_group_url(region, log_group) is None
+
+
+@pytest.mark.parametrize("argv,insecure", [
+    ([], True),
+    (["--insecure"], True),
+    (["--no-insecure"], False),
+])
+def test_argo_tls_verification_can_be_enabled(monkeypatch, argv, insecure):
+    from console_link.workflow.web import server
+
+    run_server = Mock()
+    monkeypatch.setattr(server, "run_server", run_server)
+    server.main(argv)
+    assert run_server.call_args.kwargs["insecure"] is insecure
