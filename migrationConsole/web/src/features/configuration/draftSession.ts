@@ -5,6 +5,7 @@ import {
 } from "@tanstack/react-query";
 
 import type { EditOperation } from "@opensearch-migrations/config-edit-core";
+import { forgetParkedDraft, restoreDraft } from "./parkedDraft";
 
 import {
   getConfigurationDocument,
@@ -38,7 +39,7 @@ export async function fetchFreshBrowserDraft(): Promise<BrowserConfigDraft> {
     getConfigurationDocument(),
     getConfigurationSchema(),
   ]);
-  return createBrowserConfigDraft(document, undefined, schema.unifiedSchema);
+  return restoreDraft(document, schema);
 }
 
 // The one query over the draft, shared by the app shell and the editor.
@@ -66,6 +67,7 @@ function writeBrowserDraft(
 }
 
 export function discardBrowserDraft(queryClient: QueryClient): void {
+  forgetParkedDraft();
   queryClient.removeQueries({ queryKey: BROWSER_CONFIG_DRAFT_QUERY_KEY });
 }
 
@@ -179,6 +181,7 @@ export function revertBrowserDraft(
   const next = remote
     ? createBrowserConfigDraft(remote, undefined, current.unifiedSchema)
     : revertedBrowserConfigDraft(current);
+  forgetParkedDraft();
   writeBrowserDraft(queryClient, next);
   return next;
 }

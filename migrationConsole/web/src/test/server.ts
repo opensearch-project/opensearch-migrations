@@ -20,6 +20,7 @@ export const server = setupServer(
     HttpResponse.json({
       status: "ok",
       apiVersion: "v1",
+      deployment: { id: "stage-installation", cluster: "staging", namespace: "ma" },
     }),
   ),
   http.get("*/api/v1/manage/state", () =>

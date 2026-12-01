@@ -25,6 +25,7 @@ import {
   type BrowserConfigDraft,
 } from "../browserDraft";
 import { fieldValidationProblem } from "../fieldValidation";
+import { useParkedState } from "../parkedDraft";
 import {
   resourceAddPlacement,
 } from "../resourceAdds";
@@ -128,12 +129,12 @@ export function ConfigPropertyRow({
   onCheckConnectivity: (targetIds: string[]) => void;
   retainedOptional: boolean;
 }>) {
-  const [renaming, setRenaming] = useState(false);
-  const [addingCommandId, setAddingCommandId] = useState<string | null>(null);
+  const [renaming, setRenaming] = useParkedState(`${node.id}:renaming`, false);
+  const [addingCommandId, setAddingCommandId] = useParkedState<string | null>(`${node.id}:adding`, null);
   const [referenceApplying, setReferenceApplying] = useState(false);
   const [externalEditorOpen, setExternalEditorOpen] = useState(false);
   const externalEditorTriggerRef = useRef<HTMLButtonElement>(null);
-  const [newName, setNewName] = useState(node.path.at(-1) ?? "");
+  const [newName, setNewName] = useParkedState(`${node.id}:newName`, node.path.at(-1) ?? "");
   const renameFormRef = useEscapeCancel<HTMLFormElement>(
     () => setRenaming(false),
     !renaming,

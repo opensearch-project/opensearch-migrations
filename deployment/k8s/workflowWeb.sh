@@ -159,19 +159,27 @@ kube() {
   "${KUBECTL}" --context "${KUBE_CONTEXT}" -n "${NAMESPACE}" "$@"
 }
 
+cluster_label=""
 if [[ "${ACTION}" == "start" ]]; then
+  cluster_label="$(kube config view --minify -o 'jsonpath={.contexts[0].context.cluster}')"
+  # EKS kubeconfig cluster entries are commonly ARNs.
+  if [[ "${cluster_label}" == arn:*:eks:*:cluster/* ]]; then
+    cluster_label="${cluster_label##*/}"
+  fi
   echo "Waiting for statefulset/${STATEFULSET_NAME} in ${KUBE_CONTEXT}/${NAMESPACE}..."
   kube rollout status "statefulset/${STATEFULSET_NAME}" --timeout=10m
 fi
 
-kube exec -i "${POD_NAME}" -- env \
-  MANAGE_WEB_ACTION="${ACTION}" \
-  MANAGE_WEB_ARGO_SERVER="${ARGO_SERVER}" \
-  MANAGE_WEB_FOLLOW_LOGS="${FOLLOW_LOGS}" \
-  MANAGE_WEB_NAMESPACE="${NAMESPACE}" \
-  MANAGE_WEB_PORT="${REMOTE_PORT}" \
-  MANAGE_WEB_WORKFLOW="${WORKFLOW_NAME}" \
-  bash -s <<'REMOTE_SCRIPT'
+manage_web_process() {
+  kube exec -i "${POD_NAME}" -- env \
+    MANAGE_WEB_ACTION="${ACTION}" \
+    MANAGE_WEB_ARGO_SERVER="${ARGO_SERVER}" \
+    MANAGE_WEB_FOLLOW_LOGS="${FOLLOW_LOGS}" \
+    MANAGE_WEB_NAMESPACE="${NAMESPACE}" \
+    MANAGE_WEB_CLUSTER_NAME="${cluster_label}" \
+    MANAGE_WEB_PORT="${REMOTE_PORT}" \
+    MANAGE_WEB_WORKFLOW="${WORKFLOW_NAME}" \
+    bash -s <<'REMOTE_SCRIPT'
 set -euo pipefail
 
 PID_FILE=/tmp/workflow-manage-web.pid
@@ -189,7 +197,7 @@ with urllib.request.urlopen(
     timeout=2,
 ) as response:
     body = json.load(response)
-    if response.status != 200 or body.get("status") != "ok":
+    if response.status != 200 or body.get("status") != "ok" or not body.get("deployment", {}).get("id"):
         raise SystemExit(1)
 PY
 }
@@ -288,7 +296,9 @@ case "${MANAGE_WEB_ACTION}" in
     ;;
 esac
 REMOTE_SCRIPT
+}
 
+manage_web_process
 if [[ "${ACTION}" != "start" ]]; then
   exit 0
 fi
@@ -317,6 +327,12 @@ attempt=1
 while true; do
   if (( attempt > 1 )); then
     echo "Restarting port-forward (attempt ${attempt})..." >&2
+    # A replacement pod has no WebUI process until the launcher starts it.
+    if ! manage_web_process; then
+      sleep "${PORT_FORWARD_RETRY_SECONDS}"
+      attempt=$((attempt + 1))
+      continue
+    fi
   fi
 
   "${KUBECTL}" --context "${KUBE_CONTEXT}" -n "${NAMESPACE}" \

@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import { App } from "./app/App";
+import { DeploymentGate } from "./app/DeploymentGate";
 import { AppErrorBoundary } from "./components/AppErrorBoundary";
 import "./styles.css";
 
@@ -20,7 +21,7 @@ createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <AppErrorBoundary>
       <QueryClientProvider client={queryClient}>
-        <App />
+        <DeploymentGate><App /></DeploymentGate>
       </QueryClientProvider>
     </AppErrorBoundary>
   </StrictMode>,

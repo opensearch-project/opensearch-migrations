@@ -1,4 +1,5 @@
 import createClient from "openapi-fetch";
+import { deploymentFetch, deploymentUrl } from "./deployment";
 
 import type { components, paths } from "./schema.generated";
 
@@ -54,7 +55,7 @@ export type ExternalResourceMutation =
 
 const client = createClient<paths>({
   baseUrl: globalThis.location.origin,
-  fetch: (...args) => globalThis.fetch(...args),
+  fetch: deploymentFetch,
 });
 
 
@@ -104,6 +105,9 @@ export async function getHealth() {
       "Workflow Manage server is unavailable",
       error,
     );
+  }
+  if (!data.deployment?.id || !data.deployment.cluster || !data.deployment.namespace) {
+    throw new Error("The server did not identify its deployment.");
   }
   return data;
 }
@@ -539,7 +543,7 @@ export async function getOutputContent(
 
 export function outputDownloadUrl(outputId: string): string {
   const params = new URLSearchParams({ outputId });
-  return `/api/v1/outputs/download?${params.toString()}`;
+  return deploymentUrl(`/api/v1/outputs/download?${params.toString()}`);
 }
 
 
@@ -648,7 +652,7 @@ export function logEventsUrl(
   const params = new URLSearchParams({
     after: String(afterSequence),
   });
-  return (
+  return deploymentUrl(
     `/api/v1/log-streams/${encodeURIComponent(streamId)}/events?`
     + params.toString()
   );

@@ -5,8 +5,25 @@ import requests
 
 from console_link.workflow.web.server import (
     cloudwatch_log_group_url,
+    deployment_identity,
     load_workflow_for_approvals,
 )
+
+
+@pytest.mark.parametrize("labels,display_name", [
+    ({}, "kind-staging"),
+    ({"workflowWebClusterName": "production"}, "production"),
+])
+def test_replacement_console_reads_the_same_installed_identity(monkeypatch, labels, display_name):
+    monkeypatch.setenv("MANAGE_WEB_CLUSTER_NAME", "kind-staging")
+    for _ in range(2):
+        runtime = Mock(context_name="in-cluster")
+        runtime.core_api.read_namespaced_config_map.return_value = Mock(
+            metadata=Mock(uid="installation-uid"), data=labels,
+        )
+        identity = deployment_identity(runtime, "ma")
+        runtime.core_api.read_namespaced_config_map.assert_called_once_with("provider-config", "ma")
+        assert identity.model_dump() == {"id": "installation-uid", "namespace": "ma", "cluster": display_name}
 
 
 def _http_error(status_code):

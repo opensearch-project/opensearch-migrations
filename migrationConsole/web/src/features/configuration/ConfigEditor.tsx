@@ -8,6 +8,8 @@ import {
   type FormEvent,
 } from "react";
 import { createPortal } from "react-dom";
+import { switchingDeployment } from "../../api/deployment";
+import { parkedField, useParkedField } from "./parkedDraft";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
@@ -226,9 +228,8 @@ export function ConfigEditor({
 }: Readonly<ConfigEditorProps>) {
   const queryClient = useQueryClient();
   const draftQuery = useBrowserDraft();
-  const [selectedId, setSelectedId] = useState<string | null>(
-    initialTargetId ?? null,
-  );
+  const [selectedId, setSelectedId] = useState(() => parkedField("editorSelection", initialTargetId ?? null));
+  useParkedField("editorSelection", selectedId);
   const [connectivityDialogOpen, setConnectivityDialogOpen] = useState(false);
   const [activeTargetId, setActiveTargetId] = useState<string | null>(
     initialTargetId ?? null,
@@ -261,16 +262,20 @@ export function ConfigEditor({
     () => new Set(),
   );
   const [locallyEditedIds, setLocallyEditedIds] = useState<Set<string>>(
-    () => new Set(),
+    () => new Set(parkedField<string[]>("dirtyFields", [])),
   );
+  useParkedField("dirtyFields", [...locallyEditedIds]);
   const [rawYamlText, setRawYamlText] = useState("");
   const [rawYamlDirty, setRawYamlDirty] = useState(false);
+  useParkedField("rawRepair", rawYamlDirty ? rawYamlText : undefined);
   const busy = false;
   const [actionPending, setActionPending] = useState(false);
   const [problem, setProblem] = useState("");
   const [notice, setNotice] = useState("");
   const [titleRenaming, setTitleRenaming] = useState(false);
   const [titleRenameName, setTitleRenameName] = useState("");
+  const previousRename = useRef(parkedField<{ target?: string | null; name: string } | null>("rename", null));
+  useParkedField("rename", titleRenaming ? { target: initialTargetId, name: titleRenameName } : undefined);
   const [pendingCreatedTarget, setPendingCreatedTarget] = useState<{
     targetId: string;
     focus: CreatedReferenceFocus;
@@ -608,9 +613,10 @@ export function ConfigEditor({
 
   useEffect(() => {
     const focusCreatedName = autoRenameTarget.current === initialTargetId;
+    if (previousRename.current?.target !== initialTargetId) previousRename.current = null;
     setActiveTargetId(initialTargetId ?? null);
-    setTitleRenaming(focusCreatedName);
-    setTitleRenameName("");
+    setTitleRenaming(focusCreatedName || previousRename.current !== null);
+    setTitleRenameName(previousRename.current?.name ?? "");
     if (focusCreatedName) autoRenameTarget.current = null;
   }, [initialTargetId]);
 
@@ -733,6 +739,7 @@ export function ConfigEditor({
   useEffect(() => {
     if (!draft?.dirty && !hasLocalEdits) return;
     const warn = (event: BeforeUnloadEvent) => {
+      if (switchingDeployment()) return;
       event.preventDefault();
       event.returnValue = "";
     };

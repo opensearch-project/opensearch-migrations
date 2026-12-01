@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 from typing import Annotated, Any, AsyncIterator, Dict, Optional, Tuple
 
-from fastapi import FastAPI, Header, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import (
     FileResponse,
     JSONResponse,
@@ -62,6 +62,7 @@ from .contracts import (
     ConfigReviewV1,
     ClusterCurlRequestV1,
     ClusterCurlResultV1,
+    DeploymentV1,
     ExecuteResetRequestV1,
     ExternalResourceContextRequestV1,
     ExternalResourceDetailsRequestV1,
@@ -151,6 +152,7 @@ def create_app(
     logs: Optional[Any] = None,
     runtime_services: Optional[WebRuntimeServices] = None,
     settings: Optional[WebAppSettings] = None,
+    deployment: Optional[DeploymentV1] = None,
 ) -> FastAPI:
     resolved_settings = settings or WebAppSettings()
     resolved_runtime_services = runtime_services or WebRuntimeServices()
@@ -179,12 +181,42 @@ def create_app(
             if logs is not None and hasattr(logs, "shutdown"):
                 logs.shutdown()
 
+    async def check_deployment(
+        request: Request,
+        expected: Annotated[Optional[str], Header(
+            alias="X-Workflow-Deployment",
+            description="Deployment ID from system/health. Required for writes.",
+        )] = None,
+    ):
+        if not request.url.path.startswith("/api/v1/"):
+            return
+        if deployment is None:
+            raise HTTPException(status_code=503, detail="Deployment identity is unavailable.")
+        if request.url.path == "/api/v1/system/health":
+            return
+        if request.method in {"GET", "HEAD", "OPTIONS"}:
+            # Native EventSource and download links cannot send a custom header.
+            if expected is None:
+                expected = request.query_params.get("deploymentId")
+            if expected is None:
+                return
+        if expected != deployment.id:
+            raise HTTPException(
+                status_code=409 if expected else 428,
+                detail={
+                    "code": "deployment_mismatch",
+                    "message": "Verify the connected deployment before continuing.",
+                },
+                headers={"X-Workflow-Deployment": deployment.id, "Cache-Control": "no-store"},
+            )
+
     app = FastAPI(
         title="Workflow Manage API",
         version="1.0.0",
         docs_url="/api/docs",
         openapi_url="/api/openapi.json",
         lifespan=lifespan,
+        dependencies=[Depends(check_deployment)],
     )
     app.add_middleware(
         LoopbackHostMiddleware,
@@ -202,8 +234,9 @@ def create_app(
         response_model=HealthV1,
         tags=["system"],
     )
-    async def health() -> HealthV1:
-        return HealthV1()
+    async def health(response: Response) -> HealthV1:
+        response.headers["Cache-Control"] = "no-store"
+        return HealthV1(deployment=deployment)
 
     @app.get(
         "/api/v1/manage/state",

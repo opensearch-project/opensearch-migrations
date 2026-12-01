@@ -20,6 +20,20 @@ pod and run a local port-forward with:
 Open `http://127.0.0.1:8000`. API documentation is available at
 `http://127.0.0.1:8000/api/docs`.
 
+The header identifies the cluster and namespace. Each tab remembers its deployment
+across reloads. If the port-forward changes targets, the tab pauses until you
+choose **Switch**. Reconnect the previous target to return to its configuration
+draft in the same tab.
+
+The deployment ID is the Kubernetes UID of the installed `provider-config`
+ConfigMap. It survives console pod replacement and Helm upgrades in place.
+Deleting and recreating that ConfigMap gives the installation a new ID.
+Set the Helm value `cluster.displayName` to override the displayed cluster
+name. The defaults use the EKS cluster name or the launcher’s kubeconfig
+cluster entry.
+`GET /api/v1/system/health` returns the ID in `deployment.id`. API clients
+must send that value in `X-Workflow-Deployment` on write requests.
+
 `start` keeps the port-forward in the foreground and restarts it when `kubectl`
 exits unexpectedly. Ctrl-C stops the retry loop but leaves the in-pod server
 running. Its lifecycle can be inspected separately:

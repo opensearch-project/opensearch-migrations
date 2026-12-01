@@ -495,6 +495,7 @@ test("renders real manage state with exact-node details and capabilities", async
   await expect(getHealth()).resolves.toEqual({
     status: "ok",
     apiVersion: "v1",
+    deployment: { id: "stage-installation", cluster: "staging", namespace: "ma" },
   });
   renderApp();
 

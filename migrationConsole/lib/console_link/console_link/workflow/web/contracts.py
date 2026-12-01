@@ -70,9 +70,16 @@ class WebModel(BaseModel):
     )
 
 
+class DeploymentV1(WebModel):
+    id: str = Field(min_length=1)
+    cluster: str = Field(min_length=1)
+    namespace: str = Field(min_length=1)
+
+
 class HealthV1(WebModel):
     status: Literal["ok"] = "ok"
     api_version: Literal["v1"] = "v1"
+    deployment: DeploymentV1
 
 
 class DiagnosticV1(WebModel):

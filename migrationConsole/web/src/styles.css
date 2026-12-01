@@ -47,6 +47,28 @@ body {
   overflow: hidden;
 }
 
+.deployment-session:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.deployment-view {
+  flex: 1;
+  min-height: 0;
+}
+
+.deployment-target {
+  padding: 3px 16px;
+  background: var(--accent-soft);
+  color: var(--text);
+  font-size: 0.85rem;
+}
+
+.deployment-change::backdrop {
+  background: var(--canvas);
+}
+
 button,
 input,
 select,
@@ -3979,7 +4001,7 @@ button.secondary-button:hover:not(:disabled) {
 .standalone-runtime-dashboard-page {
   display: flex;
   width: 100%;
-  height: 100vh;
+  height: 100%;
   min-height: 0;
   flex-direction: column;
   background: var(--surface);

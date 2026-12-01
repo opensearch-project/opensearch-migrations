@@ -40,7 +40,23 @@ from ..services.argo_observation_service import make_argo_observation_service
 from ..services.config_edit_service import ConfigEditService
 from ..services.script_runner import ScriptRunner
 from .app import WebAppSettings, WebRuntimeServices, create_app
+from .contracts import DeploymentV1
 from .kubernetes import pin_kubernetes_runtime
+
+
+def deployment_identity(k8s, namespace: str) -> DeploymentV1:
+    # The console cannot read namespaces. Helm installs provider-config in both
+    # local and EKS clusters and patches it in place on ordinary upgrades.
+    config_map = k8s.core_api.read_namespaced_config_map("provider-config", namespace)
+    uid = config_map.metadata.uid
+    if not uid:
+        raise RuntimeError("The installed provider-config ConfigMap has no Kubernetes UID.")
+    cluster = (
+        (config_map.data or {}).get("workflowWebClusterName")
+        or os.environ.get("MANAGE_WEB_CLUSTER_NAME")
+        or (k8s.context_name if k8s.context_name != "in-cluster" else f"Kubernetes cluster {uid[:8]}")
+    )
+    return DeploymentV1(id=uid, cluster=cluster, namespace=namespace)
 
 
 def cloudwatch_log_group_url(
@@ -164,6 +180,7 @@ def run_server(
             config_service,
         )
         app = create_app(
+            deployment=deployment_identity(k8s, namespace),
             static_dir=static_dir,
             coordinator=coordinator,
             external_resources=ExternalResourceService(config_service),

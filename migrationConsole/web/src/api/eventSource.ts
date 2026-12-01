@@ -1,3 +1,5 @@
+import { DEPLOYMENT_CHECK, deploymentUrl } from "./deployment";
+
 export type EventConnectionState = "connecting" | "live" | "reconnecting";
 
 const EVENT_SOURCE_CLOSED = 2;
@@ -44,15 +46,19 @@ export function connectEventSource(
 
   const open = () => {
     if (disposed) return;
-    const next = new EventSource(url);
+    const next = new EventSource(deploymentUrl(url));
     source = next;
     next.onopen = () => {
       attempts = 0;
       options.onStateChange?.("live");
-      if (everOpened) options.onRecovered?.();
+      if (everOpened) {
+        if (url === "/api/v1/manage/events") window.dispatchEvent(new Event(DEPLOYMENT_CHECK));
+        options.onRecovered?.();
+      }
       everOpened = true;
     };
     next.onerror = () => {
+      if (url === "/api/v1/manage/events") window.dispatchEvent(new Event(DEPLOYMENT_CHECK));
       options.onStateChange?.("reconnecting");
       if (next.readyState === EVENT_SOURCE_CLOSED) {
         next.close();

@@ -2,6 +2,7 @@ import asyncio
 import json
 import threading
 from datetime import datetime, timezone
+from unittest.mock import Mock
 from fastapi.testclient import TestClient as _FastApiTestClient
 import httpx
 import pytest
@@ -78,14 +79,23 @@ from console_link.workflow.application.runtime_status import (
 from console_link.workflow.web.app import (
     WebAppSettings,
     WebRuntimeServices,
-    create_app,
+    create_app as create_web_app,
 )
+from console_link.workflow.web.contracts import DeploymentV1
 from console_link.workflow.web.openapi import main as generate_openapi
+
+
+DEPLOYMENT = DeploymentV1(id="prod-installation", cluster="production", namespace="ma")
+
+
+def create_app(**kwargs):
+    return create_web_app(deployment=DEPLOYMENT, **kwargs)
 
 
 def TestClient(app, **kwargs):
     """Address requests the way a port-forwarded browser does."""
     kwargs.setdefault("base_url", "http://127.0.0.1:8000")
+    kwargs.setdefault("headers", {"X-Workflow-Deployment": DEPLOYMENT.id})
     return _FastApiTestClient(app, **kwargs)
 
 
@@ -135,9 +145,34 @@ def test_health_endpoint_is_same_origin_and_does_not_enable_cors(tmp_path):
     assert response.json() == {
         "status": "ok",
         "apiVersion": "v1",
+        "deployment": {"id": DEPLOYMENT.id, "cluster": "production", "namespace": "ma"},
     }
     assert cross_site.status_code == 403
     assert "access-control-allow-origin" not in cross_site.headers
+
+
+@pytest.mark.parametrize("method,path,body", [
+    ("PUT", "/api/v1/config/document", {"rawYaml": "x: y", "expectedPersistedRevision": "r1"}),
+    ("POST", "/api/v1/config/submit", {"expectedPersistedRevision": "r1"}),
+    ("POST", "/api/v1/approvals", {"targetId": "gate", "expectedGateRevision": "r1"}),
+    ("POST", "/api/v1/resets", {"planToken": "plan"}),
+])
+@pytest.mark.parametrize("expected,status", [("staging-installation", 409), (None, 428)])
+def test_action_checks_tab_deployment_before_touching_services(method, path, body, expected, status):
+    services = Mock()
+    app = create_app(config_documents=services, approvals=services, resets=services, operations=services)
+    with TestClient(app, headers={}) as client:
+        response = client.request(method, path, json=body,
+                                  headers={"X-Workflow-Deployment": expected} if expected else {})
+        assert services.mock_calls == []
+    assert response.status_code == status
+    assert response.json()["detail"]["code"] == "deployment_mismatch"
+
+
+def test_old_event_source_cannot_reconnect_to_another_deployment():
+    with TestClient(create_app(), headers={}) as client:
+        response = client.get("/api/v1/manage/events", params={"deploymentId": "staging-installation"})
+    assert response.status_code == 409
 
 
 def test_static_assets_and_spa_routes_are_served_from_the_same_app(tmp_path):
@@ -1781,6 +1816,7 @@ async def test_blocking_action_services_do_not_stall_the_event_loop(
     async with httpx.AsyncClient(
         transport=transport,
         base_url="http://127.0.0.1",
+        headers={"X-Workflow-Deployment": DEPLOYMENT.id},
     ) as client:
         action = asyncio.create_task(
             client.request(http_method, path, **request_options)

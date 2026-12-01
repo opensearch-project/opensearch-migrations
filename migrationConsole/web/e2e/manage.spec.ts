@@ -189,7 +189,7 @@ async function mockManageApi(page: Page) {
   await page.route("**/api/v1/system/health", async (route) => {
     await route.fulfill({
       contentType: "application/json",
-      body: JSON.stringify({ status: "ok", apiVersion: "v1" }),
+      body: JSON.stringify({ status: "ok", apiVersion: "v1", deployment: { id: "fixture", cluster: "local", namespace: "ma" } }),
     });
   });
   await page.route("**/api/v1/manage/state", async (route) => {
@@ -198,7 +198,7 @@ async function mockManageApi(page: Page) {
       body: JSON.stringify(snapshot),
     });
   });
-  await page.route("**/api/v1/manage/events", async (route) => {
+  await page.route("**/api/v1/manage/events?*", async (route) => {
     await route.fulfill({
       contentType: "text/event-stream",
       headers: { "Cache-Control": "no-cache" },
@@ -211,7 +211,7 @@ async function mockManageApi(page: Page) {
       body: JSON.stringify({ operations }),
     });
   });
-  await page.route("**/api/v1/operations/events", async (route) => {
+  await page.route("**/api/v1/operations/events?*", async (route) => {
     await route.fulfill({
       contentType: "text/event-stream",
       headers: { "Cache-Control": "no-cache" },
@@ -235,6 +235,8 @@ async function mockManageApi(page: Page) {
       }),
     });
   });
+  await page.route("**/api/v1/config/schema", (route) =>
+    route.fulfill({ json: { unifiedSchema: { type: "object", properties: {} } } }));
   await page.route("**/api/v1/config/review", async (route) => {
     const valid = !rawYaml.includes('secretName: ""');
     await route.fulfill({
@@ -588,6 +590,77 @@ async function mockManageApi(page: Page) {
   };
 }
 
+
+test("keeps the deployment binding and staging draft when a localhost port is reused", async ({ page }) => {
+  test.setTimeout(45_000);
+  const api = await mockManageApi(page);
+  api.makeCaptureSource();
+  let cluster = "staging";
+  let offline = false;
+  await page.route("**/api/v1/system/health", (route) => offline
+    ? route.abort()
+    : route.fulfill({ json: {
+      status: "ok", apiVersion: "v1", deployment: { id: `${cluster}-uid`, cluster, namespace: "ma" },
+    } }));
+  const deploymentHeaders: (string | undefined)[] = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/api/v1/config/document") {
+      deploymentHeaders.push(request.headers()["x-workflow-deployment"]);
+    }
+  });
+  await page.goto("/");
+  await expect(page.getByText("staging / ma", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Edit configuration" }).click();
+  const endpoint = page.getByRole("textbox", { name: "Endpoint", exact: true }).first();
+  await endpoint.fill("https://partially-typed-staging");
+  offline = true;
+  await page.waitForEvent("requestfailed", (r) => r.url().endsWith("/system/health"));
+  offline = false;
+  await page.waitForResponse("**/api/v1/system/health");
+  await expect(endpoint).toBeFocused();
+  await expect(page.getByRole("dialog", { name: "Deployment changed" })).toHaveCount(0);
+
+  cluster = "production";
+  const dialog = page.getByRole("dialog", { name: "Deployment changed" });
+  await expect(dialog).toContainText("This tab was connected to staging / ma. This address now serves production / ma.",
+    { timeout: 12_000 });
+  await page.reload();
+  await expect(dialog).toBeVisible();
+  expect(deploymentHeaders).not.toContain("production-uid");
+  await dialog.getByRole("button", { name: "Switch to production / ma" }).click();
+  await expect(page.getByText("production / ma", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Edit configuration" }).click();
+  await expect(endpoint).toHaveValue("https://legacy.example.com:9200");
+  expect(deploymentHeaders).toContain("production-uid");
+
+  cluster = "staging";
+  await dialog.getByRole("button", { name: "Switch to staging / ma" }).click();
+  await expect(endpoint).toHaveValue("https://partially-typed-staging");
+});
+
+test("a Save sent before reconnect carries the old deployment ID", async ({ page }) => {
+  const api = await mockManageApi(page);
+  api.makeCaptureSource();
+  await page.goto("/");
+  await page.getByRole("button", { name: "Edit configuration" }).click();
+  await page.getByRole("textbox", { name: "Endpoint", exact: true }).first().fill("https://edited.example");
+  await page.route("**/api/v1/config/document", async (route) => {
+    if (route.request().method() !== "PUT") return route.fallback();
+    // The next health check will see production, but this Save already left
+    // the staging view. Mirror the backend's deployment-precondition response.
+    await page.route("**/api/v1/system/health", (health) => health.fulfill({ json: {
+      status: "ok", apiVersion: "v1", deployment: { id: "prod-uid", cluster: "production", namespace: "ma" },
+    } }));
+    await route.fulfill({
+      status: 409, headers: { "X-Workflow-Deployment": "prod-uid" },
+      json: { detail: { code: "deployment_mismatch" } },
+    });
+  });
+  const write = page.waitForRequest((request) => request.method() === "PUT");
+  await page.getByRole("button", { name: "Save configuration" }).click();
+  expect((await write).headers()["x-workflow-deployment"]).toBe("fixture");
+  await expect(page.getByRole("button", { name: "Switch to production / ma" })).toBeVisible();
+});
 
 test("edits generic configuration and selects a Kubernetes Secret", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop", "desktop interaction coverage");

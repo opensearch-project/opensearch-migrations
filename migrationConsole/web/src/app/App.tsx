@@ -41,6 +41,8 @@ import {
   type ManageSnapshot,
 } from "../api/client";
 import { useManageEvents } from "../api/useManageEvents";
+import { deploymentStorageKey } from "../api/deployment";
+import { parkedField, useParkedField } from "../features/configuration/parkedDraft";
 import { useOperationEvents } from "../api/useOperationEvents";
 import { ActivityPanel } from "../features/activity/ActivityPanel";
 import { ApprovalDialog } from "../features/actions/ResourceActionDialogs";
@@ -254,7 +256,7 @@ function isExpectedWorkflowReplacementProblem(
 function promptedApprovalKeys(): Set<string> {
   try {
     const stored: unknown = JSON.parse(
-      globalThis.sessionStorage.getItem(PROMPTED_APPROVALS_KEY) ?? "[]",
+      globalThis.sessionStorage.getItem(deploymentStorageKey(PROMPTED_APPROVALS_KEY)) ?? "[]",
     ) as unknown;
     return new Set(Array.isArray(stored) ? stored.map(String) : []);
   } catch {
@@ -306,14 +308,16 @@ function ManageApp() {
     refetchInterval: 10_000,
     retry: false,
   });
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState(() => parkedField<string | null>("selection", null));
+  useParkedField("selection", selectedId);
   const selectionInitializedRef = useRef(false);
   const [linkedNavigation, setLinkedNavigation] =
     useState<LinkedNavigationEntry[]>([]);
   const [treeOpen, setTreeOpen] = useState(false);
   const [resourceViewMode, setResourceViewMode] =
     useState<ResourceViewMode>("all");
-  const [editContext, setEditContext] = useState<EditContext | null>(null);
+  const [editContext, setEditContext] = useState(() => parkedField<EditContext | null>("editContext", null));
+  useParkedField("editContext", editContext);
   const [submitOpen, setSubmitOpen] = useState(false);
   const [approvalDialogTargetId, setApprovalDialogTargetId] =
     useState<string | null>(null);
@@ -1166,7 +1170,7 @@ function ManageApp() {
   const persistPromptedApprovals = useCallback(() => {
     try {
       globalThis.sessionStorage.setItem(
-        PROMPTED_APPROVALS_KEY,
+        deploymentStorageKey(PROMPTED_APPROVALS_KEY),
         JSON.stringify([...promptedApprovals]),
       );
     } catch {
@@ -1426,7 +1430,7 @@ function ManageApp() {
           <LoaderCircle className="spin" aria-hidden="true" />
           <strong>Loading workflow state</strong>
         </main>
-      ) : state.isError ? (
+      ) : state.isError && !state.data ? (
         <main className="shell-error">
           <CircleAlert aria-hidden="true" />
           <h2>Workflow state is unavailable</h2>

@@ -15,6 +15,7 @@ import {
 } from "@opensearch-migrations/config-edit-core";
 import { useEscapeCancel } from "../../../hooks/useEscapeCancel";
 import { fieldValidationProblem } from "../fieldValidation";
+import { useParkedState } from "../parkedDraft";
 import {
   resourceAddPlacement,
 } from "../resourceAdds";
@@ -69,7 +70,7 @@ export function ScalarEditor({
   const generatedDefault = (
     node.valueDefaulted && !node.valueAuthored ? authoredValue : ""
   );
-  const [value, setValue] = useState(generatedDefault ? "" : authoredValue);
+  const [value, setValue] = useParkedState(node.id, generatedDefault ? "" : authoredValue);
   const [applying, setApplying] = useState(false);
   const [focused, setFocused] = useState(false);
   const [validationProblem, setValidationProblem] = useState("");
@@ -118,6 +119,7 @@ export function ScalarEditor({
     node.id,
     node.path,
     options,
+    setValue,
     value,
   ]);
 
@@ -432,7 +434,7 @@ export function CommandEditor({
 }>) {
   const requiresName = node.command?.requiresName !== false;
   const label = fieldName(node);
-  const [name, setName] = useState("");
+  const [name, setName] = useParkedState(node.id, "");
   const [validationProblem, setValidationProblem] = useState("");
   const pattern = hintRecord(node.validation).pattern
     ?? hintRecord(node.inputHint).pattern;
@@ -561,7 +563,7 @@ export function StructuredEditor({
   commit: (operation: EditOperation) => Promise<boolean>;
   busy: boolean;
 }>) {
-  const [value, setValue] = useState(
+  const [value, setValue] = useParkedState(node.id,
     JSON.stringify(node.value ?? (node.valueKind === "array" ? [] : {}), null, 2),
   );
   const [parseError, setParseError] = useState("");
