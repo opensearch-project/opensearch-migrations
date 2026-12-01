@@ -174,15 +174,15 @@ function isEnvironmentVariableValueSource(
 }
 
 function formatContainerEnvs(envVars: Record<string, ExpressionOrConfigMapValue<string>>) {
-    const result: any[] = [];
-    Object.entries(envVars).forEach(([key, value]) => {
-        const transformedValue = transformExpressionsDeep(value);
-        const v = isEnvironmentVariableValueSource(value) ?
-            { valueFrom: _.omit(transformedValue, "type") } :
-            { value: transformedValue };
-        result.push({name: key, ...v});
+    return Object.entries(envVars).map(([name, value]) => {
+        if (typeof value === "object" && value !== null && "resourceManifest" in value) {
+            return {name, value: renderResourceManifest(value.resourceManifest)};
+        }
+        const rendered = transformExpressionsDeep(value);
+        return isEnvironmentVariableValueSource(value)
+            ? {name, valueFrom: _.omit(rendered, "type")}
+            : {name, value: rendered};
     });
-    return result;
 }
 
 // Argo expression placeholder that must render as an unquoted YAML scalar.
@@ -215,6 +215,10 @@ export function unwrapPlaceholdersAndStringify(obj: any): string {
     return toSafeYamlOutput(markUnquotedNodes(obj));
 }
 
+function renderResourceManifest(manifest: object): string {
+    return unwrapPlaceholdersAndStringify(transformExpressionsDeep(manifest, true));
+}
+
 function formatBody(body: GenericScope) {
     if (body) {
         if (body.steps !== undefined) {
@@ -229,7 +233,7 @@ function formatBody(body: GenericScope) {
             const {manifest, ...rest} = resource;
             return {
                 resource: {
-                    manifest: unwrapPlaceholdersAndStringify(transformExpressionsDeep(manifest, true)),
+                    manifest: renderResourceManifest(manifest),
                     ...transformExpressionsDeep(rest)
                 },
                 ...transformExpressionsDeep(restOfBody)

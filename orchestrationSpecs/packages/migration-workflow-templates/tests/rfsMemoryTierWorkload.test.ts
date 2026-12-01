@@ -1,8 +1,8 @@
 import * as fs from "fs";
 import * as path from "path";
 import {parse as parseYaml} from "yaml";
-import {renderWorkflowTemplate} from "@opensearch-migrations/argo-workflow-builders";
-import {DocumentBulkLoad, RFS_TERMINATION_GRACE_PERIOD_SECONDS} from "../src/workflowTemplates/documentBulkLoad";
+import {RFS_TERMINATION_GRACE_PERIOD_SECONDS} from "../src/workflowTemplates/documentBulkLoad";
+import {rawManifestFor} from "./rfsWorkerManifest";
 import {CONTAINER_NAMES} from "../src/containerNames";
 import {
     COMPONENT_LABEL,
@@ -16,13 +16,6 @@ import {
 function parseManifest(manifest: string): any {
     const quoted = manifest.replace(/: (\{\{.*\}\})$/gm, (_, expression) => `: ${JSON.stringify(expression)}`);
     return parseYaml(quoted);
-}
-
-function rawManifestFor(templateName: string): string {
-    const rendered = renderWorkflowTemplate(DocumentBulkLoad as any) as any;
-    const found = rendered.spec.templates.find((candidate: any) => candidate.name === templateName);
-    expect(found?.resource?.manifest).toBeDefined();
-    return found.resource.manifest;
 }
 
 describe("per-tier RFS deployment manifest", () => {
@@ -87,10 +80,10 @@ describe("per-tier RFS deployment manifest", () => {
 
     it("sets the tier's memory for both requests and limits (Guaranteed QoS stays intact)", () => {
         const resources = deployment.spec.template.spec.containers[0].resources;
-        expect(resources).toContain("tierMemoryQuantity");
-        // requests.memory and limits.memory are overridden with the SAME tier value.
-        const overrides = (resources.match(/tierMemoryQuantity/g) ?? []).length;
-        expect(overrides).toBe(2);
+        for (const side of ["requests", "limits"]) {
+            expect(resources).toContain(`sprig.merge(sprig.dict("memory", inputs.parameters.tierMemoryQuantity), fromJSON(inputs.parameters.resources)['${side}'])`);
+        }
+        expect(resources).toContain("inputs.parameters.scalingEnabled == 'true'");
     });
 
     it("raises the termination grace period to cover the worst-case clean shutdown", () => {
@@ -100,9 +93,8 @@ describe("per-tier RFS deployment manifest", () => {
     });
 });
 
-describe("feature-off byte-identity", () => {
-    // Captured from the pre-memory-scaling rendering of these templates. The feature-off path
-    // must keep producing exactly these bytes: same Deployment name, selectors, labels, pod spec.
+describe("standalone runBulkLoad worker manifests", () => {
+    // The directly invokable runBulkLoad template retains its original worker contract.
     it.each([
         ["createrfsdeployment", "rfsDeploymentWithoutMemoryScaling.yaml"],
         ["createrfspoddisruptionbudget", "rfsPodDisruptionBudgetWithoutMemoryScaling.yaml"],
@@ -111,7 +103,7 @@ describe("feature-off byte-identity", () => {
         expect(rawManifestFor(templateName)).toBe(expected);
     });
 
-    it("the feature-off deployment has no tier label, sidecar, or grace-period override", () => {
+    it("the standalone deployment uses the unsupervised worker", () => {
         const raw = rawManifestFor("createrfsdeployment");
         expect(raw).not.toContain(RFS_MEMORY_TIER_LABEL);
         expect(raw).not.toContain("crash-witness");

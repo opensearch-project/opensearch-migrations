@@ -24,7 +24,7 @@ The transformed `SnapshotMigration` config carries two distinct checksums:
 - **`workloadIdentityChecksum`** — derived from source/target connection identity, snapshot identity, snapshot config, migration label, and the **Impossible-fields-only** subset of `documentBackfillConfig` (e.g., `indexAllowlist`, `allowLooseVersionMatching`, `docTransformerConfigBase64`). Used to compute `sessionName = rfs-${workloadIdentityChecksum}`. **Invariant for a SnapshotMigration's lifetime**, because every input to it is either Impossible (cannot change post-creation) or stable.
 - **`configChecksum`** — broader change-detection. Derived from the full `documentBackfillConfig` (Impossible + Gated + Safe), `targetConfig`, snapshot config, and metadata config. Tracked on `SM.status.configChecksum` once committed. May change pre-completion via Gated approval.
 
-Two workflow runs against the same SM (initial run + post-Gated-approval re-run) share `workloadIdentityChecksum`, so they share the same `sessionName`, the same `${sessionName}-rfs-done` CronJob, the same `${sessionName}-rfs` Deployment, and the same `${sessionName}-rfs-coordinator` set. The new run *re-applies* (does not recreate) these resources.
+Two workflow runs against the same SM (initial run + post-Gated-approval re-run) share `workloadIdentityChecksum`, so they share the same `sessionName`, the same `${sessionName}-rfs-done` CronJob, the same `${sessionName}-rfs-t<n>` worker Deployments, and the same `${sessionName}-rfs-coordinator` set. The new run *re-applies* (does not recreate) these resources.
 
 ### The VAP system
 
@@ -54,7 +54,7 @@ This design replaces steps 5 and 6 with the CronJob.
 | Resource | Name | Note |
 | --- | --- | --- |
 | Session ID | `sessionName = rfs-${workloadIdentityChecksum}` | stable for SM's lifetime |
-| RFS `Deployment` | `${sessionName}-rfs` | applied idempotently |
+| RFS `Deployment` | `${sessionName}-rfs-t<n>` | applied idempotently |
 | Coordinator `StatefulSet`/`Service` | `${sessionName}-rfs-coordinator` | applied idempotently |
 | Coordinator credentials `Secret` | `${sessionName}-rfs-coordinator-creds` | applied idempotently |
 | Completion CronJob (new) | `${sessionName}-rfs-done` | applied with try-create-then-patch+drain |
@@ -495,7 +495,7 @@ If a fresh workflow B claimed the CronJob between Job1's commit and Job2's run, 
 | Resource | Name | Owner | Lifetime |
 | --- | --- | --- | --- |
 | CronJob | `${sessionName}-rfs-done` | `SnapshotMigration` | Until last run's atomic self-delete (or SM cascade) |
-| RFS `Deployment` | `${sessionName}-rfs` | `SnapshotMigration` | Until CronJob's cleanup phase |
+| RFS `Deployment` | `${sessionName}-rfs-t<n>` | `SnapshotMigration` | Until CronJob's cleanup phase |
 | Coordinator (StatefulSet/Service/Secret) | `${sessionName}-rfs-coordinator` and `${sessionName}-rfs-coordinator-creds` | `SnapshotMigration` | Same |
 
 Labels on the CronJob (and `spec.jobTemplate.metadata.labels`):

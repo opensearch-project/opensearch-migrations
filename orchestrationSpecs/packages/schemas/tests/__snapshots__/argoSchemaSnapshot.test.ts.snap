@@ -2556,12 +2556,22 @@ exports[`test schemas matches expected argo schema matches expected 1`] = `
                       "type": "string",
                       "default": "a"
                     },
+                    "memoryScalingEnabled": {
+                      "type": "boolean",
+                      "description": "Enable additional memory tiers. Once enabled for a backfill it cannot be disabled.",
+                      "changeRestriction": "impossible",
+                      "invariant": "enableOnly"
+                    },
                     "memoryScalingTierTable": {
                       "type": "array",
                       "items": {
-                        "type": "string"
+                        "type": "string",
+                        "pattern": "^[0-9]+(([EPTGM])i?|Ki|k)$",
+                        "description": "Memory quantity in Kubernetes resource format with binary or decimal units (e.g. '512Mi', '2Gi', '4G')."
                       },
-                      "description": "Resolved per-tier memory quantities [start, start×growthFactor, …], last entry clamped to exactly memoryScaling.maxMemory. Index == tier number."
+                      "description": "Worker memory tiers in order. The final quantity is the ceiling and cannot decrease.",
+                      "changeRestriction": "impossible",
+                      "invariant": "nonDecreasingMemoryCeiling"
                     },
                     "failedDocumentStreamS3Prefix": {
                       "type": "string",
@@ -5236,7 +5246,7 @@ exports[`test schemas matches expected argo user matches expected 1`] = `
                         "required": [
                           "maxMemory"
                         ],
-                        "description": "Memory-tier scaling for shards that out-size the worker fleet: a worker killed by an out-of-memory condition has its shard escalated and re-run on a fleet with more memory, growing geometrically from resources.requests.memory by growthFactor up to maxMemory. Absent means the feature is entirely off and nothing about the backfill changes. Requires resources requests.memory == limits.memory (the default)."
+                        "description": "Memory-tier scaling for shards that out-size the worker fleet: a worker killed by an out-of-memory condition has its shard escalated and re-run on a fleet with more memory, growing geometrically from resources.requests.memory by growthFactor up to maxMemory. Omit to use a single memory tier. Enable scaling or raise the ceiling with workflow configure edit and workflow submit. Once enabled, scaling cannot be disabled and the ceiling cannot decrease. Requires resources requests.memory == limits.memory (the default)."
                       },
                       "maxTotalPods": {
                         "type": "integer",

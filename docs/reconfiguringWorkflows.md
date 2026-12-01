@@ -411,7 +411,7 @@ Every field of `documentBackfillConfig` is listed here; a test in `orchestration
 | `spec.documentBackfillConfig.failedDocumentStreamS3Endpoint` | Safe |  | ❌ |
 | `spec.documentBackfillConfig.failedDocumentStreamMaxBufferBytes` | Safe |  | ❌ |
 | `spec.documentBackfillConfig.positionGapStopword` | Impossible |  | ✅ |
-| `spec.documentBackfillConfig.memoryScaling` | Safe | Workflow renders the tier policy into the ConfigMap read by the monitor | ❌ |
+| `spec.documentBackfillConfig.memoryScaling` | Safe | Enable once or raise `maxMemory` using `workflow configure edit` and `workflow submit`. Disabling scaling or lowering the ceiling is rejected | ❌ |
 | `spec.documentBackfillConfig.maxTotalPods` | Safe | Fleet-wide pod budget across tiers; throughput only | ❌ |
 
 ---

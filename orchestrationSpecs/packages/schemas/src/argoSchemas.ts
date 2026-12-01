@@ -7,6 +7,7 @@ import {
     KAFKA_CLUSTER_CREATION_CONFIG,
     KAFKA_CLUSTERS_MAP,
     NORMALIZED_COMPLETE_SNAPSHOT_CONFIG,
+    MEMORY_QUANTITY,
     OPTIONAL_HTTP_ENDPOINT_PATTERN,
     OTEL_EXPORT_CONTROL_FIELD_MASK,
     REPO_CONFIG,
@@ -266,12 +267,12 @@ export const ARGO_RFS_OPTIONS = makeOptionalDefaultedFieldsRequired(
         memoryScaling: true,
         ...OTEL_EXPORT_CONTROL_FIELD_MASK,
     }).extend({
-        // The user-facing memoryScaling block is lowered by the config processor to a precomputed
-        // tier table so neither Argo expressions nor bash ever do quantity arithmetic. Absent
-        // means the memory-tier scaling feature is entirely off.
-        memoryScalingTierTable: z.array(z.string()).optional()
-            .describe("Resolved per-tier memory quantities [start, start×growthFactor, …], last entry " +
-                "clamped to exactly memoryScaling.maxMemory. Index == tier number."),
+        memoryScalingEnabled: z.boolean().optional()
+            .describe("Enable additional memory tiers. Once enabled for a backfill it cannot be disabled.")
+            .meta({changeRestriction: "impossible", invariant: "enableOnly"}),
+        memoryScalingTierTable: z.array(MEMORY_QUANTITY).optional()
+            .describe("Worker memory tiers in order. The final quantity is the ceiling and cannot decrease.")
+            .meta({changeRestriction: "impossible", invariant: "nonDecreasingMemoryCeiling"}),
         // The user-facing failedDocumentStream union is lowered to the flat arguments consumed by RFS.
         failedDocumentStreamS3Prefix: z.string().default("rfs-failed-document-stream/").optional()
             .describe("Resolved S3 key prefix passed to RFS."),
@@ -314,6 +315,7 @@ export const ARGO_RFS_WORKFLOW_OPTION_KEYS = [
     // only ever receives its single opaque tier via RFS_WORKER_MEMORY_TIER.
     "maxTotalPods",
     "memoryScalingTierTable",
+    "memoryScalingEnabled",
 ] as const satisfies readonly (keyof z.infer<typeof ARGO_RFS_OPTIONS>)[];
 
 // Fields config lowering adds on top of the user-facing proxy schema, named as a

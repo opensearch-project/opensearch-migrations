@@ -317,14 +317,18 @@ class Test0090MemoryTierEscalationCompletes(MemoryTierTestBase):
 class Test0091MemoryTierExhaustionPausesAndResumes(MemoryTierTestBase):
     """Preserve a partly completed migration through a ceiling pause and an operator resubmission."""
 
+    initial_limit = "2400Mi"
+    initial_scaling = True
+
     def __init__(self, user_args: MATestUserArguments):
         super().__init__(user_args, "Raise maxMemory on a paused backfill and finish its original shards.")
 
     def prepare_workflow_snapshot_and_migration_config(self):
-        config = self.backfill_config(max_memory="2400Mi")
+        config = self.backfill_config(max_memory=self.initial_limit, memory_scaling=self.initial_scaling)
         # Both ceilings are below 1400Mi × 4. Recovery must preserve the old clamped tier 1
         # and add tier 2 for the pending shards, even though a fresh ladder has just two tiers.
-        config["memoryScaling"]["growthFactor"] = 4
+        if self.initial_scaling:
+            config["memoryScaling"]["growthFactor"] = 4
         # Keep the working index observable after normal monitor cleanup.
         config["useTargetClusterForWorkCoordination"] = True
         self.workflow_snapshot_and_migration_config = [{"migrations": [{"documentBackfillConfig": config}]}]
@@ -344,8 +348,8 @@ class Test0091MemoryTierExhaustionPausesAndResumes(MemoryTierTestBase):
         backfill = migration["status"]["documentBackfill"]
         assert backfill["phase"] == "Paused"
         assert backfill["summary"]["shardsBlockedByMaxMemory"] == HEAVY_SHARDS
-        assert backfill["summary"]["maxMemory"] == "2400Mi"
-        for text in (f"{HEAVY_SHARDS} shards", "2400Mi", "workflow configure edit", "workflow submit"):
+        assert backfill["summary"]["maxMemory"] == self.initial_limit
+        for text in (f"{HEAVY_SHARDS} shards", self.initial_limit, "workflow configure edit", "workflow submit"):
             assert text in backfill["message"]
         status_text = " ".join(run_workflow_cli_ok(["status"]).replace("│", " ").split())
         assert backfill["message"] in status_text
@@ -364,13 +368,16 @@ class Test0091MemoryTierExhaustionPausesAndResumes(MemoryTierTestBase):
         assert {before[k]["indexName"] for k in completed} == set(self.ordinary_indices)
         pending = before.keys() - completed.keys()
         assert len(pending) == HEAVY_SHARDS
-        assert all(before[k]["requiredMemoryTier"] == 2 for k in pending)
+        next_tier = 2 if self.initial_scaling else 1
+        assert all(before[k]["requiredMemoryTier"] == next_tier for k in pending)
         self.verify_ordinary_indices_on_target()
 
         self._raise_ceiling_and_submit()
         replacement = self.argo_service._get_workflow_status_json(INNER_WORKFLOW_NAME)
         assert replacement["metadata"]["uid"] != original["metadata"]["uid"]
         self._wait_for_monitor_claim(batch, monitor_name, monitor_uid, replacement["metadata"]["uid"])
+        self._wait_for_worker_settings(selector, [TIER0_MEMORY, "2400Mi", "4800Mi"]
+                                       if self.initial_scaling else [TIER0_MEMORY, "4800Mi"])
         self._wait_for_replacement_to_finish(replacement, timeout_seconds)
         final = self.custom.get_namespaced_custom_object(
             CRD_GROUP, CRD_VERSION, self.namespace, SNAPSHOT_MIGRATION_PLURAL, name)
@@ -415,10 +422,13 @@ class Test0091MemoryTierExhaustionPausesAndResumes(MemoryTierTestBase):
 
     def _raise_ceiling_and_submit(self):
         config = yaml.safe_load(run_workflow_cli_ok(["configure", "view"]))
-        scaling, = [row["documentBackfillConfig"]["memoryScaling"] for group in config["snapshotMigrationConfigs"]
-                    for rows in group["perSnapshotConfig"].values() for row in rows
-                    if self.heavy_index in row.get("documentBackfillConfig", {}).get("indexAllowlist", [])]
-        scaling["maxMemory"] = "4800Mi"
+        backfill, = [
+            row["documentBackfillConfig"] for group in config["snapshotMigrationConfigs"]
+            for rows in group["perSnapshotConfig"].values() for row in rows
+            if self.heavy_index in row.get("documentBackfillConfig", {}).get("indexAllowlist", [])
+        ]
+        backfill.setdefault("memoryScaling", {"growthFactor": 4})["maxMemory"] = "4800Mi"
+        backfill.setdefault("logLevels", {})["root"] = "warn"
         run_workflow_cli_ok(["configure", "edit", "--stdin"], stdin=yaml.safe_dump(config))
         run_workflow_cli_ok(["submit"])
 
@@ -432,6 +442,21 @@ class Test0091MemoryTierExhaustionPausesAndResumes(MemoryTierTestBase):
             time.sleep(2)
         else:
             raise AssertionError(f"The replacement workflow did not claim the existing monitor {monitor_name}")
+
+    def _wait_for_worker_settings(self, selector, tier_sizes):
+        deadline = time.monotonic() + 600
+        while time.monotonic() < deadline:
+            workers = self.apps.list_namespaced_deployment(self.namespace, label_selector=selector).items
+            current = {}
+            for worker in workers:
+                container = worker.spec.template.spec.containers[0]
+                level = next(e.value for e in container.env if e.name == "MIGRATIONS_ROOT_LOG_LEVEL")
+                current[int(worker.metadata.labels[TIER_LABEL])] = (
+                    container.resources.requests["memory"], container.resources.limits["memory"], level)
+            if current == {i: (size, size, "warn") for i, size in enumerate(tier_sizes)}:
+                return
+            time.sleep(2)
+        raise AssertionError("Updated log levels did not reach every worker Deployment")
 
     def _wait_for_replacement_to_finish(self, replacement, timeout_seconds):
         # Watch from the submitted object's version, so the fixture can clean up a successful
@@ -581,24 +606,10 @@ class Test0093SingleFleetScalesDown(MemoryTierTestBase):
         deadline = time.time() + timeout_seconds
         while time.time() < deadline:
             deployments = self.rfs_deployments()
-            if deployments and not replica_counts:
-                pods = self.core.list_namespaced_pod(
-                    self.namespace, label_selector=COMPONENT_SELECTOR).items
-                for pod in pods:
-                    containers = [c.name for c in pod.spec.containers]
-                    assert containers == [BULK_LOADER_CONTAINER], \
-                        f"feature-off pod must run only the bulk loader, saw {containers}"
-                    assert pod.spec.termination_grace_period_seconds in (None, 30), \
-                        "feature-off pods must keep the default grace period"
-                config_maps = [cm.metadata.name for cm in
-                               self.core.list_namespaced_config_map(self.namespace).items
-                               if cm.metadata.name.endswith("-rfs-tier-policy")]
-                assert config_maps == [], f"tier-policy ConfigMap must not exist: {config_maps}"
             if deployments:
                 assert len(deployments) == 1, f"expected one RFS deployment, saw {deployments}"
                 name, (tier, replicas) = next(iter(deployments.items()))
-                assert name.endswith("-rfs"), f"unexpected deployment name {name}"
-                assert tier is None, "feature-off deployment must not carry the tier label"
+                assert name.endswith("-rfs-t0") and tier == "0", f"unexpected fixed-memory tier {name}: {tier}"
                 replica_counts.add(replicas)
             phase = self.snapshot_migration_status().get("phase", "")
             if phase in ("Completed", "Failed"):
@@ -768,3 +779,10 @@ class Test0095MemoryTierKernelOomWitness(Test0094MemoryTierLadder):
             f"escalations not driven by kernel-OOM evidence: {sorted(self.escalations)}"
         assert {1, 2} <= {tier for _, _, tier in self.escalations}, \
             f"expected witness-driven escalations into tiers 1 and 2: {sorted(self.escalations)}"
+
+
+class Test0096FixedMemoryBackfillPausesAndEnablesScaling(Test0091MemoryTierExhaustionPausesAndResumes):
+    """Exhaust tier zero, enable memoryScaling, and resume from the same shard checkpoints."""
+
+    initial_limit = TIER0_MEMORY
+    initial_scaling = False

@@ -42,12 +42,13 @@ K8S_RFS_SCHEMA = {
     }
 }
 
-# Present only when documentBackfillConfig.memoryScaling is configured on the workflow side.
+# Argo supplies a one-entry policy for a fixed-memory backfill.
 # tiers[n] is tier n's memory quantity; the deployment for tier n is <deployment_name>-t<n>.
 MEMORY_SCALING_SCHEMA = {
     "type": "dict",
     "required": False,
     "schema": {
+        "enabled": {"type": "boolean"},
         "tiers": {"type": "list", "required": True, "schema": {"type": "string"}},
         "max_total_pods": {"type": "integer", "required": True, "min": 1},
     }
@@ -120,9 +121,8 @@ class DockerRFSBackfill(RFSBackfill):
 class MemoryScalingBackfillStatus(BackfillOverallStatus):
     """BackfillOverallStatus plus the memory-tier-scaling fields.
 
-    Returned ONLY when `memory_scaling` is configured, so the feature-off JSON output of
-    `console --json backfill status --deep-check` stays byte-identical (the base model emits
-    no new keys). total = shard_complete + shard_in_progress + shard_waiting +
+    The orchestrated fleet supplies its tier table, including a single fixed tier.
+    total = shard_complete + shard_in_progress + shard_waiting +
     shard_awaiting_memory; shard_waiting keeps its exact pre-feature meaning
     (eligible-and-unclaimed) for existing consumers.
     """
@@ -153,9 +153,9 @@ class K8sRFSBackfill(RFSBackfill):
         self.k8s_config = self.config["reindex_from_snapshot"]["k8s"]
         self.namespace = self.k8s_config["namespace"]
         self.deployment_name = self.k8s_config["deployment_name"]
-        self.kubectl_runner = KubectlRunner(namespace=self.namespace, deployment_name=self.deployment_name)
-        # Present only when memory-tier scaling is configured; see MEMORY_SCALING_SCHEMA.
         self.memory_scaling = self.config["reindex_from_snapshot"].get("memory_scaling")
+        worker = f"{self.deployment_name}-t0" if self.memory_scaling else self.deployment_name
+        self.kubectl_runner = KubectlRunner(namespace=self.namespace, deployment_name=worker)
 
     def _retrieve_tier_deployment_statuses(self) -> Dict[int, Optional[DeploymentStatus]]:
         """Per-tier DeploymentStatus for <deployment_name>-t<n>; None where the tier has no fleet."""
@@ -629,7 +629,8 @@ def _aggregate_worker_counts(tier_statuses: Dict[int, Optional[DeploymentStatus]
 def _active_tier_list(tier_statuses: Dict[int, Optional[DeploymentStatus]],
                       busy_by_tier: Dict[int, int]) -> list:
     return [{"tier": tier, "replicas": status.desired or 0, "busy": busy_by_tier.get(tier, 0)}
-            for tier, status in sorted(tier_statuses.items()) if status is not None]
+            for tier, status in sorted(tier_statuses.items())
+            if status and (status.desired or status.running or status.pending or busy_by_tier.get(tier))]
 
 
 def build_memory_scaling_status(base: BackfillOverallStatus,
@@ -638,7 +639,7 @@ def build_memory_scaling_status(base: BackfillOverallStatus,
                                 memory_scaling_config: dict,
                                 tier_statuses: Dict[int, Optional[DeploymentStatus]]
                                 ) -> "MemoryScalingBackfillStatus":
-    """Overlay the memory-tier fields onto the base status (feature-on only)."""
+    """Include worker demand and ceiling pauses for an orchestrated backfill."""
     index_name = working_state_index(session_name)
     tiers = memory_scaling_config["tiers"]
     max_tier = len(tiers) - 1
@@ -661,8 +662,11 @@ def build_memory_scaling_status(base: BackfillOverallStatus,
     message = None
     if blocked:
         subject = "1 shard needs" if blocked == 1 else f"{blocked} shards need"
+        action = ("Raise memoryScaling.maxMemory" if memory_scaling_config.get("enabled", True)
+                  else f"Set memoryScaling.maxMemory above {tiers[-1]}")
         message = (f"Backfill paused. {subject} more than the configured {tiers[-1]} maximum. "
-                   "Raise memoryScaling.maxMemory with workflow configure edit, then run workflow submit.")
+                   f"{action} with workflow configure edit, "
+                   "then run workflow submit.")
 
     return MemoryScalingBackfillStatus(
         status=StepStateWithPause.PAUSED if blocked else base.status,

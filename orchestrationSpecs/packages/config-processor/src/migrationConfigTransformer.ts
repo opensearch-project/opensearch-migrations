@@ -3,6 +3,7 @@ import {
     ARGO_REPLAYER_OPTIONS,
     ARGO_RFS_OPTIONS,
     DENORMALIZED_REPO_CONFIG,
+    DEFAULT_RESOURCES,
     DEFAULT_KAFKA_TOPIC_SPEC_OVERRIDES,
     DEFAULT_OTEL_METRICS_COLLECTOR_ENDPOINT,
     OVERALL_MIGRATION_CONFIG,
@@ -517,18 +518,19 @@ export function resolveFailedDocumentStreamS3(
  * Precompute the memory-tier table for memory-tier scaling: [start, start×f, start×f², …] with the
  * last entry clamped to exactly maxMemory, where start is the (already defaulted) RFS container
  * memory. Computed here so neither Argo expressions nor bash ever do quantity arithmetic; workers
- * and the fleet monitor only ever see the resolved per-tier quantities. Returns {} when
- * memoryScaling is absent so the feature-off ARGO config is unchanged byte for byte.
+ * and the fleet monitor only ever see the resolved per-tier quantities. A fixed-memory backfill
+ * uses its configured container limit as the only tier.
  */
 export function resolveMemoryScalingTierTable(
     memoryScaling: { growthFactor?: number; maxMemory: string } | undefined,
     resources: { requests?: { memory?: string }; limits?: { memory?: string } } | undefined
 ): Record<string, unknown> {
-    if (memoryScaling === undefined) {
-        return {};
-    }
     const startQuantity = resources?.requests?.memory;
     const limitQuantity = resources?.limits?.memory;
+    if (memoryScaling === undefined) {
+        const ceiling = limitQuantity ?? startQuantity ?? DEFAULT_RESOURCES.RFS.limits.memory;
+        return {memoryScalingEnabled: false, memoryScalingTierTable: [ceiling]};
+    }
     if (!startQuantity) {
         throw new Error("memoryScaling requires resources.requests.memory as the tier-0 starting size.");
     }
@@ -538,6 +540,7 @@ export function resolveMemoryScalingTierTable(
             `memoryScaling requires resources requests.memory (${startQuantity}) == limits.memory `
             + `(${limitQuantity}); each tier sets both to the same tier value.`);
     }
+    if (startBytes <= 0) throw new Error("memoryScaling requires a positive starting memory size.");
     const maxBytes = parseK8sQuantity(memoryScaling.maxMemory);
     if (maxBytes < startBytes) {
         throw new Error(
@@ -546,16 +549,23 @@ export function resolveMemoryScalingTierTable(
     }
     const growthFactor = memoryScaling.growthFactor ?? 2;
     const MEBI = 1024 * 1024;
-    // Tier 0 keeps the user's quantity verbatim so the tier-0 fleet matches the plain (feature-off)
-    // rendering exactly; intermediate tiers round up to whole Mi; the last entry is EXACTLY maxMemory.
+    // Keep the operator's quantities at both ends. Only intermediate tiers round up to whole Mi.
     const tierTable: string[] = [startQuantity];
+    let lastBytes = startBytes;
     for (let bytes = startBytes * growthFactor; bytes < maxBytes; bytes *= growthFactor) {
-        tierTable.push(`${Math.ceil(bytes / MEBI)}Mi`);
+        const mib = Math.ceil(bytes / MEBI);
+        const rounded = mib * MEBI;
+        if (rounded >= maxBytes) break;
+        if (rounded > lastBytes) {
+            tierTable.push(`${mib}Mi`);
+            lastBytes = rounded;
+        }
     }
     if (maxBytes > startBytes) {
         tierTable.push(memoryScaling.maxMemory);
     }
     return {
+        memoryScalingEnabled: true,
         memoryScalingTierTable: tierTable,
     };
 }

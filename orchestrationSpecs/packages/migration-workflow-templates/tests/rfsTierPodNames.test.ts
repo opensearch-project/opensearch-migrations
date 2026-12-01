@@ -1,8 +1,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import {parse as parseYaml} from "yaml";
-import {renderWorkflowTemplate} from "@opensearch-migrations/argo-workflow-builders";
-import {DocumentBulkLoad} from "../src/workflowTemplates/documentBulkLoad";
+import {rawManifestFor} from "./rfsWorkerManifest";
 
 // Container metrics from cAdvisor carry no pod labels, so the OTel collector derives each
 // RFS worker's memory tier from its pod name (valuesEks.yaml metric_relabel_configs). This pins that regex
@@ -16,9 +15,7 @@ const VALUES_EKS = path.resolve(__dirname,
 // {{=toJSON(inputs.parameters.sessionName+'-rfs'+'-t'+inputs.parameters.memoryTier)}}; evaluate it with
 // real parameter values to get the exact name Kubernetes will see.
 function renderedDeploymentName(templateName: string, parameters: Record<string, string>): string {
-    const rendered = renderWorkflowTemplate(DocumentBulkLoad as any) as any;
-    const template = rendered.spec.templates.find((candidate: any) => candidate.name === templateName);
-    const nameLine = (template.resource.manifest as string).split("\n").find(line => line.startsWith("  name: "))!;
+    const nameLine = rawManifestFor(templateName).split("\n").find(line => line.startsWith("  name: "))!;
     const expression = nameLine.slice("  name: ".length).match(/^\{\{=(.*)\}\}$/)![1];
     const evaluate = new Function("toJSON", "inputs", `return ${expression};`);
     return JSON.parse(evaluate(JSON.stringify, {parameters}));

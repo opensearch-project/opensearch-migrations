@@ -1,5 +1,6 @@
 package org.opensearch.migrations;
 
+import java.io.IOException;
 import java.util.ArrayList;
 
 import org.opensearch.migrations.bulkload.workcoordination.OpenSearchWorkCoordinator;
@@ -15,6 +16,7 @@ import org.junit.jupiter.params.provider.NullAndEmptySource;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 /**
  * The worker's side of the in-container supervision contract: Errors thrown by library code end the
@@ -81,6 +83,18 @@ class RfsWorkerSupervisionTest {
         RfsMigrateDocuments.sweepPredecessorLeases(args, "shared-host_this-worker", coordinator, context);
 
         verifyNoInteractions(coordinator, context);
+    }
+
+    @Test
+    void supervisedWorkerPropagatesDirtyLeaseLookupFailure() throws IOException {
+        var coordinator = mock(OpenSearchWorkCoordinator.class);
+        var args = new RfsMigrateDocuments.Args();
+        args.workerInstanceId = "launch-2";
+        var failure = new IOException("Dirty-lease query returned 403");
+        when(coordinator.findDirtyLeases("pod_", "pod_launch-2")).thenThrow(failure);
+        Assertions.assertSame(failure, Assertions.assertThrows(IOException.class, () ->
+            RfsMigrateDocuments.sweepPredecessorLeases(args, "pod_launch-2", coordinator,
+                mock(RootDocumentMigrationContext.class))));
     }
 
     @Test

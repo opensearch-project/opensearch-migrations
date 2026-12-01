@@ -17,8 +17,7 @@ function compute(input: unknown): any {
 
 function tier(overrides: Record<string, unknown>) {
     return {
-        eligible: 0, waiting: 0, neverAttempted: 0, busyPods: 0, ghostLeases: 0,
-        deploymentExists: false, currentReplicas: 0,
+        eligible: 0, waiting: 0, neverAttempted: 0, busyPods: 0, ghostLeases: 0, currentReplicas: 0,
         ...overrides,
     };
 }
@@ -28,19 +27,18 @@ describe("rfsTierSweep allocation arithmetic", () => {
         const result = compute({
             maxTotalPods: 24,
             tiers: [
-                tier({tier: 0, eligible: 10, waiting: 6, busyPods: 4, deploymentExists: true}),
+                tier({tier: 0, eligible: 10, waiting: 6, busyPods: 4}),
                 tier({tier: 1, eligible: 2, waiting: 2}),
             ],
         });
         expect(result.caps).toEqual({"0": 10, "1": 2});
         expect(result.replicas).toEqual({"0": 10, "1": 2});
-        expect(result.create).toEqual([1]);
     });
 
     it("never allocates a tier more pods than it has work for", () => {
         const result = compute({
             maxTotalPods: 100,
-            tiers: [tier({tier: 0, eligible: 3, waiting: 3, deploymentExists: true})],
+            tiers: [tier({tier: 0, eligible: 3, waiting: 3, currentReplicas: 100})],
         });
         expect(result.caps).toEqual({"0": 3});
     });
@@ -49,7 +47,7 @@ describe("rfsTierSweep allocation arithmetic", () => {
         const result = compute({
             maxTotalPods: 5,
             tiers: [
-                tier({tier: 0, eligible: 20, waiting: 20, deploymentExists: true}),
+                tier({tier: 0, eligible: 20, waiting: 20}),
                 tier({tier: 2, eligible: 3, waiting: 3}),
             ],
         });
@@ -61,21 +59,20 @@ describe("rfsTierSweep allocation arithmetic", () => {
         const result = compute({
             maxTotalPods: 4,
             tiers: [
-                tier({tier: 0, eligible: 10, waiting: 2, busyPods: 6, deploymentExists: true}),
+                tier({tier: 0, eligible: 10, waiting: 2, busyPods: 6}),
                 tier({tier: 1, eligible: 2, waiting: 2}),
             ],
         });
         // Six pods hold leases at tier 0: never trimmed below busy; no budget remains for tier 1.
         expect(result.caps["0"]).toBe(6);
         expect(result.caps["1"]).toBe(0);
-        expect(result.create).toEqual([]);
     });
 
     it("drains lower tiers only down to their busy floor as higher tiers demand budget", () => {
         const result = compute({
             maxTotalPods: 10,
             tiers: [
-                tier({tier: 0, eligible: 20, waiting: 12, busyPods: 8, deploymentExists: true}),
+                tier({tier: 0, eligible: 20, waiting: 12, busyPods: 8}),
                 tier({tier: 1, eligible: 4, waiting: 4}),
             ],
         });
@@ -87,7 +84,7 @@ describe("rfsTierSweep allocation arithmetic", () => {
         const result = compute({
             maxTotalPods: 10,
             tiers: [
-                tier({tier: 0, eligible: 3, waiting: 3, neverAttempted: 3, deploymentExists: true}),
+                tier({tier: 0, eligible: 3, waiting: 3, neverAttempted: 3}),
                 tier({tier: 1, eligible: 2, waiting: 2}),
             ],
         });
@@ -96,7 +93,7 @@ describe("rfsTierSweep allocation arithmetic", () => {
         const squeezed = compute({
             maxTotalPods: 2,
             tiers: [
-                tier({tier: 0, eligible: 3, waiting: 3, neverAttempted: 3, deploymentExists: true}),
+                tier({tier: 0, eligible: 3, waiting: 3, neverAttempted: 3}),
                 tier({tier: 1, eligible: 2, waiting: 2}),
             ],
         });
@@ -106,7 +103,7 @@ describe("rfsTierSweep allocation arithmetic", () => {
         const roomy = compute({
             maxTotalPods: 3,
             tiers: [
-                tier({tier: 0, eligible: 3, waiting: 3, neverAttempted: 3, deploymentExists: true}),
+                tier({tier: 0, eligible: 3, waiting: 3, neverAttempted: 3}),
                 tier({tier: 1, eligible: 2, waiting: 2}),
             ],
         });
@@ -118,11 +115,10 @@ describe("rfsTierSweep allocation arithmetic", () => {
         const result = compute({
             maxTotalPods: 10,
             tiers: [
-                tier({tier: 0, eligible: 0, deploymentExists: false}),
-                tier({tier: 1, eligible: 1, waiting: 1, deploymentExists: false}),
+                tier({tier: 0, eligible: 0}),
+                tier({tier: 1, eligible: 1, waiting: 1}),
             ],
         });
-        expect(result.create).toEqual([1]);
         expect(result.caps).toEqual({"0": 0, "1": 1});
     });
 
@@ -134,8 +130,8 @@ describe("rfsTierSweep allocation arithmetic", () => {
             maxTotalPods: 6,
             tiers: [
                 tier({tier: 0, eligible: 1, waiting: 0, busyPods: 0, ghostLeases: 1,
-                      deploymentExists: true, currentReplicas: 2}),
-                tier({tier: 1, eligible: 0, deploymentExists: true, currentReplicas: 3}),
+                      currentReplicas: 2}),
+                tier({tier: 1, eligible: 0, currentReplicas: 3}),
                 tier({tier: 2, eligible: 1, waiting: 1}),
             ],
         });
@@ -147,7 +143,7 @@ describe("rfsTierSweep allocation arithmetic", () => {
         const result = compute({
             maxTotalPods: 10,
             tiers: [tier({tier: 0, eligible: 3, waiting: 2, busyPods: 0, ghostLeases: 1,
-                          deploymentExists: true, currentReplicas: 3})],
+                          currentReplicas: 3})],
         });
         // Two pods for the two waiting items; the cap leaves room for the ghost's lease too, so
         // both pods can acquire while the ghost lease is still live.
@@ -155,10 +151,20 @@ describe("rfsTierSweep allocation arithmetic", () => {
         expect(result.caps).toEqual({"0": 3});
     });
 
+    it("respects a reduced fleet budget while a single tier is running", () => {
+        const result = compute({maxTotalPods: 2, tiers: [tier({tier: 0, eligible: 8, currentReplicas: 6})]});
+        expect(result.replicas).toEqual({"0": 2});
+    });
+
+    it.each([[0, 0], [1, 1], [6, 3]])("respects a single fleet manually scaled to %i", (currentReplicas, expected) => {
+        const result = compute({maxTotalPods: 6, tiers: [tier({tier: 0, eligible: 3, currentReplicas})]});
+        expect(result.replicas).toEqual({"0": expected});
+    });
+
     it("writes only the deletion-cost annotations that change", () => {
         const result = compute({
             maxTotalPods: 4,
-            tiers: [tier({tier: 0, eligible: 2, waiting: 0, busyPods: 2, deploymentExists: true,
+            tiers: [tier({tier: 0, eligible: 2, waiting: 0, busyPods: 2,
                           currentReplicas: 4})],
             podsByTier: {"0": ["pod-a", "pod-b", "pod-c", "pod-d"]},
             busyPodNames: ["pod-a", "pod-b"],
@@ -172,8 +178,8 @@ describe("rfsTierSweep allocation arithmetic", () => {
         const result = compute({
             maxTotalPods: 4,
             tiers: [
-                tier({tier: 0, eligible: 3, waiting: 1, busyPods: 2, deploymentExists: true, currentReplicas: 5}),
-                tier({tier: 1, eligible: 1, waiting: 1, deploymentExists: true, currentReplicas: 1}),
+                tier({tier: 0, eligible: 3, waiting: 1, busyPods: 2, currentReplicas: 5}),
+                tier({tier: 1, eligible: 1, waiting: 1, currentReplicas: 1}),
             ],
             podsByTier: {
                 "0": ["pod-a", "pod-b", "pod-c", "pod-d", "pod-e"],
@@ -195,7 +201,7 @@ describe("kernel-OOM witness (compute_oom_evidence)", () => {
     // holder instance id (which begins with the dead container's start epoch) and annotates the pod.
     const base = {
         maxTotalPods: 4,
-        tiers: [tier({tier: 0, eligible: 1, busyPods: 0, ghostLeases: 1, deploymentExists: true})],
+        tiers: [tier({tier: 0, eligible: 1, busyPods: 0, ghostLeases: 1})],
     };
 
     it("attributes the dirty lease whose instance epoch falls inside the dead container's lifetime", () => {

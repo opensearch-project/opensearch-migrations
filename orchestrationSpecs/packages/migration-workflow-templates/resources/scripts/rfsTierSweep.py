@@ -12,9 +12,8 @@ Allocation precedence (highest wins when the budget cannot satisfy all three):
                        raise its allocation to one when budget remains
 
 Usage:
-  rfsTierSweep.py --scale-down-single-fleet SELECTOR  # trim the ordinary Deployment after shard setup
   rfsTierSweep.py --compute-only   # pure: sweep-input JSON on stdin -> allocation JSON on stdout
-  rfsTierSweep.py                  # gather (kubectl + coordinator) -> compute -> apply
+  rfsTierSweep.py                  # tier policy on stdin -> gather -> compute -> apply
 
 Env (apply mode): TIER_POLICY_CONFIGMAP, SNAPSHOT_MIGRATION_NAME,
 MIGRATION_SERVICES_CONFIG (default /config/migration_services.yaml), POD_NAMESPACE optional.
@@ -26,7 +25,6 @@ import logging
 import os
 import sys
 import time
-from contextlib import closing
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("rfs-tier-sweep")
@@ -112,7 +110,7 @@ def compute_allocation(sweep_input):
     sweep_input:
       maxTotalPods: int
       tiers: [ {tier, eligible, waiting, neverAttempted, busyPods, ghostLeases,
-                deploymentExists, currentReplicas} ]
+                currentReplicas} ]
         - eligible: incomplete items at this tier (leased + waiting)
         - waiting: the unclaimed subset (expiration < now)
         - busyPods: number of DISTINCT running pods (present and not terminating) that hold
@@ -123,10 +121,17 @@ def compute_allocation(sweep_input):
     returns:
       caps: {tier: maxLeases}           # pod allocation + ghost leases
       replicas: {tier: n}               # Σ replicas ≤ maxTotalPods (above the inviolable busy floor)
-      create: [tier]                    # tiers to (re)create from the rendered ConfigMap
     """
     budget = int(sweep_input["maxTotalPods"])
     tiers = sorted(sweep_input["tiers"], key=lambda t: int(t["tier"]))
+
+    if len(tiers) == 1:
+        # Honor manual scale and pause with a single tier. Keep a worker for an expiring
+        # lease; the status poll handles the final scale to zero on a memory-ceiling pause.
+        state, = tiers
+        demand = max(1, state["eligible"] - state["ghostLeases"])
+        replicas = min(state["currentReplicas"], max(state["busyPods"], min(demand, budget)))
+        return {"replicas": {"0": replicas}, "caps": {"0": replicas + state["ghostLeases"]}}
 
     alloc = {}
     for state in tiers:
@@ -156,11 +161,9 @@ def compute_allocation(sweep_input):
                 remaining -= 1
             break
 
-    missing_tiers = (int(state["tier"]) for state in tiers if not state.get("deploymentExists"))
     return {
         "caps": {str(t): alloc[t] + ghosts[t] for t in alloc},
         "replicas": {str(t): count for t, count in alloc.items()},
-        "create": [tier for tier in missing_tiers if alloc[tier] > 0],
     }
 
 
@@ -194,16 +197,6 @@ def compute_pod_deletion_costs(pods_by_tier, busy_pod_names, replicas, current_c
 # ──────────────────────────────────────────────────────────────────────────────
 # Gather + apply (cluster-touching; not exercised by the fixture tests)
 # ──────────────────────────────────────────────────────────────────────────────
-
-def load_policy(core, namespace, configmap_name):
-    cm = core.read_namespaced_config_map(name=configmap_name, namespace=namespace)
-    policy = json.loads(cm.data["policy.json"])
-    manifests = {}
-    for key, value in cm.data.items():
-        if key.startswith("deployment-t") or key.startswith("pdb-t"):
-            manifests[key] = json.loads(value)
-    return policy, manifests
-
 
 def coordinator_search(cluster, index, body):
     from console_link.models.cluster import HttpMethod
@@ -262,8 +255,8 @@ def emit_fleet_metrics(tiers, allocation, migration_uid):
 
 def shard_setup_complete(cluster, index):
     """Whether the shard_setup sentinel work item has completed. Until it has, the item counts are
-    meaningless (work items don't exist yet), so the monitor must lay off: no caps, no trims, no
-    creates — the fleet starts at the full pod budget and workers self-coordinate through the
+    meaningless (work items don't exist yet), so the monitor must lay off: no caps or scale changes.
+    The fleet starts at the full pod budget and workers self-coordinate through the
     setup barrier exactly as they always have. GET /_doc/{id} is typeless on both OS and ES 6.8."""
     import requests
     from console_link.models.cluster import HttpMethod
@@ -368,59 +361,10 @@ def apply_pod_deletion_costs(core, namespace, costs):
         time.sleep(2)
 
 
-def scale_down_single_fleet(cluster, index, apps, core, namespace, deployment_name, selector):
-    """Trim to unfinished work, preserving manual scaling and leaving terminal cleanup to the monitor."""
-    deployments = apps.list_namespaced_deployment(namespace, label_selector=selector,
-                                                  field_selector=f"metadata.name={deployment_name}").items
-    if not deployments:
-        return
-    deployment, = deployments
-    replicas = deployment.spec.replicas
-    if replicas <= 1:
-        return
-
-    # One search snapshot gives us both demand and the pods to protect. Count even leases
-    # whose pods are gone: those work items will become runnable again when the leases expire.
-    search = {
-        "size": min(replicas, 1000),
-        "_source": ["expiration", "leaseHolderId"],
-        "query": {"bool": {"filter": [{"exists": {"field": "expiration"}}],
-                           "must_not": [{"exists": {"field": "completedAt"}},
-                                        {"ids": {"values": [SHARD_SETUP_DOC_ID]}}]}},
-    }
-    now = int(time.time())
-    unfinished = 0
-    busy = set()
-    with closing(cluster.scroll_hit_pages(index, search)) as pages:
-        for page in pages:
-            unfinished += len(page)
-            if unfinished >= replicas:
-                return
-            for hit in page:
-                item = hit["_source"]
-                if item.get("leaseHolderId") and item["expiration"] >= now:
-                    busy.add(pod_name_of_worker_id(item["leaseHolderId"]))
-    if not unfinished:
-        return
-
-    pods = core.list_namespaced_pod(namespace, label_selector=selector).items
-    current_costs = {pod.metadata.name: (pod.metadata.annotations or {}).get(POD_DELETION_COST_ANNOTATION)
-                     for pod in pods if pod.metadata.deletion_timestamp is None}
-    costs = deletion_costs_for_scale_down(current_costs.keys(), busy, unfinished, current_costs)
-    apply_pod_deletion_costs(core, namespace, costs)
-    # Reject this trim if an operator scaled/paused or the Deployment was replaced mid-sweep.
-    apps.patch_namespaced_deployment_scale(deployment_name, namespace, {
-        "metadata": {"resourceVersion": deployment.metadata.resource_version},
-        "spec": {"replicas": unfinished}})
-    logger.info("Scaled %s from %s to %s for the remaining work items", deployment_name, replicas, unfinished)
-
-
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--compute-only", action="store_true",
                         help="read sweep-input JSON on stdin, print the allocation JSON")
-    parser.add_argument("--scale-down-single-fleet", metavar="WORKER_SELECTOR",
-                        help="reduce replicas on this migration's existing fixed-memory Deployment")
     args = parser.parse_args()
 
     if args.compute_only:
@@ -449,7 +393,6 @@ def main():
     config.load_incluster_config()
     core = client.CoreV1Api()
     apps = client.AppsV1Api()
-    policy_api = client.PolicyV1Api()
     custom = client.CustomObjectsApi()
     namespace = os.environ.get("POD_NAMESPACE") or open(
         "/var/run/secrets/kubernetes.io/serviceaccount/namespace").read().strip()
@@ -457,34 +400,20 @@ def main():
     services_config = os.environ.get("MIGRATION_SERVICES_CONFIG", "/config/migration_services.yaml")
     env = Environment(config_file=services_config)
     cluster = env.target_cluster
-    if args.scale_down_single_fleet:
-        index = working_state_index(env.backfill.config["reindex_from_snapshot"].get("backfill_session_name", ""))
-        scale_down_single_fleet(cluster, index, apps, core, namespace, os.environ["RFS_DEPLOYMENT_NAME"],
-                                args.scale_down_single_fleet)
-        return 0
-
-    configmap_name = os.environ["TIER_POLICY_CONFIGMAP"]
     sm_name = os.environ["SNAPSHOT_MIGRATION_NAME"]
-    try:
-        policy, manifests = load_policy(core, namespace, configmap_name)
-    except Exception as e:  # noqa: BLE001
-        logger.info("Tier policy ConfigMap %s not readable yet (%s); skipping tier sweep",
-                    configmap_name, e)
-        return 0
-
+    policy = json.load(sys.stdin)
     index = working_state_index(policy.get("sessionName", ""))
     tier_table = policy["tierTable"]
     tier_label = policy["tierLabel"]
 
     try:
         if not shard_setup_complete(cluster, index):
-            logger.info("shard_setup has not completed; laying off (no caps, trims, or creates) "
-                        "until work items exist")
+            logger.info("Waiting for shard_setup to complete before sizing the fleet")
             return 0
         tiers, lease_holders_by_tier = gather_coordinator_state(
             cluster, index, len(tier_table))
     except Exception as e:  # noqa: BLE001
-        logger.info("Coordinator state unavailable (%s); skipping tier sweep", e)
+        logger.warning("Coordinator state unavailable (%s); skipping tier sweep", e)
         return 0
 
     # Overlay k8s state: which tier deployments exist, their replicas, and their pods.
@@ -534,12 +463,14 @@ def main():
 
     for state in tiers:
         tier = state["tier"]
-        state["deploymentExists"] = tier in deployment_by_tier
-        state["currentReplicas"] = (deployment_by_tier[tier].spec.replicas or 0) \
-            if tier in deployment_by_tier else 0
+        if tier not in deployment_by_tier:
+            logger.warning("Missing Deployment for tier %s; resubmit the workflow to restore it", tier)
+            return 0
+        state["currentReplicas"] = deployment_by_tier[tier].spec.replicas
 
     sweep_input = {
-        "maxTotalPods": policy["maxTotalPods"],
+        # For a fixed fleet, an operator can set a new replica budget with console backfill scale.
+        "maxTotalPods": policy["maxTotalPods"] if policy["memoryScalingEnabled"] else tiers[0]["currentReplicas"],
         "tiers": tiers,
     }
     result = compute_allocation(sweep_input)
@@ -558,39 +489,14 @@ def main():
     for state in tiers:
         tier = state["tier"]
         desired = result["replicas"].get(str(tier), 0)
-        if tier in deployment_by_tier:
-            current = state["currentReplicas"]
-            if current != desired:
-                apps.patch_namespaced_deployment_scale(
-                    deployment_by_tier[tier].metadata.name, namespace,
-                    {"spec": {"replicas": desired}})
-                logger.info("Scaled tier %s: %s -> %s", tier, current, desired)
+        deployment = deployment_by_tier[tier]
+        current = state["currentReplicas"]
+        if current != desired:
+            apps.patch_namespaced_deployment_scale(deployment.metadata.name, namespace, {
+                "metadata": {"resourceVersion": deployment.metadata.resource_version},
+                "spec": {"replicas": desired}})
+            logger.info("Scaled tier %s: %s -> %s", tier, current, desired)
 
-    # Reactivate: eligible work at a tier with no fleet -> create it from the rendered manifests.
-    from kubernetes.client.rest import ApiException
-    for tier in result["create"]:
-        dep_manifest = manifests.get(f"deployment-t{tier}.json")
-        pdb_manifest = manifests.get(f"pdb-t{tier}.json")
-        if dep_manifest is None:
-            logger.warning("No rendered manifest for tier %s; cannot create its fleet", tier)
-            continue
-        dep_manifest["spec"]["replicas"] = result["replicas"][str(tier)]
-        try:
-            apps.create_namespaced_deployment(namespace, dep_manifest)
-            logger.info("Created tier %s deployment with %s replica(s)", tier,
-                        dep_manifest["spec"]["replicas"])
-        except ApiException as e:
-            if e.status != 409:
-                raise
-            apps.patch_namespaced_deployment_scale(
-                dep_manifest["metadata"]["name"], namespace,
-                {"spec": {"replicas": result["replicas"][str(tier)]}})
-        if pdb_manifest is not None:
-            try:
-                policy_api.create_namespaced_pod_disruption_budget(namespace, pdb_manifest)
-            except ApiException as e:
-                if e.status != 409:
-                    raise
     return 0
 
 

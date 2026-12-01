@@ -79,11 +79,8 @@ delete_runtime_resources() {
     else
         kubectl delete deployment "$RFS_DEPLOYMENT_NAME" --ignore-not-found
     fi
-    if [ -n "${MEMORY_SCALING_ENABLED:-}" ]; then
-        kubectl delete poddisruptionbudget -l "$RFS_WORKER_SELECTOR" --ignore-not-found
-        [ -n "${TIER_POLICY_CONFIGMAP:-}" ] && \
-            kubectl delete configmap "$TIER_POLICY_CONFIGMAP" --ignore-not-found
-    fi
+    kubectl delete poddisruptionbudget -l "$RFS_WORKER_SELECTOR" --ignore-not-found
+    kubectl delete configmap "$TIER_POLICY_CONFIGMAP" --ignore-not-found
     if [ "$USES_DEDICATED_COORDINATOR" = "true" ]; then
         kubectl delete statefulset "$RFS_COORDINATOR_NAME" --ignore-not-found
         kubectl delete service     "$RFS_COORDINATOR_NAME" --ignore-not-found
@@ -203,22 +200,14 @@ if [ -z "$sm_json" ] || ! runtime_resource_exists; then
 fi
 
 # 2.5 MEMORY-TIER FLEET SWEEP (scheduler role) --------------------------------
-# Per-sweep reconciliation: publish per-tier lease caps from coordinator truth, annotate
-# deletion costs, trim idle pods, and create/reactivate tier fleets from the rendered
-# ConfigMap. Tolerates a missing policy ConfigMap or unreachable coordinator (skips quietly);
-# a failed sweep must never block the status poll below.
-if [ -n "${MEMORY_SCALING_ENABLED:-}" ]; then
-    # A replacement monitor can start before the workflow publishes its updated policy.
-    policy_checksum="$(kubectl get configmap "$TIER_POLICY_CONFIGMAP" --ignore-not-found -o json |
-        jq -r '.data["policy.json"] | fromjson | .configChecksum')"
-    if [ "$policy_checksum" != "$CONFIG_CHECKSUM" ]; then
-        echo "Waiting for the tier policy for this configuration"
-        exit 0
-    fi
-    MIGRATION_SERVICES_CONFIG=/config/migration_services.yaml \
-        python3 "$WORKFLOW_SCRIPTS_ROOT/rfsTierSweep.py" || \
-        echo "tier sweep failed (non-fatal this sweep); continuing"
+# A replacement monitor waits for the workflow to apply every tier's worker settings.
+tier_policy="$(kubectl get configmap "$TIER_POLICY_CONFIGMAP" --ignore-not-found -o jsonpath='{.data.policy\.json}')"
+if [ "$(jq -r .configChecksum <<<"$tier_policy")" != "$CONFIG_CHECKSUM" ]; then
+    echo "Waiting for the tier policy for this configuration"
+    exit 0
 fi
+MIGRATION_SERVICES_CONFIG=/config/migration_services.yaml \
+    python3 "$WORKFLOW_SCRIPTS_ROOT/rfsTierSweep.py" <<<"$tier_policy" || echo "tier sweep failed; continuing status update"
 
 # 3. STATUS POLL + COMMIT (+ CLEANUP) (INV-6 a+b) ----------------------------
 status_error_file="/tmp/rfs-backfill-status-error.txt"
@@ -254,15 +243,6 @@ fi
 
 # CompletedWithErrors is terminal too — treating it as in-progress would loop forever.
 if [ "$status" != "Completed" ] && [ "$status" != "CompletedWithErrors" ] && [ "$status" != "Failed" ]; then
-    # The existing deployment lookup and deep poll flag a possible single-fleet trim. Confirm
-    # demand and lease holders together before acting: the status counts are independent reads.
-    if [[ -z "${MEMORY_SCALING_ENABLED:-}" && "$status" == "Running" && "$worker_replicas" =~ ^[0-9]+$ ]] &&
-        jq -e --argjson replicas "$worker_replicas" '
-            $replicas > 1 and .shard_in_progress != null and .shard_waiting != null and
-            (.shard_in_progress + .shard_waiting < $replicas)' <<<"$status_json" >/dev/null; then
-        python3 "$WORKFLOW_SCRIPTS_ROOT/rfsTierSweep.py" --scale-down-single-fleet "$RFS_WORKER_SELECTOR" ||
-            echo "RFS scale-down deferred; continuing status update"
-    fi
     parent_phase=""
     if [ "$sm_phase" = "Paused" ]; then
         jq -e '.status == "Running" and .shard_total != null' <<<"$status_json" >/dev/null || exit 0

@@ -44,7 +44,7 @@ can process shards without inspecting its memory allocation.
 | Detector + marker | RFS java, startup sweep | find *that* a predecessor died holding work; escalate or recover the item |
 | Work router | RFS java, acquire protocol | exact-tier matching + yield to higher tiers |
 | Scheduler | monitor CronJob | per-sweep fleet sizing, tier activation/reactivation, budget arbitration, terminal status |
-| Policy author | Argo workflow / config processor | render the per-tier manifests and the tier table once, up front |
+| Policy author | Argo workflow / config processor | apply each tier’s Deployment and PDB on submission, then publish the tier table |
 
 The [orchestration diagrams](#orchestration) trace one shard from its first OOM to completion on
 another tier. The supervisor records the crash, the next worker changes the shard's required
@@ -89,7 +89,7 @@ the per-launch arguments are passed on the command line by the in-container supe
 
 ### Exit codes
 
-| Condition | Code | Supervisor policy (feature on) |
+| Condition | Code | Supervised worker policy |
 | --- | --- | --- |
 | work item completed | 0 | relaunch now (`completedAt` stamped — never again acquirable) |
 | unhandled error (uncaught exception) | 1 | record crash, relaunch (backoff after repeated short-lived crashes) |
@@ -103,8 +103,9 @@ the per-launch arguments are passed on the command line by the in-container supe
 | SIGKILL of the worker | 137 | ambiguous alone; recorded as OOM only when the container cgroup's `oom_kill` counter rose (the non-k8s witness). Under cgroup v2's default `memory.oom.group=1` a kernel OOM kills the supervisor too — see "Kernel-OOM witness" |
 
 Nothing outside the container consumes the old codes, so renumbering is contract-internal.
-With the feature off (`RFS_WORKER_MEMORY_TIER` unset) the wrapper keeps its original behavior:
-relaunch on 0, exit otherwise, kubelet restarts the container.
+A standalone launcher that leaves `RFS_WORKER_MEMORY_TIER` unset gets the original wrapper loop.
+It relaunches on exit 0 and otherwise returns the worker’s exit code. Argo sets the tier even for
+a fixed-memory backfill so its workers can record a shard that exceeds the limit.
 
 ### Dirty-lease sweep (startup, before any acquisition)
 
@@ -297,12 +298,11 @@ per sweep:
   trim: for over-allocated tiers, annotate idle pods (replicas - busy) with low
         controller.kubernetes.io/pod-deletion-cost, busy pods with high, then
         patch replicas = busy + kept-idle — in that order, same sweep
-  reactivate: eligible work at a tier with no fleet → create its Deployment from the
-              pre-rendered manifest (replicas = min(eligible, available budget))
+  reactivate: scale an existing zero-replica Deployment when its tier has eligible work and budget
   bootstrap: level 0 starts at the FULL pod budget (maxTotalPods) — workers self-coordinate
              through the coordination index as they always have, and node provisioning overlaps
              shard setup instead of trailing the first sweep. Until the shard_setup sentinel
-             completes the monitor LAYS OFF entirely (no caps, no trims, no creates): item
+             completes the monitor LAYS OFF entirely (no caps or replica changes): item
              counts are meaningless before work items exist, and acting on them would cull the
              fleet mid-setup. The first post-setup sweep right-sizes to min(eligible, budget).
   metrics: each sweep emits its per-tier truth (cap, desired replicas, busy, ghosts, eligible,
@@ -351,13 +351,12 @@ granularity; the in-java acquire loop removes it later.
 
 1. The config processor computes `[start, start × factor, …, maxMemory]`, clamping the last tier
    to the exact maximum. This keeps Kubernetes quantity arithmetic in `resolveMemoryScalingTierTable`.
-2. The workflow installs the monitor and creates tier 0 at the full pod budget. Once tier 0 exists,
-   `renderRfsTierPolicy.sh` reads its live Deployment and PDB. `deriveRfsTierManifest.jq` changes
-   the name, tier selectors and labels, memory, environment and initial replicas for each higher
-   tier. The workflow stores those manifests and `maxTotalPods` in the policy ConfigMap and waits
-   on the `SnapshotMigration` CR. The CR owns the runtime objects.
-3. The monitor creates higher tiers from the policy when they first have work, reconciles replicas,
-   and commits terminal status before teardown. A `CompletedWithErrors` backfill retains its
+2. On each submission Argo applies one Deployment and PDB per tier from the same worker template.
+   A newly created tier 0 starts at the pod budget. Higher tiers start at zero. Updating an existing
+   Deployment refreshes its settings, including log levels, while preserving its live replica count.
+   When all tiers have been applied, Argo publishes their quantities, budget and configuration checksum
+   in the policy ConfigMap. The `SnapshotMigration` owns these resources.
+3. The monitor scales the Deployments according to demand and commits terminal status before teardown. A `CompletedWithErrors` backfill retains its
    failed-document details under a `Completed` CR phase. When only above-maximum shards remain
    and no lease is active, the monitor scales all workers to zero, records `Paused` and keeps
    the coordinator and checkpoints available. The workflow waits on the same `SnapshotMigration`. [Failed document stream](failedDocumentStream.md)
@@ -369,15 +368,14 @@ the nodes provisioned and their runtime. A fleet-wide escalation storm is discus
 
 ```mermaid
 flowchart TB
-    subgraph workflow["FullMigration workflow → RfsBackfill child template (setup, runs once)"]
+    subgraph workflow["FullMigration workflow → RfsBackfill child template (setup on each submission)"]
         direction TB
         CC["getConsoleConfig
         (services.yaml, incl. memory_scaling)"]
         AM["applyRfsMonitorCronJob"]
         CO["createRfsCoordinator
         (optional dedicated StatefulSet)"]
-        T0["create tier-0 Deployment + PDB
-        (full pod budget)"]
+        T0["apply Deployment + PDB for every tier"]
         RP["renderTierPolicy"]
         WAIT["waitIndefinitelyForSnapshotMigration
         (succeeds on Completed, fails on Failed/Error)"]
@@ -389,7 +387,7 @@ flowchart TB
     CRON["rfs-monitor CronJob
     (sweeps every minute; outlives workflow pods)"]
     CM["tier-policy ConfigMap
-    policy.json + per-tier Deployment/PDB manifests"]
+    policy.json: quantities, budget and checksum"]
     COORD[("coordinator index
     .migrations_working_state_SESSION
     (maxLeases caps on the shard_setup sentinel)")]
@@ -397,15 +395,15 @@ flowchart TB
         direction TB
         D0["SESSION-rfs-t0"]
         DN["SESSION-rfs-t1 .. tN
-        (exist only once their tier has work)"]
+        (start at zero replicas)"]
     end
 
     AM -- creates --> CRON
-    T0 -- "creates (tier 0 only, at setup)" --> D0
-    RP -- "derives tier-1..N manifests from the LIVE tier-0 objects" --> CM
-    CRON -- "reads policy + manifests" --> CM
+    T0 -- "apply worker settings" --> D0
+    T0 -- "apply worker settings" --> DN
+    RP -- "publish after apply" --> CM
+    CRON -- "reads policy" --> CM
     CRON -- "reads leases/eligibility; writes per-tier maxLeases caps" --> COORD
-    CRON -- "instantiates from ConfigMap manifests when a tier first has work" --> DN
     CRON -- "right-sizes replicas; annotates pod-deletion-cost (every tier)" --> fleet
     CRON -- "commits status each sweep; terminal phase + teardown" --> SM
     WAIT -. "watches status.phase" .-> SM
@@ -435,9 +433,9 @@ sequenceDiagram
     T0->>C: startup sweep: dirty lease + OOM evidence<br/>escalate: requiredMemoryTier = 1, lease cleared
     T0->>C: keeps draining other tier-0 work
 
-    M->>C: sweep: eligible tier-1 work, no tier-1 fleet
+    M->>C: sweep: eligible tier-1 work, zero tier-1 pods
     M->>C: write caps {0: n-1, 1: 1}
-    M->>T1: create SESSION-rfs-t1 from ConfigMap manifest
+    M->>T1: scale SESSION-rfs-t1 from zero to one replica
     Note over T0: a tier-0 worker finishing its item sees its tier over cap<br/>→ exit 7 → supervisor sleeps, pod Ready at low deletion cost<br/>→ ReplicaSet prefers this idle pod on scale-down
 
     T1->>C: acquire the escalated shard (exact tier match)
@@ -454,7 +452,7 @@ sequenceDiagram
 
 ```yaml
 resources: { requests: { memory: 7000Mi, ... } }   # starting size (existing field)
-memoryScaling:                                     # NEW; absent ⇒ feature entirely off
+memoryScaling:                                     # optional; omit for a fixed-memory worker
   growthFactor: 2            # expert, default 2
   maxMemory: "56000Mi"       # required; caps the tier table
 maxTotalPods: 24             # replaces podReplicas semantics when memoryScaling is set:
@@ -471,23 +469,18 @@ Constraints and operational notes:
   per-tier replicas every sweep from `maxTotalPods`, so a direct replica patch would be
   overwritten within a minute. The supported knob is the `maxTotalPods` config value.
 
-Each tier sets `requests.memory` and `limits.memory` to the same value so scheduling and heap
+With memory scaling enabled, each tier sets `requests.memory` and `limits.memory` to the same value so scheduling and heap
 sizing use the same memory budget. CPU requests and limits carry over from the base `resources`.
 
-With `memoryScaling` absent, the Kubernetes workflow uses the original Deployment name, pod
-configuration and console status shape. `podReplicas` sets the initial fleet size. After shard
-setup, the existing monitor trims surplus replicas when there are fewer unfinished work items
-than desired workers. For example, ten replicas drop to three for three remaining items. The
-monitor counts items with unexpired leases even if their workers have disappeared, and gives
-Kubernetes a preference for keeping pods that hold leases. It only reduces a running fleet.
-Manual scale and pause still work, and terminal cleanup removes the Deployment.
-
-Workers use tier 0. The acquisition census accepts
-items with a missing tier, and the absence of published caps leaves acquisition unlimited.
+With `memoryScaling` absent, Argo creates only `<session>-rfs-t0` and preserves the configured
+memory request and limit. `podReplicas` sets its starting size. The monitor trims surplus workers
+as the remaining work shrinks and honors a manual pause at zero. If a shard exhausts the worker’s
+memory, it records a requirement for tier 1. Runnable shards finish before the backfill pauses.
+Enabling scaling on resubmission makes that shard eligible for a larger worker.
 
 ## Console and CR status
 
-The console includes the following fields when `memoryScaling` is configured.
+The workflow monitor’s console status includes the following fields for Kubernetes backfills.
 
 - `shard_awaiting_memory` — incomplete items whose tier exceeds every active fleet's tier.
   `shard_waiting` keeps its exact current meaning (eligible-and-unclaimed), so existing
@@ -504,8 +497,10 @@ The console includes the following fields when `memoryScaling` is configured.
 1. Run `workflow status`. The backfill message reports the number of blocked shards and the
    current maximum. The monitor continues polling and the coordinator retains its checkpoints.
 2. Run `workflow configure edit`. In the paused snapshot migration's `documentBackfillConfig`,
-   raise `memoryScaling.maxMemory` and save the configuration. For example, change `2400Mi` to
-   `4800Mi` if nodes can accommodate that worker size.
+   raise `memoryScaling.maxMemory` and save. For example, change `2400Mi` to `4800Mi` if nodes
+   can accommodate that worker. For a fixed-memory backfill, add `memoryScaling: {maxMemory: 4800Mi}`.
+   If its memory request and limit differ, set the request equal to the existing limit when enabling
+   scaling. Once enabled, scaling stays enabled for this migration. The ceiling can only increase.
 3. Run `workflow submit`. The replacement workflow reuses the same `SnapshotMigration`, RFS
    session and coordinator. It adds larger worker tiers after the existing ones, including any
    tier previously clamped to the old maximum. With a `1400Mi` starting size and a growth factor
@@ -573,14 +568,14 @@ because the monitor already holds both sides of the truth — leases and pods:
   inheritance on successors; exit codes.
 - **Supervisor checks against the real image:** exit-code policy matrix, crash-list trimming
   and per-launch CLI args, ledger persistence across a simulated group kill, bounded evidence
-  wait with early exit, sweep-only on SIGTERM, feature-off loop unchanged.
-- **Unit (console):** new classification buckets; gating (feature-off output byte-identical);
+  wait with early exit, sweep-only on SIGTERM, standalone wrapper behavior.
+- **Unit (console):** fixed-memory and tiered pause messages, active worker counts,
   blocked-shard counting and the runnable-work and active-lease guards.
 - **Templates (jest, orchestrationSpecs):** per-tier manifest rendering (state/evidence volumes,
   no sidecar), tier-table computation and clamping, monitor arithmetic fixtures (allocation,
   ghost leases, deletion costs, kernel-OOM witness matching), ordinary Deployment manifests.
-- **Integration.** Cases 0090–0095 cover escalation to completion, a pause at the memory ceiling followed by config edit and resubmission, a bare SIGKILL (137) that releases at the same tier, the ordinary single
-  Deployment, a multi-tier migration, and the kernel-OOM witness. A transformer makes a
+- **Integration.** Cases 0090–0096 cover escalation to completion, a pause at the memory ceiling followed by config edit and resubmission, a bare SIGKILL (137) that releases at the same tier, the ordinary single
+  Deployment, a multi-tier migration, the kernel-OOM witness, and enabling tiering on a paused fixed-memory migration. A transformer makes a
   deterministic allocation on the first document of each weighted index to force the intended
   heap OOM. These cases run on explicit selection. [Integration cases](../migrationConsole/lib/integ_test/integ_test/test_cases/memory_tier_scaling_tests.py)
 

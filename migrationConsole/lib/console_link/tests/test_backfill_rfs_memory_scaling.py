@@ -63,9 +63,7 @@ def test_invalid_memory_scaling_config_is_rejected():
         }}, target_cluster=create_valid_cluster())
 
 
-def test_feature_off_returns_the_plain_status_model(mocker):
-    """Byte-identity: feature off must not even construct the extended model, so the JSON
-    emitted by `console --json backfill status --deep-check` has exactly the old keys."""
+def test_services_config_without_tier_policy_returns_plain_status(mocker):
     backfill = make_backfill(False)
     mocker.patch.object(backfill.kubectl_runner, "retrieve_deployment_status",
                         return_value=DeploymentStatus(running=1, pending=0, desired=1))
@@ -83,7 +81,7 @@ def test_feature_on_appends_the_new_fields(mocker):
     tier_statuses = {
         0: DeploymentStatus(running=4, pending=1, desired=5),
         1: DeploymentStatus(running=2, pending=0, desired=2),
-        2: None,
+        2: DeploymentStatus(running=0, pending=0, desired=0),
     }
     mocker.patch.object(K8sRFSBackfill, "_retrieve_tier_deployment_statuses",
                         return_value=tier_statuses)
@@ -112,8 +110,13 @@ def test_feature_on_appends_the_new_fields(mocker):
     assert payload["shards_blocked_by_max_memory"] == 0
 
 
-def test_ceiling_pause_reports_count_limit_and_operator_commands(mocker):
+@pytest.mark.parametrize("enabled,action", [
+    (True, "Raise memoryScaling.maxMemory"),
+    (False, "Set memoryScaling.maxMemory above 28000Mi"),
+])
+def test_ceiling_pause_reports_count_limit_and_operator_commands(mocker, enabled, action):
     backfill = make_backfill(True)
+    backfill.memory_scaling = {"enabled": enabled, "tiers": ["28000Mi"], "max_total_pods": 2}
     mocker.patch.object(K8sRFSBackfill, "_retrieve_tier_deployment_statuses",
                         return_value={0: DeploymentStatus(running=0, pending=0, desired=0)})
     mocker.patch.object(backfill_rfs, "get_detailed_status_obj",
@@ -128,7 +131,7 @@ def test_ceiling_pause_reports_count_limit_and_operator_commands(mocker):
     assert result.status == StepStateWithPause.PAUSED
     assert result.shards_blocked_by_max_memory == 2
     assert result.message == ("Backfill paused. 2 shards need more than the configured 28000Mi maximum. "
-                              "Raise memoryScaling.maxMemory with workflow configure edit, then run workflow submit.")
+                              f"{action} with workflow configure edit, then run workflow submit.")
     assert backfill.get_status().value == (BackfillStatus.PAUSED, result.message)
 
 

@@ -111,9 +111,14 @@ describe("generated migration resources", () => {
         }
     });
 
-    test("lets every restricted field rule pass on its override annotation or the resource-wide one", () => {
+    test("allows restriction overrides except for the one-way memory scaling fields", () => {
         for (const field of collectRestrictedProjectedFields()) {
-            expect(vaps).toContain(`'${changeRestrictionOverrideFieldAnnotation(field)}' in object.metadata.annotations`);
+            const annotationCheck = `'${changeRestrictionOverrideFieldAnnotation(field)}' in object.metadata.annotations`;
+            if (field.invariant === "enableOnly" || field.invariant === "nonDecreasingMemoryCeiling") {
+                expect(vaps).not.toContain(annotationCheck);
+            } else {
+                expect(vaps).toContain(annotationCheck);
+            }
         }
         expect(vaps).toContain(`'${CHANGE_RESTRICTION_OVERRIDE_ALL_FIELDS_ANNOTATION}' in object.metadata.annotations`);
     });

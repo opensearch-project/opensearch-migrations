@@ -2,7 +2,6 @@ package org.opensearch.migrations.bulkload.workcoordination;
 
 import java.io.IOException;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.IntConsumer;
@@ -88,16 +87,7 @@ public class DirtyLeaseSweeper {
         IntConsumer onEscalation,
         IntConsumer onRelease
     ) throws IOException, InterruptedException {
-        List<OpenSearchWorkCoordinator.DirtyLease> dirtyLeases;
-        try {
-            dirtyLeases = coordinator.findDirtyLeases(podNamePrefixOf(workerId), workerId);
-        } catch (IOException e) {
-            // First start: the coordination index may not exist yet.  Nothing can be dirty then.
-            log.atInfo().setCause(e)
-                .setMessage("Dirty-lease sweep query failed (coordination index may not exist yet); skipping sweep")
-                .log();
-            return;
-        }
+        var dirtyLeases = coordinator.findDirtyLeases(podNamePrefixOf(workerId), workerId);
         if (dirtyLeases.isEmpty()) {
             log.atDebug().setMessage("Dirty-lease sweep found nothing to do").log();
             return;

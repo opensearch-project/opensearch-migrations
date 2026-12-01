@@ -2,10 +2,10 @@
 # Runs the RFS worker JVM (runJavaWithClasspath.sh execs java) and decides what happens when it
 # exits.
 #
-# Memory-tier scaling off (RFS_WORKER_MEMORY_TIER unset): the original loop. Relaunch after exit 0;
-# otherwise exit with the worker's code and let the kubelet restart the container.
+# Standalone launches with RFS_WORKER_MEMORY_TIER unset use the original loop. Relaunch after exit 0
+# and otherwise return the worker’s exit code.
 #
-# Memory-tier scaling on: this script never exits on its own, so the container keeps running and the
+# Kubernetes workers (including fixed-memory tier 0) use supervision. The container keeps running and the
 # pod stays Ready while a worker recovers from a crash. A ReplicaSet scale-down therefore ranks
 # victims by the pod-deletion-cost the monitor sets from lease truth instead of preferring a pod
 # that has just crashed. By worker exit code:

@@ -456,6 +456,25 @@ function policyFor(resource: ResourceProjection, fields: ProjectedField[]): stri
         "has(oldObject.status) && has(oldObject.status.phase) && oldObject.status.phase == 'Created'";
 
     for (const field of impossible) {
+        const oldPath = celPath(field.specPath, "oldObject");
+        const newPath = celPath(field.specPath);
+        const oldPresent = presentExpression(field.specPath, "oldObject");
+        const newPresent = presentExpression(field.specPath, "object");
+        if (field.invariant === "enableOnly") {
+            validations.push(validationRule(
+                `!(${oldPresent}) || !${oldPath} || ((${newPresent}) && ${newPath})`,
+                "Memory scaling cannot be disabled after it has been enabled."));
+            continue;
+        }
+        if (field.invariant === "nonDecreasingMemoryCeiling") {
+            const ceiling = (path: string) => `quantity(${path}[size(${path}) - 1])`;
+            validations.push(validationRule(
+                `!(${oldPresent}) || size(${oldPath}) == 0 || ` +
+                `((${newPresent}) && size(${newPath}) > 0 && ` +
+                `${ceiling(newPath)}.compareTo(${ceiling(oldPath)}) >= 0)`,
+                "The backfill memory ceiling cannot decrease or be removed."));
+            continue;
+        }
         validations.push(validationRule(
             `(${firstPopulationAllowed}) ||\n(${equalityExpression(field)}) ||\n${changeRestrictionOverrideExpression(field)}`,
             `Impossible: ${field.specPath.join(".")} cannot be changed. Delete and recreate.`

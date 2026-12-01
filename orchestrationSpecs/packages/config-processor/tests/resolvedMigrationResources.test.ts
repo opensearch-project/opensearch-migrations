@@ -537,3 +537,37 @@ describe("resolved migration resources", () => {
         ]));
     });
 });
+
+describe("memory tier transitions on a running SnapshotMigration", () => {
+    const migration = (enabled: boolean, tiers: string[]) => ({kind: "SnapshotMigration", name: "active",
+        parameters: {documentBackfillMemoryScalingEnabled: enabled, documentBackfillMemoryScalingTierTable: tiers}});
+
+    it("retains the workload identity when enabling tiers through the user configuration", async () => {
+        const config = sampleConfig();
+        const before = await transformAndResolve(config);
+        Object.assign(config.snapshotMigrationConfigs![0].perSnapshotConfig.snap1[0].documentBackfillConfig!,
+            {memoryScaling: {maxMemory: "32Gi"}});
+        const after = await transformAndResolve(config);
+        const original = before.workflowConfig.snapshotMigrations[0];
+        const updated = after.workflowConfig.snapshotMigrations[0];
+        expect(updated.workloadIdentityChecksum).toBe(original.workloadIdentityChecksum);
+        expect(updated.configChecksum).not.toBe(original.configChecksum);
+        expect(dryRunResourcePolicy(before.singleResource("SnapshotMigration"),
+            after.singleResource("SnapshotMigration")).allowed).toBe(true);
+    });
+
+    it("allows enabling and increasing the ceiling, including equivalent binary units", () => {
+        const fixed = migration(false, ["4Gi"]);
+        const enabled = migration(true, ["4096Mi"]);
+        const expanded = migration(true, ["4Gi", "6Gi"]);
+        expect(dryRunResourcePolicy(fixed, enabled).allowed).toBe(true);
+        expect(dryRunResourcePolicy(enabled, expanded).allowed).toBe(true);
+    });
+
+    it("rejects disabling, lowering, or removing the ceiling even with approval", () => {
+        const active = migration(true, ["4Gi", "8Gi"]);
+        for (const next of [migration(false, ["8Gi"]), migration(true, ["4Gi", "8000Mi"]), migration(true, [])]) {
+            expect(dryRunResourcePolicy(active, next, {approved: true}).allowed).toBe(false);
+        }
+    });
+});

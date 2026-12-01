@@ -10,6 +10,7 @@ export interface FieldMeta {
     checksumFor?: ChecksumDependency[];
     /** Change restriction category for VAP generation. Omit for 'safe'. */
     changeRestriction?: 'impossible' | 'gated';
+    invariant?: "enableOnly" | "nonDecreasingMemoryCeiling";
     /** With changeRestriction 'gated': only an increase needs approval; a decrease applies immediately. */
     gatedOnIncreaseOnly?: boolean;
 }
@@ -1179,7 +1180,7 @@ export const USER_RFS_WORKFLOW_OPTIONS = withScalableServiceValidation(z.object(
         .describe("Memory-tier scaling for shards that out-size the worker fleet: a worker killed by " +
             "an out-of-memory condition has its shard escalated and re-run on a fleet with more memory, " +
             "growing geometrically from resources.requests.memory by growthFactor up to maxMemory. " +
-            "Absent means the feature is entirely off and nothing about the backfill changes. " +
+            "Omit to use a single memory tier. Enable scaling or raise the ceiling with workflow configure edit and workflow submit. Once enabled, scaling cannot be disabled and the ceiling cannot decrease. " +
             "Requires resources requests.memory == limits.memory (the default)."),
     maxTotalPods: z.number().int().min(1).optional()
         .describe("Fleet-wide cap on RFS worker pods ACROSS ALL memory tiers (a maximum, not a constant). " +
