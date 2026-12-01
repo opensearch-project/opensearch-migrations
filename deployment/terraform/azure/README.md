@@ -53,13 +53,33 @@ subscription. The virtual network uses `10.212.0.0/16` by default; override
 if that range overlaps a source, target, or peered network. Pods use Azure CNI overlay
 addresses, not the subnet.
 
-The node pool defaults to `Standard_D4s_v5`. The published images are
-multi-architecture, so arm64 sizes such as `Standard_D4ps_v5` also work.
+The node pool defaults to `Standard_D4s_v5`. arm64 sizes such as `Standard_D4ps_v5`
+also work when the images are built for arm64.
+
+## Container images
+
+Without `acr_name`, the chart pulls the published Migration Assistant images from public
+ECR. A backfill on AKS needs a release later than 3.4.2: in 3.4.2 and earlier, the
+migration workflow does not give document backfill pods Workload ID, so the backfill
+cannot read the snapshot from Blob Storage. Until such a release is published, or to
+pin the images to a registry you control, build them from a later commit into an Azure
+Container Registry (migration console, reindex-from-snapshot, and, for live
+capture-and-replay, the capture proxy and traffic replayer). From the repo root, for
+example:
+
+```bash
+az acr login --name <registry>
+./gradlew buildImagesToRegistry -PregistryEndpoint=<registry>.azurecr.io
+```
+
+The images land under `<registry>.azurecr.io/migrations/`. Terraform grants the
+cluster `AcrPull` on the registry named by `acr_name`, also with `deploy_helm = false`
+when you install the chart yourself.
 
 ## Install the Helm chart with Terraform
 
 Helm installation is off by default so infrastructure can be provisioned
-independently. To install the local chart with published public ECR images:
+independently. To install the local chart with images from your registry:
 
 ```bash
 ../../k8s/stageHelmChart.sh
@@ -67,21 +87,22 @@ terraform apply \
   -var="location=eastus" \
   -var="stage=dev" \
   -var="deploy_helm=true" \
-  -var="migration_assistant_version=<release>"
+  -var="acr_name=<registry>" \
+  -var="acr_resource_group_name=<registry resource group>" \
+  -var="migration_assistant_version=<tag>"
 ```
 
-Use a published Migration Assistant release later than 3.4.2. In 3.4.2 and earlier, the
-migration workflow does not give document backfill pods Workload ID, so the backfill
-cannot read the snapshot from Blob Storage. Terraform applies
+Leave out `acr_name` and `acr_resource_group_name` to use the published images from
+public ECR, with `migration_assistant_version` set to a release tag. Terraform applies
 `valuesAks.yaml`, passes the workload identity client ID and the storage account and
 container to the chart, and waits `helm_timeout_seconds` (1500, or 25 minutes) for
 the release. Terraform owns the container it creates, so the chart's container job
 leaves it in place on uninstall.
 
-To install the chart yourself instead, pass the `workload_identity_client_id` and
-`storage_account_name` outputs as `azure.workloadIdentityClientId` and
-`azureStorageConfiguration.accountName`, as described in the
-[Kubernetes deployment README](../../k8s/README.md#aks).
+To install the chart yourself instead, use the command in
+[Installing the chart on a private cluster](../../../docs/azurePrivateNetworking.md#installing-the-chart-on-a-private-cluster).
+It passes the same values Terraform does, including the image repositories under
+`<registry>.azurecr.io/migrations/`.
 
 Snapshot repositories in the workflow configuration use the `snapshot_repo_uri`
 output, for example `azure://<account>/migration-snapshots/<path>`.
@@ -207,7 +228,8 @@ account, and the other operator steps, see
 | `azure_monitor_private_link` | `false` | Send logs over an Azure Monitor Private Link Scope; requires `enable_azure_monitor_logs` |
 | `log_analytics_retention_in_days` | `30` | Workspace retention |
 | `deploy_helm` | `false` | Install the Migration Assistant Helm chart |
-| `migration_assistant_version` | `null` | Public ECR image tag; required when `deploy_helm = true` |
+| `migration_assistant_version` | `null` | Image tag in the registry, or in public ECR without one; required when `deploy_helm = true` |
+| `acr_name` / `acr_resource_group_name` | `null` | Optional existing Azure Container Registry with the images, in the deployment's subscription; the cluster gets `AcrPull` on it. Set both together; without them, the images come from public ECR |
 | `helm_timeout_seconds` | `1500` | How long Terraform waits for the release |
 | `tags` | `{}` | Additional tags on every Azure resource |
 

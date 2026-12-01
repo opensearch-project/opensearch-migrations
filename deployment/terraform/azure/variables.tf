@@ -169,7 +169,7 @@ variable "private_cluster_enabled" {
 }
 
 variable "node_vm_size" {
-  description = "VM size of the AKS node pool. Standard_D4ps_v5 (arm64) also works; the published images are multi-architecture."
+  description = "VM size of the AKS node pool. Standard_D4ps_v5 (arm64) also works when the images are built for arm64."
   type        = string
   default     = "Standard_D4s_v5"
 }
@@ -287,7 +287,19 @@ variable "deploy_helm" {
 }
 
 variable "migration_assistant_version" {
-  description = "Public ECR image tag used when deploy_helm is true: a release later than 3.4.2, which cannot backfill on AKS. The tag must exist for all Migration Assistant images in public.ecr.aws/opensearchproject/*."
+  description = "Image tag used when deploy_helm is true. The tag must exist for all Migration Assistant images in the registry named by acr_name (<login server>/migrations/*), or without acr_name in public.ecr.aws/opensearchproject/*. A backfill on AKS needs a release later than 3.4.2."
+  type        = string
+  default     = null
+}
+
+variable "acr_name" {
+  description = "Optional existing Azure Container Registry holding the Migration Assistant images; without it, deploy_helm uses the published images from public ECR. The cluster is granted AcrPull on it, also with deploy_helm = false, for a chart installed separately."
+  type        = string
+  default     = null
+}
+
+variable "acr_resource_group_name" {
+  description = "Resource group of the registry named by acr_name."
   type        = string
   default     = null
 }

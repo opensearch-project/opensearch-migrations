@@ -9,6 +9,19 @@ mock_provider "azurerm" {
     }
   }
 
+  mock_data "azurerm_container_registry" {
+    defaults = {
+      id           = "/subscriptions/22222222-2222-2222-2222-222222222222/resourceGroups/images-rg/providers/Microsoft.ContainerRegistry/registries/maimages"
+      login_server = "maimages.azurecr.io"
+    }
+  }
+
+  mock_data "azurerm_user_assigned_identity" {
+    defaults = {
+      principal_id = "77777777-7777-7777-7777-777777777777"
+    }
+  }
+
   mock_data "azurerm_storage_account" {
     defaults = {
       id = "/subscriptions/22222222-2222-2222-2222-222222222222/resourceGroups/existing-rg/providers/Microsoft.Storage/storageAccounts/existingaccount"
@@ -175,6 +188,8 @@ run "existing_storage_account_is_used_without_creating_one" {
     existing_storage_account_resource_group_name = "existing-rg"
     deploy_helm                                  = true
     migration_assistant_version                  = "3.4.2"
+    acr_name                                     = "maimages"
+    acr_resource_group_name                      = "images-rg"
   }
 
   assert {
@@ -202,10 +217,96 @@ run "helm_requires_an_image_version" {
   command = plan
 
   variables {
-    deploy_helm = true
+    deploy_helm             = true
+    acr_name                = "maimages"
+    acr_resource_group_name = "images-rg"
   }
 
   expect_failures = [helm_release.migration_assistant[0]]
+}
+
+run "helm_uses_public_ecr_without_a_registry" {
+  command = plan
+
+  variables {
+    deploy_helm                 = true
+    migration_assistant_version = "3.4.2"
+  }
+
+  assert {
+    condition = alltrue([
+      for s in helm_release.migration_assistant[0].set : startswith(s.value, "public.ecr.aws/opensearchproject/opensearch-migrations-")
+      if endswith(s.name, ".repository")
+    ]) && length([for s in helm_release.migration_assistant[0].set : s if endswith(s.name, ".repository")]) == 5
+    error_message = "Without acr_name, all five image repositories must be the published ones in public ECR."
+  }
+
+  assert {
+    condition     = length(azurerm_role_assignment.aks_acr_pull) == 0
+    error_message = "Without acr_name, the cluster gets no registry access."
+  }
+}
+
+run "registry_requires_its_resource_group" {
+  command = plan
+
+  variables {
+    acr_name = "maimages"
+  }
+
+  expect_failures = [data.azurerm_container_registry.images[0]]
+}
+
+run "helm_pulls_images_from_the_registry" {
+  command = plan
+
+  variables {
+    deploy_helm                 = true
+    migration_assistant_version = "3.4.2"
+    acr_name                    = "maimages"
+    acr_resource_group_name     = "images-rg"
+  }
+
+  assert {
+    condition = alltrue([
+      for s in helm_release.migration_assistant[0].set : startswith(s.value, "maimages.azurecr.io/migrations/")
+      if endswith(s.name, ".repository")
+    ]) && length([for s in helm_release.migration_assistant[0].set : s if endswith(s.name, ".repository")]) == 5
+    error_message = "All five image repositories must come from the registry's login server under migrations/."
+  }
+
+  assert {
+    condition     = azurerm_role_assignment.aks_acr_pull[0].role_definition_name == "AcrPull" && azurerm_role_assignment.aks_acr_pull[0].scope == "/subscriptions/22222222-2222-2222-2222-222222222222/resourceGroups/images-rg/providers/Microsoft.ContainerRegistry/registries/maimages"
+    error_message = "The cluster must be granted AcrPull on the registry."
+  }
+
+  assert {
+    condition     = data.azurerm_user_assigned_identity.kubelet[0].name == "migration-aks-cluster-dev-eastus-agentpool"
+    error_message = "AcrPull must go to the kubelet identity, which AKS names <cluster>-agentpool."
+  }
+}
+
+run "no_registry_access_without_a_registry" {
+  command = plan
+
+  assert {
+    condition     = length(azurerm_role_assignment.aks_acr_pull) == 0 && length(data.azurerm_container_registry.images) == 0
+    error_message = "Without acr_name, the module must not read a registry or grant pull access."
+  }
+}
+
+run "registry_access_without_helm" {
+  command = plan
+
+  variables {
+    acr_name                = "maimages"
+    acr_resource_group_name = "images-rg"
+  }
+
+  assert {
+    condition     = azurerm_role_assignment.aks_acr_pull[0].role_definition_name == "AcrPull" && length(helm_release.migration_assistant) == 0
+    error_message = "With acr_name and deploy_helm = false, the cluster must still be granted AcrPull for a separately installed chart."
+  }
 }
 
 run "helm_passes_identity_and_storage_to_the_chart" {
@@ -214,6 +315,8 @@ run "helm_passes_identity_and_storage_to_the_chart" {
   variables {
     deploy_helm                 = true
     migration_assistant_version = "3.4.2"
+    acr_name                    = "maimages"
+    acr_resource_group_name     = "images-rg"
   }
 
   assert {
@@ -261,6 +364,8 @@ run "azure_monitor_logs_use_a_direct_rule_and_the_chart_secret" {
     enable_azure_monitor_logs   = true
     deploy_helm                 = true
     migration_assistant_version = "3.4.2"
+    acr_name                    = "maimages"
+    acr_resource_group_name     = "images-rg"
   }
 
   assert {
@@ -865,5 +970,26 @@ run "storage_and_monitor_private_link_share_the_blob_zone" {
   assert {
     condition     = length(azurerm_private_endpoint.monitor[0].private_dns_zone_group[0].private_dns_zone_ids) == length(azurerm_private_dns_zone.monitor) + 1
     error_message = "The Azure Monitor private endpoint must register in its own zones and the Blob zone."
+  }
+}
+
+# Apply against the mock providers, as above, so the chart value is known.
+run "monitor_private_link_passes_the_data_collection_endpoint_to_the_chart" {
+  command = apply
+
+  variables {
+    enable_azure_monitor_logs   = true
+    azure_monitor_private_link  = true
+    deploy_helm                 = true
+    migration_assistant_version = "3.4.2"
+    acr_name                    = "maimages"
+    acr_resource_group_name     = "images-rg"
+  }
+
+  assert {
+    condition = one([
+      for s in helm_release.migration_assistant[0].set : s.value if s.name == "azure.monitor.dceUrl"
+    ]) == "https://ma-dev-eastus-logs-wxyz.eastus-1.ingest.monitor.azure.com"
+    error_message = "With Private Link, the chart must upload to the data collection endpoint."
   }
 }
