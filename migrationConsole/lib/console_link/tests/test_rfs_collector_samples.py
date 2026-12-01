@@ -5,6 +5,7 @@ import os
 import re
 import runpy
 import shutil
+import signal
 import subprocess
 import time
 import urllib.error
@@ -30,7 +31,12 @@ def payload(metrics, writer=None):
 
 
 @pytest.mark.skipif(os.environ.get("RFS_TEST_COLLECTOR") != "1", reason="requires Docker and the chart's ADOT image")
-def test_tier_sweeps_and_simultaneous_counter_writers(tmp_path):
+def test_tier_sweeps_and_simultaneous_counter_writers(tmp_path, request):
+    # Other tests import the console CLI, which sets SIGPIPE to its shell default. Let an early
+    # HTTP probe raise BrokenPipeError for wait_for_receiver to retry while Docker starts ADOT.
+    if hasattr(signal, "SIGPIPE"):
+        previous = signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+        request.addfinalizer(lambda: signal.signal(signal.SIGPIPE, previous))
     source = yaml.safe_load(yaml.safe_load((CHART / "valuesEks.yaml").read_text())["metrics"]["collectorConfig"])
     image = yaml.safe_load((CHART / "values.yaml").read_text())["otelCollectorImage"]
     # Exercise the same filter, batch and EMF exporter as the deployed collector.
@@ -56,10 +62,10 @@ def test_tier_sweeps_and_simultaneous_counter_writers(tmp_path):
     try:
         def post(name, resources):
             mapped = bindings_by_port[f"{ports[name]}/tcp"][0]["HostPort"]
-            request = urllib.request.Request(f"http://127.0.0.1:{mapped}/v1/metrics",
-                                             json.dumps({"resourceMetrics": resources}).encode(),
-                                             headers={"Content-Type": "application/json"})
-            with urllib.request.urlopen(request, timeout=3) as response:
+            metric_request = urllib.request.Request(
+                f"http://127.0.0.1:{mapped}/v1/metrics", json.dumps({"resourceMetrics": resources}).encode(),
+                headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(metric_request, timeout=3) as response:
                 assert not json.load(response).get("partialSuccess", {}).get("rejectedDataPoints")
 
         def wait_for_receiver():
