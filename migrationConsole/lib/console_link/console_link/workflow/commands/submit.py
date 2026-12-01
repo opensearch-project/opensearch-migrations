@@ -68,7 +68,7 @@ def _handle_workflow_wait(
 
 def _remove_existing_workflow(workflow_name, namespace):
     """Stop and delete an existing workflow if one is found. Returns True if removed."""
-    workflow = get_workflow(namespace, workflow_name, include_children=False)
+    workflow = get_workflow(namespace, workflow_name)
     if not workflow:
         return False
 

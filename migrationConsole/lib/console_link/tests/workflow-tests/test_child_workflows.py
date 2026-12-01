@@ -79,8 +79,10 @@ def test_waiting_approval_and_artifacts_follow_only_children_of_the_current_pare
     with patch.object(argo_utils.client, 'CustomObjectsApi') as api:
         api.return_value.get_namespaced_custom_object.return_value = root
         api.return_value.list_namespaced_custom_object.return_value = {'items': [child, previous]}
+        assert argo_utils.get_workflow('ma', 'migration') is root
+        api.return_value.list_namespaced_custom_object.assert_not_called()
         assert waiting_gates('ma', 'migration') == [('round-42-approval', None, 'step')]
-        combined = argo_utils.get_workflow('ma', 'migration')
+        combined = argo_utils.get_workflow_with_children('ma', 'migration')
         assert argo_utils.workflow_pod_selector('ma', 'migration') == \
             'workflows.argoproj.io/workflow in (migration,round-42)'
         root['spec'] = {'podMetadata': {'labels': {'migrations.opensearch.org/workflow': 'migration'}}}

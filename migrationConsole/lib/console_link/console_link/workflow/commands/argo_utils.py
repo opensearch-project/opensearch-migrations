@@ -19,20 +19,7 @@ ARGO_VERSION = 'v1alpha1'
 
 def workflow_exists(namespace, name):
     """Check if an Argo workflow exists."""
-    custom = client.CustomObjectsApi()
-    try:
-        custom.get_namespaced_custom_object(
-            group=ARGO_GROUP,
-            version=ARGO_VERSION,
-            namespace=namespace,
-            plural='workflows',
-            name=name,
-        )
-        return True
-    except ApiException as e:
-        if e.status == 404:
-            return False
-        raise
+    return get_workflow(namespace, name) is not None
 
 
 def stop_workflow(namespace, name):
@@ -101,29 +88,34 @@ def list_child_workflows(namespace, workflow):
     return owned_children(workflow, children)
 
 
-def get_workflow(namespace, name, include_children=True):
+def get_workflow(namespace, name):
     """Get a workflow object by name. Returns None if not found."""
     custom = client.CustomObjectsApi()
     try:
-        workflow = custom.get_namespaced_custom_object(
+        return custom.get_namespaced_custom_object(
             group=ARGO_GROUP,
             version=ARGO_VERSION,
             namespace=namespace,
             plural='workflows',
             name=name,
         )
-        if include_children and has_snapshot_sequences(workflow):
-            return merge_child_workflows(workflow, list_child_workflows(namespace, workflow))
-        return workflow
     except ApiException as e:
         if e.status == 404:
             return None
         raise
 
 
+def get_workflow_with_children(namespace, name):
+    """Expand round nodes only for callers that render the workflow or its approvals."""
+    workflow = get_workflow(namespace, name)
+    if workflow and has_snapshot_sequences(workflow):
+        return merge_child_workflows(workflow, list_child_workflows(namespace, workflow))
+    return workflow
+
+
 def workflow_pod_selector(namespace, name):
     """Include future rounds when the parent declares the shared pod label."""
-    workflow = get_workflow(namespace, name, include_children=False)
+    workflow = get_workflow(namespace, name)
     if workflow and has_snapshot_sequences(workflow):
         label = 'migrations.opensearch.org/workflow'
         if workflow.get('spec', {}).get('podMetadata', {}).get('labels', {}).get(label) == name:

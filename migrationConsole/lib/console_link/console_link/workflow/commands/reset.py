@@ -745,7 +745,7 @@ def _remove_snapshot_round_workflows(namespace, name):
             'migrations.opensearch.org/workflow-name')
         if not root_name:
             return True
-        workflow = get_workflow(namespace, root_name, include_children=False)
+        workflow = get_workflow(namespace, root_name)
         if not workflow or not has_snapshot_sequences(workflow):
             return True
         if not (
@@ -758,7 +758,7 @@ def _remove_snapshot_round_workflows(namespace, name):
         # The durable migration CRs and their checkpoint are independent owners.
         if not stop_workflow(namespace, root_name):
             # Parallel reset of another sequence may have already removed this parent.
-            return get_workflow(namespace, root_name, include_children=False) is None
+            return get_workflow(namespace, root_name) is None
         return delete_workflow(namespace, root_name, foreground=True) and wait_until_workflow_deleted(
             namespace, root_name, timeout_seconds=OWNED_RESOURCE_DELETION_TIMEOUT_SECONDS)
     except ApiException as error:

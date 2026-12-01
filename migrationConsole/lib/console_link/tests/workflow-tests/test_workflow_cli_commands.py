@@ -273,7 +273,7 @@ class TestWorkflowCLICommands:
         assert "Existing workflow 'migration-workflow' found; replacing..." in result.output
         assert 'Stopped' in result.output
         assert 'Deleted' in result.output
-        mock_workflow.assert_called_once_with('ma', 'migration-workflow', include_children=False)
+        mock_workflow.assert_called_once_with('ma', 'migration-workflow')
         mock_stop.assert_called_once_with('ma', 'migration-workflow')
         mock_delete.assert_called_once_with('ma', 'migration-workflow')
         mock_wait_until_deleted.assert_called_once_with('ma', 'migration-workflow')

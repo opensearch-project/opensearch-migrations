@@ -19,7 +19,7 @@ from kubernetes.client.rest import ApiException
 
 from ..models.utils import ExitCode, load_k8s_config, get_current_namespace
 from .autocomplete_workflows import DEFAULT_WORKFLOW_NAME, get_workflow_completions
-from .argo_utils import DEFAULT_ARGO_SERVER_URL, get_workflow
+from .argo_utils import DEFAULT_ARGO_SERVER_URL, get_workflow_with_children as get_workflow
 from ..child_workflows import workflow_nodes as _workflow_nodes
 from ..tree_utils import is_approval_node, get_node_input_parameter
 from .crd_utils import (

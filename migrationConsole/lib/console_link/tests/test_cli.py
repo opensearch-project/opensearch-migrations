@@ -897,7 +897,7 @@ def test_cli_snapshot_status(runner, mocker, global_options):
 
 
 def test_cli_snapshot_status_output_json(runner, mocker):
-    status = {"phase": "Completed", "snapshotStartTimeMillis": 1234}
+    status = {"state": "SUCCESS", "snapshot_start_time_in_millis": 1234}
     query = mocker.patch.object(FileSystemSnapshot, 'status_json', return_value=status)
     result = runner.invoke(cli, ['--config-file', str(VALID_SERVICES_YAML), 'snapshot', 'status', '--output-json'])
     assert result.exit_code == 0
