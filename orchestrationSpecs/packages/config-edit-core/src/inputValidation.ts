@@ -1,3 +1,4 @@
+import {KAFKA_CLUSTER_CONFIG} from "@opensearch-migrations/schemas/browser";
 import {z} from "zod";
 
 export class InputValidationElement {
@@ -127,12 +128,7 @@ export function actionableZodIssues(
                 );
             }
         }
-        if (issue.code !== "invalid_union") {
-            return [issue];
-        }
-        if (issue.message !== "Invalid input") {
-            return [issue];
-        }
+        if (issue.code !== "invalid_union" && issue.code !== "unrecognized_keys") return [issue];
         const unionValue = valueAtPath(config, issue.path);
         if (
             issue.path.length === 3
@@ -140,15 +136,27 @@ export function actionableZodIssues(
             && issue.path[1] === "kafkaClusters"
             && typeof unionValue === "object"
             && unionValue !== null
-            && "existing" in unionValue
-            && "autoCreate" in unionValue
         ) {
-            return [{
-                ...issue,
-                code: "custom",
-                message: "Kafka cluster configuration must define exactly one of 'existing' or 'autoCreate'",
-            } as z.core.$ZodIssue];
+            if ("existing" in unionValue && "autoCreate" in unionValue) {
+                return [{
+                    code: "custom",
+                    path: issue.path,
+                    message: "Kafka cluster configuration must define exactly one of 'existing' or 'autoCreate'",
+                }];
+            }
+            // The defaulted autoCreate branch can report "existing" as unknown
+            // when the existing branch is still missing its connection field.
+            if (issue.code === "unrecognized_keys" && issue.keys.includes("existing")) {
+                const selected = KAFKA_CLUSTER_CONFIG.options.find(option => "existing" in option.shape);
+                const result = selected?.safeParse(unionValue);
+                if (result && !result.success) {
+                    return actionableZodIssues(result.error.issues.map(child => ({
+                        ...child, path: [...issue.path, ...child.path],
+                    })), config);
+                }
+            }
         }
+        if (issue.code !== "invalid_union" || issue.message !== "Invalid input") return [issue];
         const branches = ((issue as any).errors ?? []) as z.core.$ZodIssue[][];
         const candidates = branches.map(branch => actionableZodIssues(
             branch.map(child => ({

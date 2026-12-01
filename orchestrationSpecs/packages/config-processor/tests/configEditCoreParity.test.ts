@@ -1,5 +1,6 @@
 import {
     applyEditOperation as applyCoreEditOperation,
+    applyEditOperationToObject as applyBrowserOperation,
     buildEditStateFromObject as buildCoreEditStateFromObject,
 } from "@opensearch-migrations/config-edit-core";
 import {loadUnifiedSchema} from "@opensearch-migrations/schemas";
@@ -39,6 +40,26 @@ function coreOptions() {
 }
 
 describe("config-edit-core adapter parity", () => {
+    it.each([
+        ["browser", applyBrowserOperation],
+        ["processor", applyEditOperationToObject],
+    ] as const)("lets the %s form complete an existing Kafka connection", (_name, apply) => {
+        const cluster = ["traffic", "kafkaClusters", "default"];
+        const connection = [...cluster, "existing", "kafkaConnection"];
+        const selected = apply(representativeConfig, {
+            op: "set", path: [...cluster, "mode"], value: "existing",
+        });
+        expect(selected.editState.provenance.mode).toBe("structured");
+        expect(selected.editState.validation.diagnostics).toContainEqual(
+            expect.objectContaining({severity: "required", path: connection}),
+        );
+        const completed = apply(parse(selected.yaml), {
+            op: "set", path: connection, value: "broker.example:9092",
+        });
+        expect(completed.editState.provenance.mode).toBe("structured");
+        expect(completed.editState.validation.valid).toBe(true);
+    });
+
     it("projects the same edit state through the Node adapter and shared core", () => {
         const adapterState = buildEditStateFromObject(representativeConfig);
         const coreState = buildCoreEditStateFromObject(
