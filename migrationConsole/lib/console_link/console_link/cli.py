@@ -787,10 +787,11 @@ def create_snapshot_cmd(ctx, wait, max_snapshot_rate_mb_per_node, extra_args):
 
 @snapshot_group.command(name="status")
 @click.option('--deep-check', is_flag=True, default=False, help='Perform a deep status check of the snapshot')
+@click.option('--output-json', is_flag=True, help='Emit structured snapshot status')
 @click.pass_obj
-def status_snapshot_cmd(ctx, deep_check):
+def status_snapshot_cmd(ctx, deep_check, output_json):
     """Check the status of the snapshot"""
-    if ctx.json:
+    if output_json:
         click.echo(json.dumps(ctx.env.snapshot.status_json(deep_check=deep_check)))
         return
     result = snapshot_.status(ctx.env.snapshot, deep_check=deep_check)

@@ -20,7 +20,7 @@ describe("terminal-resource dependsOn is written by tryApply", () => {
 
     it("SnapshotMigration applies current and previous snapshot edges and the predecessor migration edge", () => {
         // The optional edges keep workflow reset aware of the entire successive-snapshot chain.
-        expect(rendered).toContain('\\"dependsOn\\", sprig.concat(');
+        expect(rendered).toContain("dependsOn: {{=sprig.concat(");
         expect(rendered).toContain(
             "sprig.dig('dataSnapshotResourceName', '', fromJSON(inputs.parameters.snapshotMigrationConfig)['snapshotNameResolution'])");
         expect(rendered).toContain(

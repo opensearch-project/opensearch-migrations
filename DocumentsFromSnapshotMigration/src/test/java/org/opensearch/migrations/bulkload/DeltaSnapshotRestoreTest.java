@@ -10,6 +10,7 @@ import java.util.stream.Stream;
 import org.opensearch.migrations.VersionMatchers;
 import org.opensearch.migrations.bulkload.common.DeltaMode;
 import org.opensearch.migrations.bulkload.common.FileSystemRepo;
+import org.opensearch.migrations.bulkload.common.ObjectMapperFactory;
 import org.opensearch.migrations.bulkload.common.OpenSearchClientFactory;
 import org.opensearch.migrations.bulkload.common.RepoUri;
 import org.opensearch.migrations.bulkload.common.SnapshotCreator;
@@ -26,7 +27,6 @@ import org.opensearch.migrations.testfixtures.SearchClusterContainer;
 import org.opensearch.migrations.testfixtures.SupportedClusters;
 import org.opensearch.migrations.utils.FileSystemUtils;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.opentelemetry.sdk.metrics.data.LongPointData;
 import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
@@ -146,13 +146,7 @@ public class DeltaSnapshotRestoreTest extends SourceTestBase {
             var indexName = "test_index";
             var numberOfShards = 1; // Using single shard for simplicity
             var sourceClusterOperations = new ClusterOperations(sourceCluster);
-            var objectMapper = new ObjectMapper();
-            // ES 1.x segments have no immutable IDs, so even unchanged documents
-            // must be deleted and re-added instead of matching segments by filename.
-            var hasLegacySegmentsWithoutIds = VersionMatchers.isES_1_X.test(
-                sourceCluster.getContainerVersion().getVersion());
-            var expectedDeltaDocumentCount = hasLegacySegmentsWithoutIds ? 2 : 1;
-
+            var objectMapper = ObjectMapperFactory.createDefaultMapper();
             // Create index with single shard on both source and target
             String indexSettings = String.format(
                 "{" +
@@ -246,8 +240,8 @@ public class DeltaSnapshotRestoreTest extends SourceTestBase {
                 var partition = source.listPartitions(indexName).get(0);
                 var changes = source.readDocuments(partition, 0).collectList().block();
                 var metrics = MigrationMetrics.Operations.fromDocuments(changes);
-                Assertions.assertEquals(expectedDeltaDocumentCount, metrics.upserts());
-                Assertions.assertEquals(expectedDeltaDocumentCount, metrics.deletes());
+                Assertions.assertEquals(1, metrics.upserts());
+                Assertions.assertEquals(1, metrics.deletes());
                 Assertions.assertEquals(2, source.snapshotDocumentCounts(partition).orElseThrow().liveDocuments());
                 Assertions.assertEquals(0, source.snapshotDocumentCounts(partition).orElseThrow().nestedDocuments());
                 Assertions.assertTrue(source.requiresOrderedWrites());
@@ -298,12 +292,11 @@ public class DeltaSnapshotRestoreTest extends SourceTestBase {
                     Assertions.assertEquals(200, response.getKey(), docIdOnBoth + " should be preserved");
                     var document = objectMapper.readTree(response.getValue());
                     Assertions.assertEquals(objectMapper.readTree(doc), document.get("_source"));
-                    Assertions.assertEquals(hasLegacySegmentsWithoutIds ? 3 : 1, document.get("_version").asLong(),
-                        "Only segments without immutable IDs should rewrite the unchanged document");
+                    Assertions.assertEquals(1, document.get("_version").asLong(),
+                        "An unchanged document must keep its version");
                 }
 
-                // Legacy segments also contribute the unchanged document to both streams.
-                assertDeltaMetrics(testDocMigrationContext, 3, expectedDeltaDocumentCount, expectedDeltaDocumentCount);
+                assertDeltaMetrics(testDocMigrationContext, 3, 1, 1);
             }
 
             // Run second time reversing base and current snapshot.
@@ -348,10 +341,10 @@ public class DeltaSnapshotRestoreTest extends SourceTestBase {
                     Assertions.assertEquals(200, response.getKey(), docIdOnBoth + " should be preserved");
                     var document = objectMapper.readTree(response.getValue());
                     Assertions.assertEquals(objectMapper.readTree(doc), document.get("_source"));
-                    Assertions.assertEquals(hasLegacySegmentsWithoutIds ? 5 : 1, document.get("_version").asLong(),
+                    Assertions.assertEquals(1, document.get("_version").asLong(),
                         "Reversing the snapshots should preserve the same segment identity behavior");
                 }
-                assertDeltaMetrics(testDocMigrationContext, 3, expectedDeltaDocumentCount, expectedDeltaDocumentCount);
+                assertDeltaMetrics(testDocMigrationContext, 3, 1, 1);
             }
         } finally {
             FileSystemUtils.deleteDirectories(localDirectory.toString());

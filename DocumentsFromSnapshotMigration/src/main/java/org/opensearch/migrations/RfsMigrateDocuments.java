@@ -443,21 +443,19 @@ public class RfsMigrateDocuments {
 
     public static class ExperimentalArgs {
         @Parameter(required = false,
-            names = { "--previous-snapshot-name", "--previousSnapshotName",
-                "--experimental-previous-snapshot-name", "--experimentalPreviousSnapshotName" },
+            names = { "--previous-snapshot-name", "--previousSnapshotName" },
             description = "Previous snapshot for delta migration, in the same repository as --snapshot-name. " +
                 "The target must already contain its completed backfill. Requires --delta-mode."
         )
         public String previousSnapshotName = null;
 
         @Parameter(required = false,
-            names = { "--delta-mode", "--deltaMode", "--experimental-delta-mode" },
+            names = { "--delta-mode", "--deltaMode" },
             converter = DeltaModeConverter.class,
             description = "Delta snapshot migration mode. Requires --previous-snapshot-name. " +
-                "For multiple workers, finish DELETES_ONLY for all shards before running UPDATES_ONLY, " +
-                "with a distinct --session-name for each phase. UPDATES_AND_DELETES is a legacy per-shard mode."
+                "Use UPDATES_AND_DELETES to apply both kinds of changes in one session."
         )
-        public DeltaMode experimentalDeltaMode = null;
+        public DeltaMode deltaMode = null;
 
         @Parameter(required = false,
             names = { "--enable-sourceless-migrations" },
@@ -655,7 +653,7 @@ public class RfsMigrateDocuments {
         }
         
         // Validate delta mode parameters
-        if (args.experimental.experimentalDeltaMode != null) {
+        if (args.experimental.deltaMode != null) {
             if (args.experimental.previousSnapshotName == null) {
                 throw new ParameterException(
                     "When --delta-mode is specified, --previous-snapshot-name must be provided."
@@ -757,7 +755,7 @@ public class RfsMigrateDocuments {
         var collectionRoutedTarget = buildCollectionRoutedTarget(arguments, targetClientFactory);
         boolean useServerGeneratedIds = resolveUseServerGeneratedIds(
             arguments.serverGeneratedIds, targetClientFactory, collectionRoutedTarget);
-        if (useServerGeneratedIds && arguments.experimental.experimentalDeltaMode != null) {
+        if (useServerGeneratedIds && arguments.experimental.deltaMode != null) {
             throw new ParameterException("Delta migration requires a target that preserves source document IDs.");
         }
 
@@ -883,7 +881,7 @@ public class RfsMigrateDocuments {
             coordinatorInfo.version(), arguments.indexNameSuffix, completionRetryConfig, arguments.maxLeaseDuration);
         var cleanShutdownCompleted = new AtomicBoolean(false);
         var metricsReporter = committedMetricsReporter(arguments.snapshotName,
-            arguments.experimental.previousSnapshotName, arguments.experimental.experimentalDeltaMode,
+            arguments.experimental.previousSnapshotName, arguments.experimental.deltaMode,
             workItemTimeProvider::freezeDurationMillis, bulkFlowSummary);
 
         try (var workCoordinator = coordinatorFactory.get(
@@ -1057,9 +1055,9 @@ public class RfsMigrateDocuments {
                 .maxShardSizeBytes(arguments.maxShardSizeBytes)
                 .useRecoverySource(arguments.experimental.useRecoverySource)
                 .emitDocType(emitDocType);
-            if (arguments.experimental.previousSnapshotName != null && arguments.experimental.experimentalDeltaMode != null) {
+            if (arguments.experimental.previousSnapshotName != null && arguments.experimental.deltaMode != null) {
                 sourceBuilder.delta(arguments.experimental.previousSnapshotName,
-                    arguments.experimental.experimentalDeltaMode,
+                    arguments.experimental.deltaMode,
                     () -> new RfsContexts.DeltaStreamContext(context, null));
             }
             if (arguments.experimental.enableSourcelessMigrations) {
@@ -1101,7 +1099,7 @@ public class RfsMigrateDocuments {
         BiFunction<WorkItem, WorkItemCursor, Map<String, Object>> metricsReporter
     ) throws IOException, InterruptedException, NoWorkLeftException {
         validateCollectionRouting(
-            collectionRoutedTarget, documentSource, arguments.indexAllowlist, arguments.experimental.experimentalDeltaMode);
+            collectionRoutedTarget, documentSource, arguments.indexAllowlist, arguments.experimental.deltaMode);
         var scopedWorkCoordinator = prepareWorkCoordination(
             workCoordinator, processManager, documentSource,
             arguments.indexAllowlist, context);

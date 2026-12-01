@@ -27,10 +27,7 @@ export function evaluateBackfillRepeat(
     policy: Policy, run: number, snapshotStartTimeMillis: number, backfillCompletedAt: string,
     previous?: Decision,
 ): Decision {
-    RESOLVED_BACKFILL_REPEAT_POLICY.parse(policy);
-    z.number().int().min(1).max(policy.maxRuns).parse(run);
-    z.number().int().positive().parse(snapshotStartTimeMillis);
-    z.iso.datetime({offset: true}).parse(backfillCompletedAt);
+    if (run > policy.maxRuns) throw new Error("Run exceeds maxRuns");
     const snapshotLagSeconds = (Date.parse(backfillCompletedAt) - snapshotStartTimeMillis) / 1000;
     if (!Number.isFinite(snapshotLagSeconds) || snapshotLagSeconds < 0) {
         throw new Error("Snapshot start time must precede the recorded backfill completion time");
@@ -45,14 +42,14 @@ export function evaluateBackfillRepeat(
     // A monitor may refresh its completion observation on recovery. The first
     // persisted measurement remains authoritative for this migration resource.
     const measurement = previous ?? {snapshotStartTimeMillis, backfillCompletedAt, snapshotLagSeconds};
-    return DECISION.parse({
+    return {
         ...measurement, ...policy, run, ...outcome(policy, run, measurement.snapshotLagSeconds),
-    });
+    };
 }
 
 const REQUEST = z.object({
     policy: RESOLVED_BACKFILL_REPEAT_POLICY,
-    run: z.number().int().positive(),
+    run: DECISION.shape.run,
     resourceUid: z.string().min(1),
     configChecksum: z.string().min(1),
     migration: z.object({
@@ -63,7 +60,7 @@ const REQUEST = z.object({
             sequenceCompletionChecksum: z.string(),
             documentBackfill: z.object({
                 phase: z.literal("Completed"),
-                updatedAt: z.iso.datetime({offset: true}),
+                updatedAt: DECISION.shape.backfillCompletedAt,
             }),
             backfillRepeat: DECISION.optional(),
         }),
@@ -72,7 +69,7 @@ const REQUEST = z.object({
         metadata: z.object({name: z.string()}),
         status: z.object({
             phase: z.literal("Completed"),
-            snapshotStartTimeMillis: z.number().int().positive(),
+            snapshotStartTimeMillis: DECISION.shape.snapshotStartTimeMillis,
         }),
     }),
 });

@@ -1,4 +1,4 @@
-import {BaseExpression, configMapKey, defineParam, expr, InputParamDef, typeToken} from "@opensearch-migrations/argo-workflow-builders";
+import {BaseExpression, FromParameterExpression, WorkflowParameterSource, configMapKey, defineParam, expr, InputParamDef, typeToken} from "@opensearch-migrations/argo-workflow-builders";
 
 export const DEFAULT_WORKFLOW_SCRIPTS_ROOT = "/root/workflows/.workflowScripts";
 
@@ -6,6 +6,7 @@ export const CommonWorkflowParameters = {
     s3SnapshotConfigMap: defineParam({expression: "s3-snapshot-config"}),
     gcsSnapshotConfigMap: defineParam({expression: "gcs-snapshot-config"}),
     imageConfigMapName: defineParam({expression: "migration-image-config"}),
+    migrationParentWorkflowName: defineParam({expression: ""}),
     migrationRunNumber: defineParam({expression: "0"}),
     workflowScriptsRoot: defineParam({expression: DEFAULT_WORKFLOW_SCRIPTS_ROOT})
 } as const;
@@ -74,9 +75,16 @@ export function workflowScriptCommand(
     return `exec "\${${WORKFLOW_SCRIPTS_ROOT_ENV}}/${scriptName}"`;
 }
 
+/** Keep migration resources discoverable under the originating workflow when a child executes a round. */
+export function migrationWorkflowName() {
+    const parent = new FromParameterExpression<string, WorkflowParameterSource>(
+        {kind: "workflow", parameterName: "migrationParentWorkflowName"});
+    return expr.ternary(expr.isEmpty(parent), expr.getWorkflowValue("name"), parent);
+}
+
 export function workflowIdentityEnvVars() {
     return {
-        WORKFLOW_NAME: expr.getWorkflowValue("name"),
+        WORKFLOW_NAME: migrationWorkflowName(),
         WORKFLOW_UID: expr.getWorkflowValue("uid"),
         PARENT_WORKFLOW_NAME: expr.getWorkflowValue("name"),
         PARENT_WORKFLOW_UID: expr.getWorkflowValue("uid")

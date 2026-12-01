@@ -443,14 +443,9 @@ function snapshotMigrationParameters(migration: SnapshotMigrationConfig): Record
         snapshotSourceType: snapshotSourceType(snapshotNameResolution),
         dataSnapshotResourceName,
         externalSnapshotName,
-        ...(migration.delta ? {
-            deltaMode: migration.delta.mode,
-            previousDataSnapshotResourceName,
-            previousExternalSnapshotName,
-        } : {}),
-        ...(migration.previousMigrationResourceName ? {
-            previousMigrationResourceName: migration.previousMigrationResourceName,
-        } : {}),
+        previousDataSnapshotResourceName,
+        previousExternalSnapshotName,
+        previousMigrationResourceName: migration.previousMigrationResourceName ?? "",
         ...repoIdentityParameters("snapshot", repo),
     };
 }
@@ -560,10 +555,10 @@ export function dryRunResourcePolicy(
     // generated VAP also allows initial spec population while old phase is
     // Created; historical comparisons are made after that initial population.
     for (const field of collectProjectedFields().filter(field => field.resourceKind === pending.kind)) {
-            const previousHasValue = hasPath(previous.parameters, field.specPath);
-            const pendingHasValue = hasPath(pending.parameters, field.specPath);
-            const previousValue = getPath(previous.parameters, field.specPath);
-            const pendingValue = getPath(pending.parameters, field.specPath);
+            const previousHasValue = field.crdDefault !== undefined || hasPath(previous.parameters, field.specPath);
+            const pendingHasValue = field.crdDefault !== undefined || hasPath(pending.parameters, field.specPath);
+            const previousValue = getPath(previous.parameters, field.specPath) ?? field.crdDefault;
+            const pendingValue = getPath(pending.parameters, field.specPath) ?? field.crdDefault;
             if (previousHasValue === pendingHasValue && stableEqual(previousValue, pendingValue)) {
                 continue;
             }

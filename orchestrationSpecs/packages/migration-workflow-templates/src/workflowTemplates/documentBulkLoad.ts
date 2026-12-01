@@ -37,7 +37,7 @@ import {
     setupLog4jConfigForContainer,
     setupTestCredsForContainer,
 } from "./commonUtils/containerFragments";
-import {CommonWorkflowParameters, cloudProviderResolvedInput, workflowIdentityEnvVars, workflowScriptCommand, workflowScriptRootEnvVars} from "./commonUtils/workflowParameters";
+import {migrationWorkflowName, CommonWorkflowParameters, cloudProviderResolvedInput, workflowIdentityEnvVars, workflowScriptCommand, workflowScriptRootEnvVars} from "./commonUtils/workflowParameters";
 import {makeRequiredImageParametersForKeys} from "./commonUtils/imageDefinitions";
 import {makeTargetParamDict, makeRfsCoordinatorParamDict} from "./commonUtils/clusterSettingManipulators";
 import {getHttpAuthSecretName} from "./commonUtils/clusterSettingManipulators";
@@ -521,7 +521,7 @@ function makeRfsDeploymentDefinition(
             azureCredsSecretNameOrEmpty: inputs.azureCredsSecretNameOrEmpty,
             rfsImageName: inputs.imageReindexFromSnapshotLocation,
             rfsImagePullPolicy: inputs.imageReindexFromSnapshotPullPolicy,
-            workflowName: expr.getWorkflowValue("name"),
+            workflowName: migrationWorkflowName(),
             jsonConfig: expr.toBase64YamlSafe(inputs.rfsJsonConfig),
             resources: expr.deserializeRecord(inputs.resources),
             crdName: inputs.crdName,
@@ -545,7 +545,7 @@ function makeRfsPodDisruptionBudgetDefinition(
     const deploymentName = getRfsDeploymentName(inputs.sessionName);
     const labels = {
         [COMPONENT_LABEL]: COMPONENTS.RFS_WORKER,
-        "workflows.argoproj.io/workflow": expr.getWorkflowValue("name"),
+        "workflows.argoproj.io/workflow": migrationWorkflowName(),
         "migrations.opensearch.org/source": inputs.sourceK8sLabel,
         "migrations.opensearch.org/target": inputs.targetK8sLabel,
         "migrations.opensearch.org/snapshot": inputs.snapshotK8sLabel,

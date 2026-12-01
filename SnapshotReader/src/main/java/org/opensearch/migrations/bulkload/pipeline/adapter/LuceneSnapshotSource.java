@@ -179,7 +179,8 @@ public class LuceneSnapshotSource implements DocumentSource {
     public List<Partition> listPartitions(String collectionName) {
         // Work-item shard numbers resolve by list position, including persisted sessions.
         var result = new TreeSet<EsShardPartition>(Comparator.comparingInt(EsShardPartition::shardNumber));
-        if (indicesInSnapshot(snapshotName).contains(collectionName)) {
+        boolean hasCurrentIndex = indicesInSnapshot(snapshotName).contains(collectionName);
+        if (hasCurrentIndex) {
             if (isDeltaMode()) {
                 extractor.validateDeltaSource(snapshotName, collectionName);
             }
@@ -192,7 +193,12 @@ public class LuceneSnapshotSource implements DocumentSource {
 
         if (isDeltaMode() && indicesInSnapshot(previousSnapshotName).contains(collectionName)) {
             extractor.validateDeltaSource(previousSnapshotName, collectionName);
-            for (var entry : extractor.listShards(previousSnapshotName, collectionName)) {
+            var previousShards = extractor.listShards(previousSnapshotName, collectionName);
+            if (deltaMode == DeltaMode.UPDATES_AND_DELETES && hasCurrentIndex && previousShards.size() != result.size()) {
+                throw new IllegalArgumentException("Cannot apply a delta for " + collectionName + ": primary shard count changed from "
+                    + previousShards.size() + " to " + result.size() + ". Start a new full backfill.");
+            }
+            for (var entry : previousShards) {
                 var partition = new EsShardPartition(snapshotName, collectionName, entry.shardId());
                 previousShardEntryCache.put(partition, entry);
                 result.add(partition);
@@ -242,7 +248,7 @@ public class LuceneSnapshotSource implements DocumentSource {
             return Flux.error(new IllegalArgumentException("Partition not found: " + partition));
         }
 
-        // Delta readers hold both snapshots on disk at once.
+        // Bound the combined shard size even when the two snapshots can share files.
         if (maxShardSizeBytes > 0) {
             long shardSize = (entry == null ? 0 : entry.metadata().getTotalSizeBytes())
                 + (previousEntry == null ? 0 : previousEntry.metadata().getTotalSizeBytes());
@@ -269,7 +275,7 @@ public class LuceneSnapshotSource implements DocumentSource {
         if (entry == null) {
             return deltaMode == DeltaMode.UPDATES_ONLY ? Flux.empty()
                 : readRegularDocuments(previousEntry, partition, startingPosition)
-                    .map(doc -> new Document(doc.id(), doc.source(), Document.Operation.DELETE,
+                    .map(doc -> new Document(doc.id(), null, Document.Operation.DELETE,
                         doc.hints(), doc.sourceMetadata()));
         }
         log.info("Reading delta documents from {} (mode={}, offset={})", partition, deltaMode, startingPosition);

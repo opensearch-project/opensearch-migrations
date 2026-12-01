@@ -1526,21 +1526,9 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
                     if (mc.snapshotSequence && previousMigration) {
                         current.delta = {
                             previousSnapshotNameResolution: previousMigration.snapshotNameResolution,
-                            mode: "UPDATES_ONLY",
                         };
-                        // Every deletion worker must finish before any addition worker starts.
-                        // Separate resources/sessions keep the barrier durable across restarts.
-                        results.push({
-                            ...current,
-                            migrationLabel: `${current.migrationLabel}-deletes`,
-                            metadataMigrationConfig: undefined,
-                            documentBackfillConfig: {...current.documentBackfillConfig!, skipApproval: true},
-                            delta: {...current.delta, mode: "DELETES_ONLY"},
-                            previousMigrationResourceName: crdName(
-                                fromSource, toTarget, previousMigration.label, previousMigration.migrationLabel),
-                        });
                         current.previousMigrationResourceName = crdName(
-                            fromSource, toTarget, current.label, `${current.migrationLabel}-deletes`);
+                            fromSource, toTarget, previousMigration.label, previousMigration.migrationLabel);
                     }
                     results.push(current);
                     previousMigration = current;

@@ -291,7 +291,6 @@ export const ARGO_RFS_OPTIONS = makeOptionalDefaultedFieldsRequired(
         ...COLLECTION_ROUTING_RESOLVED_FIELDS,
         skipApproval: z.boolean(),
         previousSnapshotName: z.string().min(1).optional(),
-        deltaMode: z.enum(["DELETES_ONLY", "UPDATES_ONLY"]).optional(),
     })
 );
 export const ARGO_RFS_WORKFLOW_OPTION_KEYS = [
@@ -434,7 +433,6 @@ export const SNAPSHOT_REPO_CONFIG = z.object({
 
 export const SNAPSHOT_DELTA_CONFIG = z.object({
     previousSnapshotNameResolution: SNAPSHOT_NAME_RESOLUTION,
-    mode: z.enum(["DELETES_ONLY", "UPDATES_ONLY"]),
 });
 
 export const SNAPSHOT_MIGRATION_CONFIG = z.object({
@@ -587,10 +585,9 @@ export const SNAPSHOT_CREATION_REFERENCE = z.object({
 export const SNAPSHOT_SEQUENCE_STEP = z.object({
     snapshotCreation: SNAPSHOT_CREATION_REFERENCE.optional(),
     migrationIndex: z.number().int().nonnegative(),
-    completedRun: z.number().int().positive().optional(),
 });
 export const RESOLVED_BACKFILL_REPEAT_POLICY = z.object({
-    maxRuns: z.number().int().min(1).max(1000),
+    maxRuns: z.number().int().min(1).max(32),
     snapshotLagTargetSeconds: z.number().int().positive().optional(),
 });
 export const SNAPSHOT_SEQUENCE_PLAN = z.object({

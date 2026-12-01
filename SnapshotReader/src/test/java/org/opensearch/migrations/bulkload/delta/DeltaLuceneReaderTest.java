@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.time.Duration;
 import java.util.BitSet;
 import java.util.List;
+import java.util.Set;
 
 import org.opensearch.migrations.bulkload.common.DocumentChangeType;
 import org.opensearch.migrations.bulkload.lucene.BitSetConverter;
@@ -12,6 +13,8 @@ import org.opensearch.migrations.bulkload.lucene.LuceneDocument;
 import org.opensearch.migrations.bulkload.lucene.LuceneField;
 import org.opensearch.migrations.bulkload.lucene.LuceneLeafReader;
 import org.opensearch.migrations.bulkload.lucene.LuceneLeafReaderContext;
+import org.opensearch.migrations.bulkload.models.ShardFileInfo;
+import org.opensearch.migrations.bulkload.models.ShardMetadata;
 import org.opensearch.migrations.bulkload.tracing.IRfsContexts;
 
 import org.junit.jupiter.api.Test;
@@ -70,6 +73,25 @@ class DeltaLuceneReaderTest {
     @Test
     void segmentsWithoutImmutableIdsAreConservativelyRemovedAndAdded() throws IOException {
         assertReplacement(leaf("_0", null, "old"), leaf("_0", null, "new"));
+    }
+
+    @Test
+    void legacySegmentsMatchByRepositoryBlobsEvenAsLiveDocsChange() {
+        var previous = legacyShard("__a", "_0_1.del");
+        assertEquals(Set.of("_0"), DeltaLuceneReader.sharedLegacySegments(previous, legacyShard("__a", "_0_2.del")));
+        assertEquals(Set.of(), DeltaLuceneReader.sharedLegacySegments(previous, legacyShard("__b", "_0_2.del")));
+    }
+
+    private static ShardMetadata legacyShard(String dataBlob, String deletes) {
+        var shard = mock(ShardMetadata.class);
+        when(shard.getIndexId()).thenReturn("index");
+        var data = mock(ShardFileInfo.class);
+        when(data.getPhysicalName()).thenReturn("_0.cfs");
+        when(data.key()).thenReturn(new ShardFileInfo.ShardFileKey(dataBlob, "_0.cfs", null));
+        var liveDocs = mock(ShardFileInfo.class);
+        when(liveDocs.getPhysicalName()).thenReturn(deletes);
+        when(shard.getFiles()).thenReturn(List.of(data, liveDocs));
+        return shard;
     }
 
     @Test

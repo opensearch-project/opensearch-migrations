@@ -126,6 +126,7 @@ function putNestedProperty(
     properties: Record<string, any>,
     specPath: string[],
     schema: z.ZodTypeAny | undefined,
+    crdDefault?: string,
 ) {
     let cursor = properties;
     for (let i = 0; i < specPath.length; i++) {
@@ -133,6 +134,7 @@ function putNestedProperty(
         const last = i === specPath.length - 1;
         if (last) {
             cursor[part] = schemaToOpenApi(schema);
+            if (crdDefault !== undefined) cursor[part].default = crdDefault;
         } else {
             cursor[part] ??= {type: "object", properties: {}};
             cursor = cursor[part].properties;
@@ -143,7 +145,7 @@ function putNestedProperty(
 function specPropertiesFor(resource: ResourceProjection): Record<string, YamlValue> {
     const properties: Record<string, YamlValue> = {};
     for (const field of collectProjectedFields().filter(f => f.resourceKind === resource.kind)) {
-        putNestedProperty(properties, field.specPath, field.schema);
+        putNestedProperty(properties, field.specPath, field.schema, field.crdDefault);
     }
     return properties;
 }

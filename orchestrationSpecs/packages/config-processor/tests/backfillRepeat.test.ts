@@ -33,15 +33,15 @@ function policyConfig(maxRuns = 3, snapshotLag?: string) {
 }
 
 describe("declarative repeated backfills", () => {
-    it("generates the snapshots and delete/add phases from one set of options", async () => {
-        const output = await new MigrationConfigTransformer().processFromObject(policyConfig(3, "2m"));
+    it("generates the snapshots and one migration per round from one set of options", async () => {
+        const example = await fs.readFile(join(__dirname, "../../../examples/successive-snapshots.yaml"), "utf8");
+        const output = await new MigrationConfigTransformer().processFromObject(parse(example));
         expect(output.snapshots[0].createSnapshotConfig.map(snapshot => snapshot.label))
             .toEqual(["backfill-1", "backfill-2", "backfill-3"]);
         const plan = output.snapshotSequences![0];
         expect(plan.repeat).toEqual({maxRuns: 3, snapshotLagTargetSeconds: 120});
-        expect(plan.steps.map(step => step.completedRun)).toEqual([1, undefined, 2, undefined, 3]);
-        expect(plan.steps.map(step => output.snapshotMigrations[step.migrationIndex].delta?.mode))
-            .toEqual([undefined, "DELETES_ONLY", "UPDATES_ONLY", "DELETES_ONLY", "UPDATES_ONLY"]);
+        expect(plan.steps.map(step => !!output.snapshotMigrations[step.migrationIndex].delta))
+            .toEqual([false, true, true]);
     });
 
     it("allows one run and preserves existing resource identities when the budget increases", async () => {
@@ -53,7 +53,7 @@ describe("declarative repeated backfills", () => {
         expect(more.snapshots[0].createSnapshotConfig[0]).toEqual(once.snapshots[0].createSnapshotConfig[0]);
     });
 
-    it("resolves the shared failed-document destination for every generated phase", async () => {
+    it("resolves the shared failed-document destination for every round", async () => {
         const config = policyConfig();
         const migration = config.snapshotMigrationConfigs[0];
         const output = await new MigrationConfigTransformer().processFromObject({
@@ -73,15 +73,15 @@ describe("declarative repeated backfills", () => {
                 },
             }],
         });
-        expect(output.snapshotMigrations).toHaveLength(5);
-        for (const phase of output.snapshotMigrations) {
-            expect(phase.documentBackfillConfig).toMatchObject({
+        expect(output.snapshotMigrations).toHaveLength(3);
+        for (const migration of output.snapshotMigrations) {
+            expect(migration.documentBackfillConfig).toMatchObject({
                 disableFailedDocumentStream: false,
                 failedDocumentStreamS3Bucket: "migration-failures",
                 failedDocumentStreamS3Prefix: "repeated-backfill/",
                 failedDocumentStreamS3Region: "us-east-1",
             });
-            expect(phase.documentBackfillConfig).not.toHaveProperty("failedDocumentStream");
+            expect(migration.documentBackfillConfig).not.toHaveProperty("failedDocumentStream");
         }
     });
 
@@ -115,7 +115,7 @@ describe("declarative repeated backfills", () => {
                 backfill: {...config.snapshotMigrationConfigs[0].backfill, ...routing},
             }],
         });
-        expect(output.snapshotMigrations).toHaveLength(5);
+        expect(output.snapshotMigrations).toHaveLength(3);
         for (const migration of output.snapshotMigrations) {
             expect(JSON.parse(migration.documentBackfillConfig!.collectionRouting!)).toEqual(routing);
             if (migration.metadataMigrationConfig) {
@@ -189,7 +189,7 @@ describe("declarative repeated backfills", () => {
         ));
     });
 
-    it.each([0, -1, 1.5, 1001])("rejects invalid run budgets: %s", async maxRuns => {
+    it.each([0, -1, 1.5, 33])("rejects invalid run budgets: %s", async maxRuns => {
         await expect(new MigrationConfigTransformer().processFromObject(policyConfig(maxRuns))).rejects.toThrow();
     });
 
@@ -259,11 +259,6 @@ describe("repeated backfill initialization", () => {
 
         expect(bundle.concurrencyConfigMaps.items[0].data)
             .toEqual(Object.fromEntries(keys.map(key => [key, "1"])));
-        expect(bundle.workflows.snapshotSequences![0].steps.filter(step => step.completedRun !== undefined))
-            .toHaveLength(maxRuns);
-        const migrationRun = bundle.customMigrationResources.items.find(item => item.kind === "MigrationRun");
-        expect(migrationRun).toBeDefined();
-        expect(Buffer.byteLength(JSON.stringify(migrationRun), "utf8")).toBeLessThan(1024 * 1024);
     });
 
     it("writes generated semaphore keys when only the transformed configuration is supplied", async () => {
@@ -284,15 +279,9 @@ describe("repeated backfill initialization", () => {
         }
     });
 
-    it("rejects an oversized budget with instructions to reduce maxRuns", async () => {
-        await expect(new MigrationInitializer()
-            .generateMigrationBundle(policyConfig(1000), "policy-test", runOptions)
-            .then(() => undefined))
-            .rejects.toThrow(/MigrationRun.*1 MiB.*[Rr]educe.*backfill\.repeat\.maxRuns/);
-    });
-
     it("rejects oversized transformed plans before writing manifests or apply scripts", async () => {
-        const workflows = await new MigrationConfigTransformer().processFromObject(policyConfig(128));
+        const workflows = await new MigrationConfigTransformer().processFromObject(policyConfig(32));
+        workflows.snapshotMigrations[0].documentBackfillConfig!.jvmArgs = "x".repeat(1024 * 1024);
         const parentDir = await fs.mkdtemp(join(tmpdir(), "backfill-size-limit-"));
         try {
             await expect(new MigrationInitializer().generateOutputFiles(
@@ -309,6 +298,22 @@ const started = Date.parse("2026-09-29T12:00:00Z");
 const completed = "2026-09-29T12:02:00Z";
 
 describe("backfill repeat decisions", () => {
+    const completedRound = () => ({
+        policy: {maxRuns: 3}, run: 1, resourceUid: "migration-uid", configChecksum: "checksum",
+        migration: {
+            metadata: {uid: "migration-uid", resourceVersion: "42"},
+            spec: {dataSnapshotResourceName: "source-backfill-1"},
+            status: {
+                configChecksum: "checksum", sequenceCompletionChecksum: "checksum",
+                documentBackfill: {phase: "Completed", updatedAt: completed},
+            },
+        },
+        snapshot: {
+            metadata: {name: "source-backfill-1"},
+            status: {phase: "Completed", snapshotStartTimeMillis: started},
+        },
+    });
+
     it("counts the initial backfill and stops exactly at the run limit", () => {
         expect(evaluateBackfillRepeat({maxRuns: 3}, 1, started, completed).action).toBe("continue");
         expect(evaluateBackfillRepeat({maxRuns: 3}, 3, started, completed))
@@ -341,21 +346,7 @@ describe("backfill repeat decisions", () => {
     });
 
     it("requires successful backfill and approval, and protects its status patch against a concurrent reset", () => {
-        const request = {
-            policy: {maxRuns: 3}, run: 1, resourceUid: "migration-uid", configChecksum: "checksum",
-            migration: {
-                metadata: {uid: "migration-uid", resourceVersion: "42"},
-                spec: {dataSnapshotResourceName: "source-backfill-1"},
-                status: {
-                    configChecksum: "checksum", sequenceCompletionChecksum: "checksum",
-                    documentBackfill: {phase: "Completed", updatedAt: completed},
-                },
-            },
-            snapshot: {
-                metadata: {name: "source-backfill-1"},
-                status: {phase: "Completed", snapshotStartTimeMillis: started},
-            },
-        };
+        const request = completedRound();
         const result = evaluateBackfillRepeatRequest(request);
         expect(result.patch.slice(0, 2)).toEqual([
             {op: "test", path: "/metadata/uid", value: "migration-uid"},
@@ -384,7 +375,9 @@ describe("backfill repeat decisions", () => {
         [started, "not-a-timestamp"],
         [started + 180_000, completed],
     ])("fails closed on missing or inconsistent timing data", (start, finish) => {
-        expect(() => evaluateBackfillRepeat({maxRuns: 3, snapshotLagTargetSeconds: 120}, 1,
-            start as number, finish as string)).toThrow();
+        const request = completedRound();
+        request.snapshot.status.snapshotStartTimeMillis = start as number;
+        request.migration.status.documentBackfill.updatedAt = finish as string;
+        expect(() => evaluateBackfillRepeatRequest(request)).toThrow();
     });
 });

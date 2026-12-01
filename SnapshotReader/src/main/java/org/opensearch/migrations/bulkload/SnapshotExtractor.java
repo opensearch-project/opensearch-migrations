@@ -2,8 +2,10 @@ package org.opensearch.migrations.bulkload;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
@@ -21,6 +23,7 @@ import org.opensearch.migrations.bulkload.lucene.FieldMappingContext;
 import org.opensearch.migrations.bulkload.lucene.LuceneDirectoryReader;
 import org.opensearch.migrations.bulkload.lucene.LuceneIndexReader;
 import org.opensearch.migrations.bulkload.lucene.LuceneReader;
+import org.opensearch.migrations.bulkload.models.ShardFileInfo;
 import org.opensearch.migrations.bulkload.models.ShardMetadata;
 import org.opensearch.migrations.bulkload.tracing.IRfsContexts;
 import org.opensearch.migrations.cluster.ClusterSnapshotReader;
@@ -244,11 +247,14 @@ public class SnapshotExtractor {
     ) {
         return Flux.using(
             () -> {
-                // A recreated index can reuse Lucene filenames for different contents. Keep the
-                // two commits isolated, including their segments_N and live-doc files.
-                var previous = openDeltaReader(previousShard, workDir.resolve("previous"));
+                var sharedFiles = compatibleFiles(previousShard, currentShard);
+                var previousPath = unpack(previousShard, workDir.resolve("previous"), sharedFiles == null
+                    ? new HashSet<>(previousShard.metadata().getFiles()) : sharedFiles);
+                var previous = openDeltaReader(previousShard, previousPath);
                 try {
-                    return new DeltaReaders(previous, openDeltaReader(currentShard, workDir.resolve("current")));
+                    var currentPath = sharedFiles == null ? unpack(currentShard, workDir.resolve("current"),
+                        new HashSet<>(currentShard.metadata().getFiles())) : previousPath;
+                    return new DeltaReaders(previous, openDeltaReader(currentShard, currentPath));
                 } catch (Exception e) {
                     LuceneDirectoryReader.getCleanupRunnable(previous).run();
                     throw e;
@@ -261,7 +267,8 @@ public class SnapshotExtractor {
                         snapshotCounts.accept(LuceneReader.countSnapshotDocuments(readers.current(), nestedPathField(currentShard)));
                     }
                     deltaResult = DeltaLuceneReader.readDeltaDocsByLeavesFromStartingPosition(
-                        readers.previous(), readers.current(), 0, deltaContext);
+                        readers.previous(), readers.current(), 0, deltaContext,
+                        DeltaLuceneReader.sharedLegacySegments(previousShard.metadata(), currentShard.metadata()));
                 }
                 var deletions = switch (deltaMode) {
                     case UPDATES_ONLY -> Flux.<LuceneDocumentChange>empty();
@@ -278,10 +285,24 @@ public class SnapshotExtractor {
         );
     }
 
-    private LuceneDirectoryReader openDeltaReader(ShardEntry shard, Path workDir) throws IOException {
-        var unpacker = new SnapshotShardUnpacker.Factory(new SourceRepoAccessor(sourceRepo), workDir).create(
-            new HashSet<>(shard.metadata().getFiles()), shard.indexName(), shard.indexId(), shard.shardId());
-        var shardPath = unpacker.unpack();
+    private static Set<ShardFileInfo> compatibleFiles(ShardEntry previous, ShardEntry current) {
+        if (!previous.indexId().equals(current.indexId()) || previous.shardId() != current.shardId()) return null;
+        var files = new HashMap<String, ShardFileInfo>();
+        for (var shard : List.of(previous, current)) {
+            for (var file : shard.metadata().getFiles()) {
+                var existing = files.putIfAbsent(file.getPhysicalName(), file);
+                if (existing != null && !existing.key().equals(file.key())) return null;
+            }
+        }
+        return new HashSet<>(files.values());
+    }
+
+    private Path unpack(ShardEntry shard, Path workDir, Set<ShardFileInfo> files) {
+        return new SnapshotShardUnpacker.Factory(new SourceRepoAccessor(sourceRepo), workDir)
+            .create(files, shard.indexName(), shard.indexId(), shard.shardId()).unpack();
+    }
+
+    private LuceneDirectoryReader openDeltaReader(ShardEntry shard, Path shardPath) throws IOException {
         return new LuceneIndexReader.Factory(snapshotReader).getReader(shardPath)
             .getReader(shard.metadata().getSegmentFileName());
     }

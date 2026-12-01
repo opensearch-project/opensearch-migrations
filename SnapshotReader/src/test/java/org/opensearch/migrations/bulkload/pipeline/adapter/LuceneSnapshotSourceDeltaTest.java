@@ -22,7 +22,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import reactor.core.publisher.Flux;
 
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
@@ -73,6 +73,7 @@ class LuceneSnapshotSourceDeltaTest {
         when(extractor.listShards("previous", "shared"))
             .thenReturn(List.of(shard("previous", "shared", 0), shard("previous", "shared", 1)));
         when(extractor.listShards("current", "shared")).thenReturn(List.of(shard("current", "shared", 0)));
+        assertThrows(IllegalArgumentException.class, () -> source(DeltaMode.UPDATES_AND_DELETES).listPartitions("shared"));
         var source = source(DeltaMode.DELETES_ONLY);
 
         assertEquals(List.of("added", "removed", "shared"), source.listCollections());
@@ -121,7 +122,7 @@ class LuceneSnapshotSourceDeltaTest {
 
     @ParameterizedTest
     @EnumSource(DeltaMode.class)
-    void removedIndicesOnlyEmitDeletionsAndPreserveSourceAndRouting(DeltaMode mode) {
+    void removedIndicesOnlyEmitDeletionsAndPreserveRouting(DeltaMode mode) {
         when(extractor.listIndices("previous")).thenReturn(List.of("removed"));
         when(extractor.listIndices("current")).thenReturn(List.of());
         var entry = shard("previous", "removed", 0);
@@ -139,8 +140,7 @@ class LuceneSnapshotSourceDeltaTest {
             assertEquals(Document.Operation.DELETE, docs.get(0).operation());
             assertEquals("route", docs.get(0).hints().get(Document.HINT_ROUTING));
             assertEquals("type", docs.get(0).hints().get(Document.HINT_TYPE));
-            assertArrayEquals(storedSource, docs.get(0).source(),
-                "Document transformers must see the same stored fields for additions and deletions");
+            assertNull(docs.get(0).source());
         }
         verify(extractor, never()).listShards("current", "removed");
     }

@@ -1,6 +1,7 @@
 // Type-safe visitor pattern for conversion
 import {
     ArrayIndexExpression,
+    ArrayWithoutKeyExpression,
     ArrayMakeExpression,
     AsStringExpression,
     BaseExpression,
@@ -148,6 +149,11 @@ function formatExpression(expr: AnyExpr, useIdentifierMarkers: boolean, scopeTyp
         const source = inner.text;
         const jsonPath = pe.path.replace(/\[(\d+)\]/g, "[$1]").replace(/^/, "$.");
         return formattedResult(`jsonpath(${source}, '${jsonPath}')`, true);
+    }
+
+    if (expr instanceof ArrayWithoutKeyExpression) {
+        const arr = formatExpression(expr.array, useIdentifierMarkers, scopeType);
+        return formattedResult(`filter(${arr.text}, { !('${escapeGovaluateStringLiteral(expr.key)}' in #) })`, true);
     }
 
     if (isArrayIndexExpression(expr)) {

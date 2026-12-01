@@ -8,11 +8,13 @@ const step = z.object({
     name: z.string(),
     template: z.string().optional(),
     when: z.string().optional(),
+    withParam: z.string().optional(),
     arguments: z.object({parameters: z.array(parameter)}).optional(),
 });
 const template = z.object({
     name: z.string(),
     steps: z.array(z.array(step)).optional(),
+    container: z.object({command: z.array(z.string()), args: z.array(z.string())}).optional(),
     resource: z.object({
         manifest: z.string(),
         successCondition: z.string().optional(),
@@ -38,39 +40,21 @@ function getStep(templateName: string, stepName: string) {
 }
 
 describe("successive snapshot workflow execution", () => {
-    it("serializes snapshot creation, backfill, approval, and durable completion before recursing", () => {
+    it("runs successive rounds outside the parent workflow before replay", () => {
         const sequence = getTemplate("runsnapshotsequence");
-        expect(sequence.steps?.map(group => group.map(step => step.name))).toEqual([
-            ["createSnapshot"], ["backfill"], ["readCheckpoint"], ["approveBackfill"], ["saveCheckpoint"],
-            ["evaluateRepeat"], ["next"],
-        ]);
-        const next = getStep(sequence.name, "next");
-        expect(next.template).toBe(sequence.name);
-        expect(next.when).toContain("asInt(fromJSON(inputs.parameters.stepIndex)) + 1 < len(");
-        expect(getStep(sequence.name, "createSnapshot").when).toContain("'snapshotCreation' in");
-        expect(getStep(sequence.name, "backfill").arguments?.parameters.find(p => p.name === "snapshotMigrationConfig")?.value)
-            .toContain("['snapshotMigrations'][asInt(");
-        // Pass the complete typed plan once; do not serialize withParam's item twice.
-        expect(getStep("main", "performSnapshotSequence").arguments?.parameters.find(p => p.name === "sequencePlan")?.value)
-            .toBe("{{item}}");
-    });
-
-    it("checks policy decisions only after a complete round and gates recursion on the recorded result", () => {
-        expect(getStep("runsnapshotsequence", "evaluateRepeat").when).toContain("'completedRun' in");
-        expect(getStep("runsnapshotsequence", "next").when).toContain(
-            "steps.evaluateRepeat.outputs.parameters.action == 'continue'");
+        expect(sequence.steps).toBeUndefined();
+        expect(sequence.container?.command).toEqual(["python3"]);
+        expect(sequence.container?.args.join(" ")).toContain("runSnapshotSequence.py");
         expect(getTemplate("runsnapshotsequenceandreplays").steps?.map(group => group.map(step => step.name)))
             .toEqual([["sequence"], ["replay"]]);
-        expect(getStep("runindependentreplay", "replay").when).toContain("'snapshotSequenceName' in");
         expect(getStep("createsinglesnapshot", "createOrGetSnapshot").arguments?.parameters
             .find(p => p.name === "uniqueRunNonce")?.value).toContain("['resourceUid']");
     });
 
     it("keeps sequence resources out of the independent concurrent loops", () => {
-        expect(getStep("createindependentsnapshot", "createSnapshot").when).toContain(
-            "len(sprig.dig('sequenceName', '', fromJSON(inputs.parameters.snapshotItemConfig)))");
-        expect(getStep("runindependentsnapshotmigration", "backfill").when).toContain(
-            "len(sprig.dig('sequenceName', '', fromJSON(inputs.parameters.snapshotMigrationConfig)))");
+        expect(getStep("createsnapshotsforsource", "createSnapshot").withParam).toContain("'sequenceName' in #");
+        expect(getStep("main", "performSnapshotMigration").withParam).toContain("'sequenceName' in #");
+        expect(getStep("main", "createTrafficReplayer").withParam).toContain("'snapshotSequenceName' in #");
     });
 
     it("uses the previous snapshot's resolved name and phase in the worker arguments", () => {
@@ -83,17 +67,18 @@ describe("successive snapshot workflow execution", () => {
             .toContain("'delta', 'previousSnapshotNameResolution', 'dataSnapshotResourceName'");
     });
 
-    it("only populates the new immutable CR fields when their inputs exist", () => {
+    it("writes the immutable baseline fields directly into the CR spec", () => {
         const manifest = getTemplate("upsertsnapshotmigrationresource").resource?.manifest;
-        expect(manifest).toContain("'delta' in fromJSON(inputs.parameters.snapshotMigrationConfig)");
-        expect(manifest).toContain("'previousMigrationResourceName' in fromJSON(inputs.parameters.snapshotMigrationConfig)");
+        for (const field of ["previousDataSnapshotResourceName", "previousExternalSnapshotName", "previousMigrationResourceName"]) {
+            expect(manifest).toContain(`${field}:`);
+        }
     });
 
     it("does not skip an unapproved backfill on restart or accept a partially successful baseline", () => {
         const checkpoint = getTemplate("readsnapshotsequencecheckpoint").resource;
         expect(checkpoint?.successCondition).toBe("status.documentBackfill.phase == Completed");
         expect(checkpoint?.failureCondition).toBe("status.documentBackfill.phase == CompletedWithErrors");
-        expect(getStep("runsnapshotsequence", "approveBackfill").when)
+        expect(getStep("runsinglesnapshotmigration", "approveBackfill").when)
             .toContain("steps.readCheckpoint.outputs.parameters.completedChecksum");
         expect(getTemplate("patchsnapshotsequencecheckpoint").resource?.manifest)
             .toContain("sequenceCompletionChecksum:");
@@ -102,7 +87,7 @@ describe("successive snapshot workflow execution", () => {
         expect(getStep("runsinglesnapshotmigration", "migrateFromSnapshot").arguments?.parameters
             .find(p => p.name === "checksumForReplayer")?.value)
             .toContain("'sequenceName' in");
-        expect(getStep("migratefromsnapshot", "approveBackfill").when)
-            .toContain("skipBackfillApproval");
+        expect(getStep("runsinglesnapshotmigration", "approveBackfill").when)
+            .toContain("skipApproval");
     });
 });

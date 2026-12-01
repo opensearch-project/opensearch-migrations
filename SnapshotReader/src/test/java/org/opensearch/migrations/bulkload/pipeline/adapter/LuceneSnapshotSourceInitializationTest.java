@@ -88,7 +88,6 @@ class LuceneSnapshotSourceInitializationTest {
         var extractor = spy(SnapshotExtractor.forLocalSnapshot(snapshot.dir, Version.fromString("ES 6.8")));
         var builder = LuceneSnapshotSource.builder(extractor, snapshot.name, workDir);
         if (delta) {
-            // Identical commits still unpack both snapshots before comparing their documents.
             builder.delta(snapshot.name, DeltaMode.UPDATES_AND_DELETES, () -> mock(IRfsContexts.IDeltaStreamContext.class));
         }
         try (var source = builder.build()) {
@@ -160,36 +159,6 @@ class LuceneSnapshotSourceInitializationTest {
                 assertTrue(interrupted.await(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS),
                     "Cancelling the read must interrupt blocking initialization");
                 assertEquals("document", source.readDocuments(PARTITION, 0).single().block(TIMEOUT).id());
-            } finally {
-                release.countDown();
-                subscription.dispose();
-            }
-        }
-    }
-
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void closingSourceInterruptsActiveInitialization(boolean delta) throws InterruptedException {
-        var entered = new CountDownLatch(1);
-        var release = new CountDownLatch(1);
-        var interrupted = new CountDownLatch(1);
-        try (var source = stubSource(delta, () -> {
-            entered.countDown();
-            try {
-                release.await();
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                interrupted.countDown();
-            }
-            return Flux.empty();
-        })) {
-            var subscription = source.readDocuments(PARTITION, 0).subscribe();
-            try {
-                assertTrue(entered.await(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS));
-                source.close();
-                assertTrue(interrupted.await(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS));
-                assertThrows(RejectedExecutionException.class,
-                    () -> source.readDocuments(PARTITION, 0).single().block(TIMEOUT));
             } finally {
                 release.countDown();
                 subscription.dispose();

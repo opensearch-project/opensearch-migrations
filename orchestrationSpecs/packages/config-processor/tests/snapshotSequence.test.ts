@@ -1,8 +1,5 @@
 import {MigrationConfigTransformer} from "../src/migrationConfigTransformer";
 import {buildResolvedMigrationResources, dryRunResourcePolicy} from "../src/resolvedMigrationResources";
-import {readFileSync} from "node:fs";
-import {join} from "node:path";
-import {parse} from "yaml";
 
 function sequenceConfig() {
     return {
@@ -43,42 +40,29 @@ function sequenceConfig() {
 }
 
 describe("successive snapshot backfill plans", () => {
-    it("accepts the documented successive snapshot configuration", async () => {
-        const config = parse(readFileSync(join(__dirname, "../../../examples/successive-snapshots.yaml"), "utf8"));
-        const output = await new MigrationConfigTransformer().processFromObject(config);
-        expect(output.snapshotSequences?.[0].steps).toHaveLength(5);
-    });
-
-    it("takes each snapshot only after the preceding full backfill, with a global delete/add barrier", async () => {
+    it("takes each snapshot only after the preceding full backfill, with one RFS run per snapshot", async () => {
         const output = await new MigrationConfigTransformer().processFromObject(sequenceConfig());
         const plan = output.snapshotSequences![0];
         const migrations = plan.steps.map(step => output.snapshotMigrations[step.migrationIndex]);
-        expect(migrations.map(m => [m.label, m.delta?.mode])).toEqual([
-            ["first", undefined],
-            ["second", "DELETES_ONLY"],
-            ["second", "UPDATES_ONLY"],
-            ["third", "DELETES_ONLY"],
-            ["third", "UPDATES_ONLY"],
+        expect(migrations.map(m => [m.label, !!m.delta])).toEqual([
+            ["first", false],
+            ["second", true],
+            ["third", true],
         ]);
         expect(plan.steps.filter(step => step.snapshotCreation).map(step => {
             const reference = step.snapshotCreation!;
             return output.snapshots[reference.sourceIndex].createSnapshotConfig[reference.snapshotIndex].label;
         })).toEqual(["first", "second", "third"]);
-        expect(new Set(migrations.map(m => m.workloadIdentityChecksum)).size).toBe(5);
-        expect(new Set(migrations.map(m => m.resourceName)).size).toBe(5);
+        expect(new Set(migrations.map(m => m.workloadIdentityChecksum)).size).toBe(3);
+        expect(new Set(migrations.map(m => m.resourceName)).size).toBe(3);
         for (const migration of migrations) {
             expect(migration.sequenceName).toBe(plan.name);
             expect(migration.documentBackfillConfig?.serverGeneratedIds).toBe("NEVER");
-            if (migration.delta?.mode === "DELETES_ONLY") {
-                expect(migration.metadataMigrationConfig).toBeUndefined();
-                expect(migration.documentBackfillConfig?.skipApproval).toBe(true);
-            } else {
-                expect(migration.documentBackfillConfig?.skipApproval).toBe(false);
-            }
+            expect(migration.documentBackfillConfig?.skipApproval).toBe(false);
         }
         expect(migrations[1].delta?.previousSnapshotNameResolution)
             .toEqual({dataSnapshotResourceName: "source-first"});
-        expect(migrations[3].delta?.previousSnapshotNameResolution)
+        expect(migrations[2].delta?.previousSnapshotNameResolution)
             .toEqual({dataSnapshotResourceName: "source-second"});
     });
 
@@ -118,7 +102,7 @@ describe("successive snapshot backfill plans", () => {
                 perSnapshotConfig,
             }],
         });
-        expect(all.snapshotMigrations.slice(0, 3)).toEqual(prefix.snapshotMigrations);
+        expect(all.snapshotMigrations.slice(0, 2)).toEqual(prefix.snapshotMigrations);
     });
 
     it.each(["staticCollectionRouting", "regexCollectionRouting"] as const)(
@@ -144,22 +128,18 @@ describe("successive snapshot backfill plans", () => {
         },
     );
 
-    it("records reset dependencies and makes the baseline and phase immutable", async () => {
+    it("records reset dependencies and makes the previous snapshot immutable", async () => {
         const output = await new MigrationConfigTransformer().processFromObject(sequenceConfig());
         const resources = buildResolvedMigrationResources(output).resources;
-        const deletion = resources.find(r => r.name === "source-target-second-migration-0-deletes")!;
-        const additions = resources.find(r => r.name === "source-target-second-migration-0")!;
+        const delta = resources.find(r => r.name === "source-target-second-migration-0")!;
         const snapshot = resources.find(r => r.name === "source-second")!;
         expect(snapshot.parameters.dependsOn).toEqual(["source-target-first-migration-0"]);
-        expect(deletion.parameters.dependsOn).toEqual([
+        expect(delta.parameters.dependsOn).toEqual([
             "source-second", "source-first", "source-target-first-migration-0",
         ]);
-        expect(additions.parameters.dependsOn).toEqual([
-            "source-second", "source-first", "source-target-second-migration-0-deletes",
-        ]);
-        expect(dryRunResourcePolicy(deletion, {
-            ...deletion,
-            parameters: {...deletion.parameters, previousDataSnapshotResourceName: "source-third"},
+        expect(dryRunResourcePolicy(delta, {
+            ...delta,
+            parameters: {...delta.parameters, previousDataSnapshotResourceName: "source-third"},
         }).allowed).toBe(false);
     });
 
@@ -177,10 +157,10 @@ describe("successive snapshot backfill plans", () => {
         }
         for (const resource of buildResolvedMigrationResources(output).resources.filter(r => r.kind === "SnapshotMigration")) {
             const previousParameters = {...resource.parameters};
-            for (const field of ["deltaMode", "previousDataSnapshotResourceName", "previousExternalSnapshotName",
+            for (const field of ["previousDataSnapshotResourceName", "previousExternalSnapshotName",
                 "previousMigrationResourceName"]) {
                 delete previousParameters[field];
-                expect(resource.parameters).not.toHaveProperty(field);
+                expect(resource.parameters[field]).toBe("");
             }
             expect(dryRunResourcePolicy({...resource, parameters: previousParameters}, resource).allowed).toBe(true);
         }
@@ -225,7 +205,7 @@ describe("successive snapshot backfill plans", () => {
                 .rejects.toThrow(/must depend on its final snapshot/);
             config.traffic.replayers.replay.dependsOnSnapshotMigrations = [{source: "source", snapshot: "third"}];
             const output = await new MigrationConfigTransformer().processFromObject(config);
-            const finalPhase = output.snapshotMigrations.find(m => m.label === "third" && m.delta?.mode === "UPDATES_ONLY")!;
+            const finalPhase = output.snapshotMigrations.find(m => m.label === "third")!;
             expect(output.trafficReplays?.[0].dependsOnSnapshotMigrations)
                 .toEqual(expect.arrayContaining([expect.objectContaining({
                     resourceName: finalPhase.resourceName,

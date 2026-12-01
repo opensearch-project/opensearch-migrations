@@ -1922,11 +1922,11 @@ export function snapshotLagDurationSeconds(duration: string): number {
 }
 
 export const BACKFILL_REPEAT_POLICY = z.object({
-    maxRuns: z.number().int().min(1).max(1000)
+    maxRuns: z.number().int().min(1).max(32)
         .describe("Maximum number of snapshot/backfill rounds, including the initial full backfill. " +
             "Later rounds apply deltas. Increase this budget to continue a completed policy without redoing prior rounds."),
     until: z.object({
-        snapshotLag: z.string().regex(SNAPSHOT_LAG_DURATION_PATTERN).refine(value => {
+        snapshotLag: z.string().refine(value => {
             try {
                 snapshotLagDurationSeconds(value);
                 return true;
@@ -1971,7 +1971,7 @@ export const REPEATED_BACKFILL_CONFIG = z.object({
 }).superRefine((data, ctx) => validateDeltaDocumentOptions(
     data.documentBackfillConfig, ctx, ["documentBackfillConfig"],
 )).describe("Create and backfill successive snapshots from one declaration. " +
-    "The workflow generates durable names, runs all deletes before additions in each delta, and evaluates the repeat policy after each complete round.");
+    "The workflow generates durable names, applies each delta in one RFS run, and evaluates the repeat policy after each complete round.");
 
 export const NORMALIZED_PARAMETERIZED_MIGRATION_CONFIG = z.object({
     skipApprovals : z.boolean().optional()

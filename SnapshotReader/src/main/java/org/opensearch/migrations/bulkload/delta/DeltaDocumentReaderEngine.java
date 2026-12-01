@@ -74,7 +74,8 @@ public class DeltaDocumentReaderEngine implements DocumentReaderEngine {
             DeltaLuceneReader.DeltaResult deltaResult;
             try (var deltaContext = deltaContextFactory.get()) {
                 deltaResult = DeltaLuceneReader.readDeltaDocsByLeavesFromStartingPosition(
-                    previousReader, currentReader, startingDocId, deltaContext);
+                    previousReader, currentReader, startingDocId, deltaContext,
+                    DeltaLuceneReader.sharedLegacySegments(previousShardMetadata, shardMetadata));
             }
 
             var deletions = switch (deltaMode) {

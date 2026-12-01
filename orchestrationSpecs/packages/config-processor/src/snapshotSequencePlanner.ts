@@ -36,9 +36,6 @@ export function planSnapshotSequences(
         plan.steps.push({
             migrationIndex,
             ...(createSnapshot ? {snapshotCreation: {sourceIndex, snapshotIndex}} : {}),
-            ...(plan.repeat && migration.delta?.mode !== "DELETES_ONLY" ? {
-                completedRun: plan.steps.filter(step => step.completedRun !== undefined).length + 1,
-            } : {}),
         });
         snapshotOwners.set(snapshotKey, name);
     });

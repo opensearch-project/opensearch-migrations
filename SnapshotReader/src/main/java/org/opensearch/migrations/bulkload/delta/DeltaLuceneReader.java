@@ -2,7 +2,11 @@ package org.opensearch.migrations.bulkload.delta;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 
@@ -13,6 +17,8 @@ import org.opensearch.migrations.bulkload.lucene.LuceneDirectoryReader;
 import org.opensearch.migrations.bulkload.lucene.LuceneLeafReader;
 import org.opensearch.migrations.bulkload.lucene.LuceneReader;
 import org.opensearch.migrations.bulkload.lucene.ReaderAndBase;
+import org.opensearch.migrations.bulkload.models.ShardFileInfo;
+import org.opensearch.migrations.bulkload.models.ShardMetadata;
 import org.opensearch.migrations.bulkload.tracing.IRfsContexts;
 
 import lombok.extern.slf4j.Slf4j;
@@ -98,6 +104,13 @@ public class DeltaLuceneReader {
         int startDocId,
         IRfsContexts.IDeltaStreamContext deltaContext
     ) {
+        return readDeltaDocsByLeavesFromStartingPosition(previousReader, currentReader, startDocId, deltaContext, Set.of());
+    }
+
+    public static DeltaResult readDeltaDocsByLeavesFromStartingPosition(
+        LuceneDirectoryReader previousReader, LuceneDirectoryReader currentReader, int startDocId,
+        IRfsContexts.IDeltaStreamContext deltaContext, Set<String> sharedLegacySegments
+    ) {
         log.atInfo()
             .setMessage("Starting delta backfill from position {}")
             .addArgument(startDocId)
@@ -106,13 +119,13 @@ public class DeltaLuceneReader {
         var previousSegmentToLeafReader = new TreeMap<String, LuceneLeafReader>();
         previousReader.leaves().forEach(
             leaf ->
-                previousSegmentToLeafReader.put(segmentKey(leaf.reader(), "previous"), leaf.reader())
+                previousSegmentToLeafReader.put(segmentKey(leaf.reader(), "previous", sharedLegacySegments), leaf.reader())
         );
 
         var currentSegmentToLeafReader = new TreeMap<String, LuceneLeafReader>();
         currentReader.leaves().forEach(
             leaf ->
-                currentSegmentToLeafReader.put(segmentKey(leaf.reader(), "current"), leaf.reader())
+                currentSegmentToLeafReader.put(segmentKey(leaf.reader(), "current", sharedLegacySegments), leaf.reader())
         );
 
         log.atInfo()
@@ -177,11 +190,37 @@ public class DeltaLuceneReader {
         return new DeltaResult(additionsStream, deletionsStream);
     }
 
-    private static String segmentKey(LuceneLeafReader reader, String snapshot) {
+    // Legacy Lucene segments have no UUID. Compare immutable core files in the same repository shard.
+    public static Set<String> sharedLegacySegments(ShardMetadata previous, ShardMetadata current) {
+        if (previous.getIndexId() == null || !previous.getIndexId().equals(current.getIndexId())
+                || previous.getShardId() != current.getShardId()) {
+            return Set.of();
+        }
+        var oldSegments = segmentFiles(previous);
+        var newSegments = segmentFiles(current);
+        oldSegments.entrySet().removeIf(entry -> !entry.getValue().equals(newSegments.get(entry.getKey())));
+        return oldSegments.keySet();
+    }
+
+    private static Map<String, Set<ShardFileInfo.ShardFileKey>> segmentFiles(ShardMetadata shard) {
+        var segments = new HashMap<String, Set<ShardFileInfo.ShardFileKey>>();
+        for (var file : shard.getFiles()) {
+            String name = file.getPhysicalName();
+            int dot = name.indexOf('.');
+            if (!name.startsWith("_") || dot < 2 || name.endsWith(".del") || name.endsWith(".liv")) {
+                continue;
+            }
+            int suffix = name.indexOf('_', 1);
+            String segment = name.substring(0, suffix > 0 && suffix < dot ? suffix : dot);
+            segments.computeIfAbsent(segment, ignored -> new HashSet<>()).add(file.key());
+        }
+        return segments;
+    }
+
+    private static String segmentKey(LuceneLeafReader reader, String snapshot, Set<String> sharedLegacySegments) {
         var id = reader.getSegmentId();
-        // Pre-Lucene-5 segments have no immutable ID. Conservatively rewrite these rather
-        // than assuming an identical filename proves the contents are identical.
-        return reader.getSegmentName() + ":" + (id == null ? snapshot : id);
+        if (id != null) return reader.getSegmentName() + ":id:" + id;
+        return reader.getSegmentName() + ":" + (sharedLegacySegments.contains(reader.getSegmentName()) ? "shared" : snapshot);
     }
 
     private static List<ReaderAndBase> getAdditionsBetweenSnapshot(TreeMap<String, LuceneLeafReader>

@@ -2020,18 +2020,10 @@ exports[`test schemas matches expected argo schema matches expected 1`] = `
                           "additionalProperties": false
                         }
                       ]
-                    },
-                    "mode": {
-                      "type": "string",
-                      "enum": [
-                        "DELETES_ONLY",
-                        "UPDATES_ONLY"
-                      ]
                     }
                   },
                   "required": [
-                    "previousSnapshotNameResolution",
-                    "mode"
+                    "previousSnapshotNameResolution"
                   ]
                 },
                 "sequenceName": {
@@ -2752,13 +2744,6 @@ exports[`test schemas matches expected argo schema matches expected 1`] = `
                     "previousSnapshotName": {
                       "type": "string",
                       "minLength": 1
-                    },
-                    "deltaMode": {
-                      "type": "string",
-                      "enum": [
-                        "DELETES_ONLY",
-                        "UPDATES_ONLY"
-                      ]
                     }
                   },
                   "required": [
@@ -3111,11 +3096,6 @@ exports[`test schemas matches expected argo schema matches expected 1`] = `
                       "migrationIndex": {
                         "type": "integer",
                         "minimum": 0
-                      },
-                      "completedRun": {
-                        "type": "integer",
-                        "minimum": 0,
-                        "exclusiveMinimum": true
                       }
                     },
                     "required": [
@@ -3130,7 +3110,7 @@ exports[`test schemas matches expected argo schema matches expected 1`] = `
                     "maxRuns": {
                       "type": "integer",
                       "minimum": 1,
-                      "maximum": 1000
+                      "maximum": 32
                     },
                     "snapshotLagTargetSeconds": {
                       "type": "integer",
@@ -6092,7 +6072,7 @@ exports[`test schemas matches expected argo user matches expected 1`] = `
                   "maxRuns": {
                     "type": "integer",
                     "minimum": 1,
-                    "maximum": 1000,
+                    "maximum": 32,
                     "description": "Maximum number of snapshot/backfill rounds, including the initial full backfill. Later rounds apply deltas. Increase this budget to continue a completed policy without redoing prior rounds."
                   },
                   "until": {
@@ -6100,7 +6080,6 @@ exports[`test schemas matches expected argo user matches expected 1`] = `
                     "properties": {
                       "snapshotLag": {
                         "type": "string",
-                        "pattern": "^([1-9][0-9]*)(s|m|h|d)$",
                         "description": "Stop when the backfill completion time minus the source snapshot start time is at most this duration (for example '2m'). This measures snapshot age, not transactional replication lag. If maxRuns is reached first, report the unmet target and fail before starting replay."
                       }
                     },
@@ -11348,6 +11327,6 @@ exports[`test schemas matches expected argo user matches expected 1`] = `
   "$id": "https://opensearch.org/schemas/workflowMigration.schema.json",
   "title": "OpenSearch Migration Workflow Configuration",
   "x-orchestration-specs-strimzi-schema-mode": "full",
-  "x-orchestration-specs-strimzi-schema-detail": "tests/fixtures/strimzi/minimal-openapi.json"
+  "x-orchestration-specs-strimzi-schema-detail": "packages/schemas/tests/fixtures/strimzi/minimal-openapi.json"
 }"
 `;

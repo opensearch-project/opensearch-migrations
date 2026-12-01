@@ -358,6 +358,12 @@ type DigValue<
 type ElemFromArrayExpr<A extends BaseExpression<any[], any>> =
     ResultOf<A> extends (infer U)[] ? Extract<U, PlainObject> : never;
 
+export class ArrayWithoutKeyExpression<T extends PlainObject> extends BaseExpression<T[], "complicatedExpression"> {
+    constructor(public readonly array: BaseExpression<T[]>, public readonly key: string) {
+        super("array_without_key");
+    }
+}
+
 export class ArrayIndexExpression<
     A extends BaseExpression<any[], CA>,
     I extends BaseExpression<number, CI>,
@@ -1016,6 +1022,10 @@ class ExprBuilder {
             "complicatedExpression",
             readonly [L, R]
         >("sprig.merge", [left, right] as const);
+    }
+
+    withoutKey<T extends PlainObject>(array: BaseExpression<T[]>, key: Extract<keyof T, string>) {
+        return new ArrayWithoutKeyExpression(array, key);
     }
 
     // Array operations
