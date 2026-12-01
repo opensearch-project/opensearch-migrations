@@ -1,6 +1,7 @@
 import { projectConfigYaml } from "@opensearch-migrations/config-edit-core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -5282,9 +5283,65 @@ snapshotMigrationConfigs: []
   expect(screen.getByRole("button", {
     name: "Save configuration",
   })).toBeDisabled();
-  expect(screen.getByRole("button", {
+  await waitFor(() => expect(screen.getByRole("button", {
     name: "Revert unsaved changes",
-  })).toBeEnabled();
+  })).toBeEnabled());
+});
+
+test.each(["before", "during"])("keeps typing begun %s a remote fetch and compares only saved fields", async (when) => {
+  const events = new EventTarget();
+  vi.spyOn(EventSource.prototype, "addEventListener").mockImplementation(
+    (type, listener) => events.addEventListener(type, listener),
+  );
+  const source = "https://source.example";
+  const base = {
+    sourceClusters: { legacy: { endpoint: source, version: "ES 7.10" } },
+    targetClusters: { production: { endpoint: "https://old.example" } },
+  };
+  const latest = { ...base, targetClusters: { production: { endpoint: "https://new.example" } } };
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  const fetchRemote = vi.fn(() => pending);
+  const document = (config: typeof base, revision: string) =>
+    HttpResponse.json({ modelVersion: "1", persistedRevision: revision, rawYaml: JSON.stringify(config) });
+  server.use(http.get("*/api/v1/config/document", () => document(base, "v1")));
+  const { client } = renderApp(null);
+  await enterEditMode();
+  const field = await screen.findByDisplayValue<HTMLInputElement>(source);
+  const type = async () => {
+    await userEvent.click(field);
+    field.setSelectionRange(8, 8);
+    await userEvent.keyboard("part");
+  };
+  if (when === "before") await type();
+  server.use(http.get("*/api/v1/config/document", async () => {
+    await fetchRemote();
+    return document(latest, "v2");
+  }));
+  act(() => { events.dispatchEvent(new MessageEvent("state-invalidated", {
+    data: JSON.stringify({ reason: "configuration-saved", persistedRevision: "v2" }),
+  })); });
+  await waitFor(() => expect(fetchRemote).toHaveBeenCalled());
+  if (when === "during") await type();
+  release();
+
+  const summary = await screen.findByRole("list", { name: "Changes saved elsewhere" });
+  expect(within(summary).getAllByRole("listitem")).toHaveLength(1);
+  expect(summary).toHaveTextContent("Target cluster ‘production’ → Endpoint changed from https://old.example to https://new.example");
+  expect(field).toHaveFocus();
+  expect(field).toHaveValue("https://partsource.example");
+  expect([field.selectionStart, field.selectionEnd]).toEqual([12, 12]);
+  expect(screen.getByRole("button", { name: "Save configuration" })).toBeDisabled();
+
+  const reload = screen.getByRole("button", { name: "Reload saved version" });
+  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+  await userEvent.click(reload);
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(screen.getByDisplayValue("https://partsource.example")).toBeInTheDocument();
+  await userEvent.click(reload);
+  expect(await screen.findByDisplayValue(source)).toBeInTheDocument();
+  expect(client.getQueryData<BrowserConfigDraft>(BROWSER_CONFIG_DRAFT_QUERY_KEY)?.config).toEqual(latest);
+  expect(screen.queryByText("Reload saved version")).not.toBeInTheDocument();
 });
 
 

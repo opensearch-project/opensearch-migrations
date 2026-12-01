@@ -12,6 +12,8 @@ import type {
   ConfigurationDocument,
   ManageSnapshot,
 } from "../../api/client";
+import { previousValueLabel } from "./editNodeTree";
+import { humanizeFieldLabel } from "./fieldLabels";
 
 
 export interface BrowserConfigDraft {
@@ -47,6 +49,43 @@ function nextRevision(persistedRevision: string): string {
 
 function parseYaml(rawYaml: string): unknown {
   return parse(rawYaml) as unknown;
+}
+
+// Compare the authored YAML. The form projection also contains generated defaults
+// and omits fields when a saved document needs raw repair.
+export function savedFieldChanges(baseYaml: string, remoteYaml: string): string[] {
+  const changes: string[] = [];
+  function compare(before: unknown, after: unknown, path: string[]) {
+    if (Object.is(before, after)) return;
+    if (before && after && typeof before === "object" && typeof after === "object"
+      && Array.isArray(before) === Array.isArray(after)) {
+      const left = new Map(Object.entries(before));
+      const right = new Map(Object.entries(after));
+      for (const key of new Set([...left.keys(), ...right.keys()])) {
+        compare(left.get(key), right.get(key), [...path, key]);
+      }
+      return;
+    }
+    const [group, name, ...fields] = path;
+    const cluster = { sourceClusters: "Source cluster", targetClusters: "Target cluster" };
+    const labels = name && (group === "sourceClusters" || group === "targetClusters")
+      ? [`${cluster[group]} ‘${name}’`, ...fields.map(humanizeFieldLabel)]
+      : path.map(humanizeFieldLabel);
+    const field = labels.join(" → ") || "Configuration";
+    if (before === undefined || after === undefined) {
+      const value = before === undefined ? after : before;
+      const detail = value !== null && typeof value === "object" ? "" : ` (${previousValueLabel(value)})`;
+      changes.push(`${field} ${before === undefined ? "added" : "removed"}${detail}`);
+    } else {
+      changes.push(`${field} changed from ${previousValueLabel(before)} to ${previousValueLabel(after)}`);
+    }
+  }
+  try {
+    compare(parseYaml(baseYaml), parseYaml(remoteYaml), []);
+    return changes;
+  } catch {
+    return ["The saved YAML could not be compared field by field."];
+  }
 }
 
 

@@ -30,6 +30,7 @@ import {
   approveTarget,
   getApprovalGates,
   getApprovalReview,
+  getConfigurationDocument,
   getHealth,
   getManageState,
   getOperations,
@@ -59,6 +60,7 @@ import {
 } from "../features/configuration/editProjection";
 import {
   acknowledgeExternalConfigurationSave,
+  comparisonDocumentKey,
   readBrowserDraft,
   useBrowserDraft,
 } from "../features/configuration/draftSession";
@@ -384,14 +386,17 @@ function ManageApp() {
     [resetTargetIds, state.data],
   );
 
+  const draftLoaded = Boolean(browserConfigDraft.data);
   useEffect(() => {
-    if (!savedConfigurationRevision) return;
-    return acknowledgeExternalConfigurationSave(
+    if (!savedConfigurationRevision || !draftLoaded) return;
+    acknowledgeExternalConfigurationSave(
       queryClient,
       savedConfigurationRevision,
       Boolean(editContext),
     );
+    setSavedConfigurationRevision(null);
   }, [
+    draftLoaded,
     editContext,
     queryClient,
     savedConfigurationRevision,
@@ -1314,14 +1319,18 @@ function ManageApp() {
             onClick={() => {
               void state.refetch();
               void operations.refetch();
-              // Refetching rebuilds a clean draft from the server, so never
-              // let a manual refresh overwrite unsaved edits. Remote saves
-              // still surface as a stale-base warning via the SSE path.
               const cachedDraft = readBrowserDraft(queryClient);
-              if (
-                (editContext || submissionAvailable)
-                && !cachedDraft?.dirty
-              ) {
+              if (editContext && cachedDraft && !cachedDraft.dirty) {
+                // A manual check uses the same comparison as a save notification.
+                void getConfigurationDocument().then((saved) => {
+                  const latest = readBrowserDraft(queryClient);
+                  if (latest?.persistedRevision !== cachedDraft.persistedRevision
+                    || latest.remotePersistedRevision !== cachedDraft.remotePersistedRevision
+                    || saved.persistedRevision === latest.persistedRevision) return;
+                  queryClient.setQueryData(comparisonDocumentKey(saved.persistedRevision), saved);
+                  noteSavedConfiguration(saved.persistedRevision);
+                }).catch(() => undefined);
+              } else if (!editContext && submissionAvailable && !cachedDraft?.dirty) {
                 void browserConfigDraft.refetch();
               }
             }}

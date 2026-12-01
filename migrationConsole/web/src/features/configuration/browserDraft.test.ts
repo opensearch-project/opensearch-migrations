@@ -9,6 +9,7 @@ import {
   markBrowserConfigDraftStale,
   replaceBrowserConfigYaml,
   revertedBrowserConfigDraft,
+  savedFieldChanges,
 } from "./browserDraft";
 
 
@@ -27,6 +28,16 @@ targetClusters:
 snapshotMigrationConfigs: []
 `,
 };
+
+it("names removed and added settings without counting YAML formatting or key order", () => {
+  expect(savedFieldChanges(
+    "targetClusters: {production: {allowInsecure: false, endpoint: old}}",
+    "targetClusters:\n  production:\n    endpoint: old\n    version: OS 2.19\n",
+  )).toEqual([
+    "Target cluster ‘production’ → Allow Insecure removed (false)",
+    "Target cluster ‘production’ → Version added (OS 2.19)",
+  ]);
+});
 
 
 function findNode(nodes: EditNode[], id: string): EditNode | undefined {

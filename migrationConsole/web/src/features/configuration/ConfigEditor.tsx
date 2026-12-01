@@ -8,7 +8,7 @@ import {
   type FormEvent,
 } from "react";
 import { createPortal } from "react-dom";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -39,17 +39,20 @@ import {
   type EditOperation,
 } from "@opensearch-migrations/config-edit-core";
 import {
+  getConfigurationDocument,
   type ManageSnapshot,
 } from "../../api/client";
 import { ModalDialog } from "../../components/ModalDialog";
 import { useEscapeCancel } from "../../hooks/useEscapeCancel";
 import { SubmitConfigDialog } from "../submission/SubmitConfigDialog";
 import {
+  savedFieldChanges,
   type BrowserConfigDraft,
 } from "./browserDraft";
 import {
   applyDraftOperations,
   commitDraftOperation,
+  comparisonDocumentKey,
   discardBrowserDraft,
   persistBrowserDraft,
   readBrowserDraft,
@@ -327,6 +330,17 @@ export function ConfigEditor({
   const draft = draftQuery.data;
   const editorBusy = busy || resourceSyncing;
   const draftBaseStale = Boolean(draft?.baseStale);
+  const remote = useQuery({
+    queryKey: comparisonDocumentKey(draft?.remotePersistedRevision),
+    queryFn: getConfigurationDocument,
+    enabled: draftBaseStale,
+    staleTime: Infinity,
+  });
+  const remoteChanges = useMemo(() => (
+    draft?.savedRawDocument !== undefined && remote.data
+      ? savedFieldChanges(draft.savedRawDocument, remote.data.rawYaml)
+      : []
+  ), [draft?.savedRawDocument, remote.data]);
   const environmentDiagnostics = useEnvironmentDiagnostics(
     draft,
   );
@@ -1314,10 +1328,18 @@ export function ConfigEditor({
   };
 
   const revert = async () => {
+    if (draftBaseStale && !remote.data) return false;
+    if ((hasLocalEdits || readBrowserDraft(queryClient)?.dirty || titleRenaming)
+      && !window.confirm("Discard your unsaved changes and reload the saved configuration?")) return false;
     setActionPending(true);
     try {
-      const next = await revertBrowserDraft(queryClient);
+      await waitForPendingCommit();
+      if (draft?.remotePersistedRevision !== readBrowserDraft(queryClient)?.remotePersistedRevision) {
+        return false; // Another save arrived after this version was reviewed.
+      }
+      const next = revertBrowserDraft(queryClient, remote.data);
       if (!next) return false;
+      setTitleRenaming(false);
       setLocallyEditedIds(new Set());
       setRawYamlText(next.rawDocument);
       setRawYamlDirty(false);
@@ -1642,6 +1664,7 @@ export function ConfigEditor({
             className="edit-mode-button edit-global-action"
             disabled={
               actionPending
+              || (draftBaseStale && !remote.data)
               || (
                 !draftBaseStale
                 && !hasLocalEdits
@@ -1855,14 +1878,24 @@ export function ConfigEditor({
           <button onClick={() => setProblem("")} type="button">Dismiss</button>
         </div>
       ) : null}
-      {draftBaseStale && !problem ? (
+      {draftBaseStale ? (
         <div className="config-problem" role="alert">
           <AlertTriangle />
-          <span>
-            The saved configuration changed elsewhere. Your local changes are
-            still here; revert to load the current saved version before saving
-            or submitting.
-          </span>
+          <div>
+            The saved configuration changed elsewhere. You can keep editing.
+            Reload the saved version before saving or submitting.
+            {remote.data ? (
+              <ul aria-label="Changes saved elsewhere" className="saved-field-changes">
+                {remoteChanges.length ? remoteChanges.map((change, index) =>
+                  <li key={index}>{change}</li>) : <li>No field values changed.</li>}
+              </ul>
+            ) : remote.isError ? (
+              <button type="button" onClick={() => void remote.refetch()}>Retry loading changes</button>
+            ) : <p>Loading saved changes…</p>}
+          </div>
+          <button type="button" disabled={!remote.data || actionPending} onClick={() => void revert()}>
+            Reload saved version
+          </button>
         </div>
       ) : null}
       {notice ? (

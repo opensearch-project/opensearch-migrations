@@ -10,6 +10,7 @@ import {
   getConfigurationDocument,
   getConfigurationSchema,
   saveConfigurationDocument,
+  type ConfigurationDocument,
 } from "../../api/client";
 import {
   BROWSER_CONFIG_DRAFT_QUERY_KEY,
@@ -29,6 +30,8 @@ import {
 // enforced in one place.
 
 export { BROWSER_CONFIG_DRAFT_QUERY_KEY } from "./browserDraft";
+
+export const comparisonDocumentKey = (revision?: string) => ["saved-configuration-for-comparison", revision] as const;
 
 export async function fetchFreshBrowserDraft(): Promise<BrowserConfigDraft> {
   const [document, schema] = await Promise.all([
@@ -158,61 +161,43 @@ export async function persistBrowserDraft(
     };
   await waitForPendingDraftCommit();
   const latest = readBrowserDraft(queryClient) ?? current;
-  const saved = acknowledgeSavedBrowserConfigDraft(document, current, latest);
+  let saved = acknowledgeSavedBrowserConfigDraft(document, current, latest);
+  if (latest.remotePersistedRevision) {
+    saved = markBrowserConfigDraftStale(saved, latest.remotePersistedRevision);
+  }
   writeBrowserDraft(queryClient, saved);
   return saved;
 }
 
-// Discards local edits. A draft based on the current saved revision is
-// rebuilt locally; a stale draft is rebuilt from the server. Returns the new
-// draft, or null when no draft is loaded. Network failures propagate.
-export async function revertBrowserDraft(
+// For a remote save, reload the same document the editor compared.
+export function revertBrowserDraft(
   queryClient: QueryClient,
-): Promise<BrowserConfigDraft | null> {
+  remote?: ConfigurationDocument,
+): BrowserConfigDraft | null {
   const current = readBrowserDraft(queryClient);
-  if (!current) return null;
-  const next = current.baseStale
-    ? await fetchFreshBrowserDraft()
+  if (!current || (current.baseStale && !remote)) return null;
+  const next = remote
+    ? createBrowserConfigDraft(remote, undefined, current.unifiedSchema)
     : revertedBrowserConfigDraft(current);
   writeBrowserDraft(queryClient, next);
   return next;
 }
 
-// Applies the remote-change rules when the server announces a saved
-// configuration: outside editing, a draft for another revision is simply
-// dropped; while editing, a clean draft is replaced with the new revision
-// and a dirty draft is only marked stale, never overwritten. Returns a
-// cancel function for the asynchronous replacement fetch.
+// Even a clean cached draft can have a focused field with uncommitted text.
 export function acknowledgeExternalConfigurationSave(
   queryClient: QueryClient,
   savedRevision: string,
   editing: boolean,
-): (() => void) | undefined {
+): void {
   const current = readBrowserDraft(queryClient);
   if (!editing) {
     if (current && current.persistedRevision !== savedRevision) {
       discardBrowserDraft(queryClient);
     }
-    return undefined;
+    return;
   }
   if (!current || current.persistedRevision === savedRevision) {
-    return undefined;
+    return;
   }
-  if (current.dirty) {
-    writeBrowserDraft(
-      queryClient,
-      markBrowserConfigDraftStale(current, savedRevision),
-    );
-    return undefined;
-  }
-  let cancelled = false;
-  void fetchFreshBrowserDraft()
-    .then((fresh) => {
-      if (cancelled || fresh.persistedRevision !== savedRevision) return;
-      writeBrowserDraft(queryClient, fresh);
-    })
-    .catch(() => undefined);
-  return () => {
-    cancelled = true;
-  };
+  writeBrowserDraft(queryClient, markBrowserConfigDraftStale(current, savedRevision));
 }

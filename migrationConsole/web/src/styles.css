@@ -5323,6 +5323,12 @@ button.secondary-button:hover:not(:disabled) {
   width: 16px;
 }
 
+.saved-field-changes {
+  max-height: 20vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
 .config-problem button {
   margin-left: auto;
   border: 0;
