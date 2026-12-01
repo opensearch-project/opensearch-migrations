@@ -382,6 +382,9 @@ class Test0093SuccessiveBackfillFeatureInterplay(_SnapshotBackfill):
 
     def workflow_perform_migrations(self, timeout_seconds=3600):
         config = self._config()
+        metadata_gate = f"evaluatemetadata.{BASELINE}"
+        config["snapshotMigrationConfigs"][0]["backfill"]["metadataMigrationConfig"][
+            "skipEvaluateApproval"] = False
         config["kafkaClusterConfiguration"] = {"default": {"autoCreate": {
             "clusterSpecOverrides": {"kafka": {"config": {
                 "offsets.topic.replication.factor": 1,
@@ -405,6 +408,24 @@ class Test0093SuccessiveBackfillFeatureInterplay(_SnapshotBackfill):
             }},
         }
         self._submit(config)
+        self._wait(lambda: self._gate(name=metadata_gate), "metadata evaluation approval")
+        assert self._resource("snapshotmigration", BASELINE)["status"]["phase"] == "Pending"
+
+        # Exercise the override before completion permanently seals the SnapshotMigration.
+        target = config["targetClusters"]["target1"]
+        endpoint = target["endpoint"]
+        target["endpoint"] = endpoint.rstrip("/") if endpoint.endswith("/") else endpoint + "/"
+        self._submit(config)
+        gate = self._wait(lambda: self._gate("retry"), "change restriction retry")
+        assert "targetEndpoint" in gate.get("reason", ""), gate
+        resource_ref = f"snapshotmigration.{BASELINE}"
+        plain = subprocess.run(["workflow", "approve", "retry", resource_ref],
+                               text=True, capture_output=True, timeout=60)
+        assert plain.returncode != 0, plain.stdout
+        self._cli("approve", "retry", resource_ref, "--override-change-restrictions", "--yes")
+        self._wait(lambda: self._gate(name=metadata_gate), "metadata evaluation after override")
+        assert self._resource("snapshotmigration", BASELINE)["spec"]["targetEndpoint"] == target["endpoint"]
+        self._cli("approve", "step", metadata_gate)
         self._backfill_gate()
         first_child = self._assert_child()
         snapshot = self._resource("datasnapshot", "source1-backfill-1")
@@ -429,20 +450,6 @@ class Test0093SuccessiveBackfillFeatureInterplay(_SnapshotBackfill):
         self._submit()
         self._backfill_gate()
 
-        # A trailing slash keeps the same target but changes an Impossible SnapshotMigration field.
-        target = config["targetClusters"]["target1"]
-        endpoint = target["endpoint"]
-        target["endpoint"] = endpoint.rstrip("/") if endpoint.endswith("/") else endpoint + "/"
-        self._submit(config)
-        gate = self._wait(lambda: self._gate("retry"), "change restriction retry")
-        assert "targetEndpoint" in gate.get("reason", ""), gate
-        resource_ref = f"snapshotmigration.{BASELINE}"
-        plain = subprocess.run(["workflow", "approve", "retry", resource_ref],
-                               text=True, capture_output=True, timeout=60)
-        assert plain.returncode != 0, plain.stdout
-        self._cli("approve", "retry", resource_ref, "--override-change-restrictions", "--yes")
-        self._backfill_gate()
-        assert self._resource("snapshotmigration", BASELINE)["spec"]["targetEndpoint"] == target["endpoint"]
         self._verify_current_round()
         deployments = json.loads(self._command("kubectl", "get", "deployments", "-o", "json"))["items"]
         assert not any(owner.get("kind") == "TrafficReplay" for deployment in deployments
@@ -482,6 +489,7 @@ class Test0093SuccessiveBackfillFeatureInterplay(_SnapshotBackfill):
         }
         migration = config["snapshotMigrationConfigs"][0]
         round_options = migration.pop("backfill")
+        round_options["metadataMigrationConfig"]["skipEvaluateApproval"] = True
         round_options["documentBackfillConfig"]["skipApproval"] = True
         migration.update(snapshotSequence=["baseline", "next"], perSnapshotConfig={
             name: [{key: round_options[key] for key in ("metadataMigrationConfig", "documentBackfillConfig")}]
@@ -580,6 +588,8 @@ if run in json.loads(os.environ["CHECKPOINTS"]):
         self._apply({"apiVersion": "argoproj.io/v1alpha1", "kind": "WorkflowTemplate",
                      "metadata": {"name": self.scale_control}, "spec": {"templates": [noop]}})
         sequence = next(t for t in template["spec"]["templates"] if t["name"] == "runsnapshotsequence")
+        # Reduce CPU throttling during the manual 1000-round job.
+        sequence["container"]["resources"]["limits"]["cpu"] = "2"
         next(p for p in sequence["inputs"]["parameters"] if p["name"] == "roundTemplate")[
             "value"] = f"{self.scale_control}/noop"
         template["metadata"] = {"name": "full-migration"}
