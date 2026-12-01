@@ -1,12 +1,12 @@
 # ConfigEditor Anatomy
 
-`migrationConsole/web/src/features/configuration/ConfigEditor.tsx` is the React component
-that lets users edit the workflow configuration in the browser. At roughly 4,500 lines, it
-is the largest module in the web application. This document is a guided tour of the file
-for someone opening it with little prior context. It explains what each part of the file
-does, which behaviors the code is careful to protect, and where the file could be divided
-if someone wants to break it into smaller pieces. It describes the code as it exists
-today; it does not prescribe a particular way to split it.
+The configuration editor lets users edit the workflow configuration in the browser. It
+lives in `migrationConsole/web/src/features/configuration/`, with
+`ConfigEditor.tsx` (roughly 2,400 lines) as the component that ties the feature
+together. This document is a guided tour for someone opening the feature with little
+prior context. It explains what each module does, which behaviors the code is careful to
+protect, and where the remaining large component could be divided further. It describes
+the code as it exists today.
 
 ## Background
 
@@ -66,13 +66,13 @@ Code is referred to by function and variable name throughout, because names are 
 and easy to search for. Where line numbers appear, they are approximate and will drift as
 the file changes.
 
-## How the file is organized
+## How the feature is organized
 
-The file contains three distinct kinds of code, which appear in the following order.
+The feature is split across a few modules, each with one kind of code.
 
-### 1. Helper functions for the edit tree (roughly the first 800 lines)
+### 1. Helper functions for the edit tree (`editNodeTree.ts`)
 
-The top of the file holds about 40 ordinary functions. Each one takes nodes from the edit
+This module holds about 40 ordinary functions. Each one takes nodes from the edit
 model and computes something from them. They fall into a few groups:
 
 - **Navigating the tree**, for example finding a node by its ID (`findNode`), finding a
@@ -92,13 +92,13 @@ model and computes something from them. They fall into a few groups:
   example values (`hintExamples`).
 
 None of these functions use React, store any state, or have side effects. They simply
-take inputs and return results. That makes them the easiest and safest part of the file
-to move into a separate module.
+take inputs and return results. The module also holds the helpers that apply add and
+rename commands (`runAddCommand`, `nextCollectionIndex`).
 
-### 2. Editor components for individual fields (from `ScalarEditor` through `ConfigPropertyRow`)
+### 2. Editor components for individual fields (`editors/`)
 
-The middle of the file holds six React components. Five of them each edit one kind of
-value:
+The `editors/` directory holds six React components. `editors/valueEditors.tsx` has the
+five that each edit one kind of value:
 
 - `ScalarEditor` edits text and numbers;
 - `BooleanEditor` edits true/false settings;
@@ -110,23 +110,31 @@ value:
 - `StructuredEditor` edits an object or list field as JSON text, for fields whose
   contents the table does not break down into individual rows.
 
-The sixth, `ConfigPropertyRow`, is the largest at about 730 lines. It renders one complete
-row of the configuration table. It chooses the right editor for the row's field and
+The sixth, `editors/ConfigPropertyRow.tsx`, is the largest at about 780 lines. It renders
+one complete row of the configuration table. It chooses the right editor for the row's field and
 surrounds it with the field's documentation, its badges (such as "optional" or
 "changed"), information about where its value came from, and any validation messages.
 
 All six components receive everything they need from their parent through props,
 including a `commit` function to call when the user makes a change. None of them read or
-store the draft themselves. This keeps them independent of the rest of the file.
+store the draft themselves. This keeps them independent of the rest of the feature.
 
-### 3. The `ConfigEditor` component (from `export function ConfigEditor` to the end, about 2,350 lines)
+### 3. The draft session (`draftSession.ts`)
 
-The last and largest part of the file is the `ConfigEditor` component itself, which ties
-everything together. It manages the editing session: loading the draft, applying edits,
-saving, reverting, and leaving edit mode. It works out which part of the configuration is
-being edited and which rows to show. It runs the animations that make rows slide, appear,
-and disappear smoothly. It also renders the editor's dialogs. Most of the rest of this
-document describes this component.
+Every read and write of the draft in the query cache goes through this module: the
+shared `useBrowserDraft` query, the ordered commit queue, raw-YAML replacement, saving
+with the raced-edit replay, revert, discard, and the policy for configuration saved
+elsewhere. Because it is the only writer, the rules that protect unsaved edits are
+enforced in one place. The pure draft transitions it applies live in `browserDraft.ts`.
+
+### 4. The `ConfigEditor` component (`ConfigEditor.tsx`, about 2,400 lines)
+
+The `ConfigEditor` component ties everything together. It drives the editing session
+through `draftSession.ts` and keeps the presentation state around it: problem banners,
+the raw-YAML text field, dialogs, and which fields have uncommitted text. It works out
+which part of the configuration is being edited and which rows to show. It runs the
+animations that make rows slide, appear, and disappear smoothly. Most of the rest of
+this document describes this component and the session it drives.
 
 ## The editing session
 
@@ -143,8 +151,9 @@ The draft is never modified in place. Each kind of change, such as applying an e
 recording a successful save, reverting, or marking the draft as out of date, is a
 function in `browserDraft.ts` that takes the current draft and returns a new one. These
 functions do not use React or make network calls, so they can be tested on their own in
-`browserDraft.test.ts`. `ConfigEditor` handles the rest: it decides when each function
-should run and stores the result back in the cache.
+`browserDraft.test.ts`. `draftSession.ts` decides when each function runs and is the
+only module that stores results back in the cache; `ConfigEditor` calls it and keeps
+only presentation state.
 
 ### What the draft contains
 
@@ -183,9 +192,9 @@ browser warns the user before they close or reload the page.
 ### Applying edits in order
 
 Every edit to the structured configuration goes through a single function,
-`commit(operation)`. Instead of writing to the cache right away, `commit` places each edit
-in a queue. The queue is represented by `pendingCommit`, a ref that holds the promise for
-the edit currently being applied. Each new edit waits for the previous one to finish
+`commitDraftOperation` in `draftSession.ts` (the editor wraps it as `commit`). Instead
+of writing to the cache right away, it places each edit in a queue: module state holding
+the promise for the edit currently being applied. Each new edit waits for the previous one to finish
 before it starts, and it is skipped if the previous edit failed. This guarantees that
 edits are applied one at a time, in the order the user made them.
 
@@ -313,25 +322,22 @@ the code is most tightly coupled.
 
 ### The header buttons
 
-While the user is editing, the application header shows Save, Revert, Connectivity, Exit,
-and Submit buttons, but they do not all come from the same place.
+While the user is editing, the application header shows Connectivity, Revert, Save,
+Save and submit, and Exit editing buttons. All five are rendered by `ConfigEditor`.
+Because the header belongs to `App`, the editor uses a React *portal*, which lets a
+component render elements into a different part of the page than where the component
+itself sits. The editor renders the buttons into the header element that `App` passes to
+it as `globalActionsTarget`; that element is styled with `display: contents`, so the
+buttons lay out as if they were the header's own children.
 
-Save, Revert, and Connectivity are rendered by `ConfigEditor`. Because the header belongs
-to `App`, the editor uses a React *portal*, which lets a component render elements into a
-different part of the page than where the component itself sits. The editor renders these
-buttons into the header element that `App` passes to it as `globalActionsTarget`.
-
-Exit and Submit are rendered by `App`. When the user clicks one of them, `App` needs to run
-code inside the editor, so the editor registers its own handlers with `App` when it
-starts. It passes its exit handler to the `onExitReady` prop and its submit handler to
-the `onSubmitReady` prop, and `App` stores them in the refs `editExitRef` and
-`editSubmitRef`. When the user clicks Exit or Submit, `App` calls whichever handler is
-currently stored.
-
-Exit has to work no matter what state the editor is in. If no exit handler has been
-registered yet, `App` leaves edit mode on its own. Inside the editor, `close()` also
-leaves edit mode immediately if the draft never finished loading, because in that case
-there is nothing to save or discard.
+Exit has to work no matter what state the editor is in, so the editor renders the
+Save and submit and Exit buttons in all of its states, including while the draft is
+still loading and after loading has failed. Inside the editor, `close()` leaves edit
+mode immediately if the draft never finished loading, because in that case there is
+nothing to save or discard. One state remains where the editor cannot render anything:
+`ConfigEditor` is loaded lazily, so while its code is still downloading, `App`'s
+Suspense fallback portals a plain Exit button into the same header slot that leaves
+edit mode directly.
 
 ### Adding and renaming resources
 
@@ -342,19 +348,20 @@ So the editor gives `App` an object with `add` and `rename` methods through the
 `resourceAddRequest` and `resourceRenameRequest` refs. The editor reassigns these refs every
 time it renders, so the methods always work with the editor's current state.
 
-### Three places that write to the draft
+### One module writes to the draft
 
-Three separate pieces of code write to the draft in the query cache:
+`draftSession.ts` is the only module that writes the draft into the query cache. The
+code paths that need to change the draft all call it:
 
 - `ConfigEditor`, when the user commits edits, saves, reverts, or exits;
-- the "configuration-saved" event handler in `App`, when someone else saves; and
-- the draft query's own loading function (`queryFn`), when the draft is first loaded and
-  when it is deliberately reloaded.
+- the "configuration-saved" event handler in `App`, which delegates to
+  `acknowledgeExternalConfigurationSave`; and
+- the shared `useBrowserDraft` query, when the draft is first loaded and when it is
+  deliberately reloaded.
 
-Each of these must follow the rules in the previous section, and keeping three separate
-writers consistent with each other is the main reason this area needs care. A future
-restructuring should aim to route every write to the draft through a single module, so
-that the rules only need to be enforced in one place.
+Because every write goes through one module, the rules in the previous section are
+enforced in one place, and a new feature cannot bypass them without being visible in
+`draftSession.ts`.
 
 ### Showing draft changes in the resource tree
 
@@ -500,36 +507,27 @@ intact. Each rule is explained in more detail in the section linked after it.
    timer and release its claim on the row, or the row can be left in a half-removed
    state. See [Animations and visual continuity](#animations-and-visual-continuity).
 
-## Where the file could be divided
+## Where `ConfigEditor.tsx` could be divided further
 
-The following observations describe natural boundaries in the file for anyone who wants
-to split it into smaller modules. They are observations, not a plan.
+The following observations describe natural boundaries in the remaining component for
+anyone who wants to continue splitting it. They are observations, not a plan.
 
-- **The helper functions and field editors can move as they are.** The functions in the
-  first layer and the components in the second layer depend on `ConfigEditor` only through
-  the arguments and props they receive. They could be moved into separate files, such as
-  an `editNodeTree.ts` module and an `editors/` directory, without changing how they work.
-- **The editing session could become its own hook.** The code that applies edits, saves,
-  handles edits made during a save, reverts, and exits uses only the query cache,
-  `rawYamlDirty`, and `pendingCommit`. It could be moved into a custom React hook, for
-  example `useDraftSession`. That hook would also be the natural place to become the
-  single module that writes to the draft, as suggested in
-  [Three places that write to the draft](#three-places-that-write-to-the-draft).
 - **The animation code could become its own hook.** The animation refs only interact with
   the rest of the component through the list of rows and the row elements on the page.
   They could be moved into a hook such as `useRowAnimation`, which would expose a small set
   of functions: starting a row's exit animation (`beginRowExit`), cancelling it
   (`cancelRowExit`), preserving the scroll position (`retainScrollPosition`), and
-  registering each row's element.
+  registering each row's element. Note that the test environment cannot measure layout,
+  so this area has the least test coverage and changes to it need to be checked by hand
+  in a real browser.
 - **The scope and row calculations should move together.** These calculations have no
   side effects and could be tested on their own, but each step depends on the ones before
   it, so they would need to be moved as a single unit.
-- **The connection between `App` and the editor is the weakest point.** Passing handlers
-  back and forth through refs is the hardest part of the design to follow and the easiest
-  to break, because nothing in the type system ensures the handlers are registered when
-  they are needed. A restructuring should start by making the editing-session hook
-  available to both `App` and the editor directly, instead of passing handlers between
-  them.
+- **The add and rename controller still passes through refs.** Resource add and rename
+  requests reach the editor through an object registered via `onResourceAddsReady`,
+  backed by refs the editor reassigns on every render. The same approach that moved the
+  header buttons into the editor, or a session-level store, could retire this last
+  registration seam.
 
 ## Tests that protect this behavior
 

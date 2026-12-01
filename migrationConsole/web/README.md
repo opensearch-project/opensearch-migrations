@@ -84,12 +84,15 @@ configuration editor has its own deep reference,
 
 | Module | Responsibility | Key invariant / note |
 | --- | --- | --- |
-| `app/App.tsx` | Application shell: header, navigation state, SSE wiring, polling, dialog mounting, edit-session entry/exit | Holds the only SSE-driven writer of the draft cache; a dirty draft is never replaced, only marked stale. Large (~1,900 lines); `App.test.tsx` is the msw-backed integration suite |
+| `app/App.tsx` | Application shell: header, navigation state, SSE wiring, polling, dialog mounting, edit-session entry/exit | Delegates all draft-cache changes to `draftSession.ts`. Large (~1,850 lines); `App.test.tsx` is the msw-backed integration suite |
 | `api/client.ts` | Typed API client over the OpenAPI-generated schema; uniform error envelope (`ConfigApiError`) | `schema.generated.ts` is generated, not committed |
 | `api/eventSource.ts`, `useManageEvents.ts`, `useOperationEvents.ts` | Server-sent-event subscriptions for manage state and operations | Reconnection marks data stale rather than clearing it |
 | `components/` | `ModalDialog` (shared dialog scaffolding + focus management), `AppErrorBoundary` | New dialogs should use `ModalDialog`, not hand-rolled backdrops |
-| `features/configuration/ConfigEditor.tsx` | The edit session: draft orchestration, property table, editor dialogs | See the anatomy doc before changing; honor its invariants (commit queue, raced-save replay, no silent draft discard) |
-| `features/configuration/browserDraft.ts` | Pure draft transitions (create, apply operation, save-acknowledge, revert, mark stale) | The raced-save replay (`acknowledgeSavedBrowserConfigDraft`) preserves edits made during an in-flight save |
+| `features/configuration/ConfigEditor.tsx` | The editing workspace: scope selection, property table, row animation, header actions, editor dialogs | See the anatomy doc before changing; honor its invariants |
+| `features/configuration/draftSession.ts` | The draft session: the only module that reads or writes the draft in the query cache (shared query, commit queue, save with raced-edit replay, revert, remote-change policy) | New code must call this module instead of touching the cache; that is what upholds the no-silent-edit-loss rules |
+| `features/configuration/editNodeTree.ts` | Pure functions over `EditNode` trees: navigation, row projection, labels, validation flags, schema hints, add/rename command helpers | No React, no state; safe to unit test directly |
+| `features/configuration/editors/` | The per-value editor components (`valueEditors.tsx`) and the property-table row that composes them (`ConfigPropertyRow.tsx`) | Receive everything via props, including `commit`; never touch the draft cache |
+| `features/configuration/browserDraft.ts` | Pure draft transitions (create, apply operation, save-acknowledge, revert, mark stale), applied by `draftSession.ts` | The raced-save replay (`acknowledgeSavedBrowserConfigDraft`) preserves edits made during an in-flight save |
 | `features/configuration/editProjection.ts`, `resourceAdds.ts` | Overlay the local draft onto the observed resource graph while editing | Navigation identity is semantic keys, not array indices |
 | `features/configuration/connectivityChecks.tsx`, `environmentDiagnostics.ts`, `ValidityDashboard.tsx` | Async environment validation (k8s references; source/target/repository connectivity) | Results carry a config nonce; stale probe results never replace newer edits |
 | `features/configuration/ExternalResourceEditor.tsx` | ConfigMap/Secret/key/issuer pickers | Never displays Secret values |
