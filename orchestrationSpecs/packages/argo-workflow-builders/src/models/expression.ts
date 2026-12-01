@@ -431,6 +431,15 @@ export class FromParameterExpression<
     }
 }
 
+export class OptionalOutputExpression<T extends PlainObject> extends BaseExpression<T, "complicatedExpression"> {
+    constructor(
+        public readonly source: StepOutputSource | TaskOutputSource,
+        public readonly defaultValue: BaseExpression<T>
+    ) {
+        super("optional_output");
+    }
+}
+
 export class TaskDataExpression<T extends PlainObject> extends BaseExpression<T, "govaluate"> {
     constructor(public readonly taskType: TaskType, public readonly name: string, public readonly key: string) {
         super("task_data");
@@ -1064,6 +1073,14 @@ class ExprBuilder {
     }
 
     // Parameter functions
+    /** A skipped step or task has no outputs; resolve its default without referencing a missing member. */
+    optionalOutput<T extends PlainObject>(
+        output: FromParameterExpression<T, StepOutputSource | TaskOutputSource>,
+        defaultValue: AllowLiteralOrExpression<NoInfer<T>>
+    ): TemplateExpression<T> {
+        return new OptionalOutputExpression<T>(output.source, toExpression(defaultValue));
+    }
+
     taskData<T extends PlainObject>(
         taskType: TaskType,
         taskName: string,

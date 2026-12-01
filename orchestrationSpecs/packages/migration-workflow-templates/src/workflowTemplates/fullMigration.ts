@@ -680,7 +680,7 @@ export const FullMigration = WorkflowBuilder.create({
                 {when: c => ({templateExp: expr.and(
                     expr.and(expr.hasKey(config, "documentBackfillConfig"),
                         expr.not(expr.dig(config, ["documentBackfillConfig", "skipApproval"], false))),
-                    checksumNotDone(expr.ternary(isSequence, c.readCheckpoint.outputs.completedChecksum,
+                    checksumNotDone(expr.ternary(isSequence, expr.optionalOutput(c.readCheckpoint.outputs.completedChecksum, ""),
                         c.reconcileSnapshotMigrationResource.outputs.currentConfigChecksum), b.inputs.configChecksum)
                 )})}
             )
@@ -704,7 +704,7 @@ export const FullMigration = WorkflowBuilder.create({
                     sequenceCompletionChecksum: b.inputs.configChecksum,
                     checksumForReplayer: expr.dig(config, ["checksumForReplayer"], ""),
                 }), {when: c => ({templateExp: expr.and(isSequence,
-                    checksumNotDone(c.readCheckpoint.outputs.completedChecksum, b.inputs.configChecksum))})}
+                    checksumNotDone(expr.optionalOutput(c.readCheckpoint.outputs.completedChecksum, ""), b.inputs.configChecksum))})}
             )
         })
     )

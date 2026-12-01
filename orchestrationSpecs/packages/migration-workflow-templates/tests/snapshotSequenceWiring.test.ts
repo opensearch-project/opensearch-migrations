@@ -95,8 +95,11 @@ describe("successive snapshot workflow execution", () => {
         const checkpoint = getTemplate("readsnapshotsequencecheckpoint").resource;
         expect(checkpoint?.successCondition).toBe("status.documentBackfill.phase == Completed");
         expect(checkpoint?.failureCondition).toBe("status.documentBackfill.phase == CompletedWithErrors");
-        expect(getStep("runsinglesnapshotmigration", "approveBackfill").when)
-            .toContain("steps.readCheckpoint.outputs.parameters.completedChecksum");
+        for (const name of ["approveBackfill", "saveCheckpoint"]) {
+            const condition = getStep("runsinglesnapshotmigration", name).when;
+            expect(condition).toContain("sprig.dig('readCheckpoint', 'outputs', 'parameters', 'completedChecksum', '', steps)");
+            expect(condition).not.toContain("steps.readCheckpoint.outputs");
+        }
         expect(getTemplate("patchsnapshotsequencecheckpoint").resource?.manifest)
             .toContain("sequenceCompletionChecksum:");
         expect(getTemplate("patchsnapshotsequencecheckpoint").resource?.manifest)

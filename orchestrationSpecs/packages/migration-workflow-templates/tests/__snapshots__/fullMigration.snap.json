@@ -1759,7 +1759,7 @@
                 "template": "approvebackfill",
                 "name": "document-bulk-load"
               },
-              "when": "{{='documentBackfillConfig' in fromJSON(inputs.parameters.snapshotMigrationConfig) && !(sprig.dig('documentBackfillConfig', 'skipApproval', false, fromJSON(inputs.parameters.snapshotMigrationConfig))) && true && !((('sequenceName' in fromJSON(inputs.parameters.snapshotMigrationConfig)) ? (steps.readCheckpoint.outputs.parameters.completedChecksum) : (steps.reconcileSnapshotMigrationResource.outputs.parameters.currentConfigChecksum)) == inputs.parameters.configChecksum)}}",
+              "when": "{{='documentBackfillConfig' in fromJSON(inputs.parameters.snapshotMigrationConfig) && !(sprig.dig('documentBackfillConfig', 'skipApproval', false, fromJSON(inputs.parameters.snapshotMigrationConfig))) && true && !((('sequenceName' in fromJSON(inputs.parameters.snapshotMigrationConfig)) ? (sprig.dig('readCheckpoint', 'outputs', 'parameters', 'completedChecksum', '', steps)) : (steps.reconcileSnapshotMigrationResource.outputs.parameters.currentConfigChecksum)) == inputs.parameters.configChecksum)}}",
               "arguments": {
                 "parameters": [
                   {
@@ -1807,7 +1807,7 @@
                 "template": "patchsnapshotsequencecheckpoint",
                 "name": "resource-management"
               },
-              "when": "{{='sequenceName' in fromJSON(inputs.parameters.snapshotMigrationConfig) && true && !(steps.readCheckpoint.outputs.parameters.completedChecksum == inputs.parameters.configChecksum)}}",
+              "when": "{{='sequenceName' in fromJSON(inputs.parameters.snapshotMigrationConfig) && true && !(sprig.dig('readCheckpoint', 'outputs', 'parameters', 'completedChecksum', '', steps) == inputs.parameters.configChecksum)}}",
               "arguments": {
                 "parameters": [
                   {

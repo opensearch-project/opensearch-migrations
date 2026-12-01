@@ -2,9 +2,13 @@ import {expectTypeOf} from "expect-type";
 import {
     BaseExpression,
     expr,
+    FromParameterExpression,
     INTERNAL,
     makeDirectTypeProxy,
     makeParameterLoop,
+    StepOutputSource,
+    TaskOutputSource,
+    toArgoExpressionString,
     typeToken,
     UnquotedTypeWrapper,
     WorkflowBuilder,
@@ -12,6 +16,28 @@ import {
 } from '../../src';
 
 describe("expression type contracts", () => {
+    it("optional outputs preserve their types and avoid missing member references", () => {
+        const step = new FromParameterExpression<"ready" | "pending", StepOutputSource>({
+            kind: "steps_output", stepName: "checkpoint", parameterName: "state",
+        });
+        const state = expr.optionalOutput(step, "pending");
+        expectTypeOf(state._resultType).toEqualTypeOf<"ready" | "pending">();
+        expect(toArgoExpressionString(state)).toBe(
+            "{{=sprig.dig('checkpoint', 'outputs', 'parameters', 'state', 'pending', steps)}}");
+
+        const task = new FromParameterExpression<[string, number], TaskOutputSource>({
+            kind: "tasks_output", taskName: "checkpoint", parameterName: "position",
+        });
+        expectTypeOf(expr.optionalOutput(task, ["", 0])._resultType).toEqualTypeOf<[string, number]>();
+        expect(toArgoExpressionString(expr.optionalOutput(task, ["", 0]))).toBe(
+            "{{=sprig.dig('checkpoint', 'outputs', 'parameters', 'position', [\"\",0], tasks)}}");
+
+        // @ts-expect-error - defaults cannot widen the output type
+        expr.optionalOutput(step, "invalid");
+        // @ts-expect-error - only step/task outputs can be absent after skipping
+        expr.optionalOutput(expr.literal("value"), "");
+    });
+
     it("serialization preserves literal fields, tuple positions and mixed array element types", () => {
         type Payload = {
             enabled: true;

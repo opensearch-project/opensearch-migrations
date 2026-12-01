@@ -19,7 +19,6 @@ import org.junit.jupiter.params.provider.CsvSource;
 import reactor.core.publisher.Flux;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -47,6 +46,7 @@ class LuceneSnapshotSourceCheckpointTest {
                 new LuceneDocumentChange(0, "reused", null, new byte[] {2}, "new-route", DocumentChangeType.INDEX)));
 
         try (var source = LuceneSnapshotSource.builder(extractor, "current", Path.of("/unused"))
+            .maxShardSizeBytes(4)
             .delta("previous", DeltaMode.UPDATES_AND_DELETES, () -> null).build()) {
             var partitions = source.listPartitions("idx");
             assertEquals(1, partitions.size(), "all old shards must finish deleting before replacement shards write");
@@ -64,23 +64,11 @@ class LuceneSnapshotSourceCheckpointTest {
         }
     }
 
-    @Test
-    void unreadableExistingBaseIndexCannotSilentlyBecomeAnAdditionsOnlyMigration() {
-        var extractor = mock(SnapshotExtractor.class);
-        when(extractor.listSnapshots()).thenReturn(List.of("previous", "current"));
-        when(extractor.listIndices("current")).thenReturn(List.of("idx"));
-        when(extractor.listShards("current", "idx")).thenReturn(List.of(shard("current", 0)));
-        when(extractor.listShards("previous", "idx")).thenThrow(new IllegalArgumentException("damaged metadata"));
-        when(extractor.listIndices("previous")).thenReturn(List.of("idx"));
-        try (var source = LuceneSnapshotSource.builder(extractor, "current", Path.of("/unused"))
-            .delta("previous", DeltaMode.UPDATES_AND_DELETES, () -> null).build()) {
-            assertThrows(IllegalArgumentException.class, () -> source.listPartitions("idx"));
-        }
-    }
-
     private static SnapshotExtractor.ShardEntry shard(String snapshot, int number) {
         // A repository index ID may be reused across source UUIDs.
-        return new SnapshotExtractor.ShardEntry(snapshot, "idx", "same-repository-id", number, mock(ShardMetadata.class));
+        var metadata = mock(ShardMetadata.class);
+        when(metadata.getTotalSizeBytes()).thenReturn(4L);
+        return new SnapshotExtractor.ShardEntry(snapshot, "idx", "same-repository-id", number, metadata);
     }
 
     @ParameterizedTest

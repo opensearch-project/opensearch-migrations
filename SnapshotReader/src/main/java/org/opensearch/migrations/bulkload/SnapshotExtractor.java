@@ -10,7 +10,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.TreeSet;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
@@ -252,7 +251,7 @@ public class SnapshotExtractor {
         Supplier<IRfsContexts.IDeltaStreamContext> deltaContextFactory,
         Consumer<SnapshotDocumentCounts> snapshotCounts
     ) {
-        return readDeltaPair(currentShard, previousShard, deltaMode, workDir, deltaContextFactory, snapshotCounts, true);
+        return readDeltaPair(currentShard, previousShard, deltaMode, workDir, deltaContextFactory, snapshotCounts);
     }
 
     /** The snapshot repository's index ID is not the source index's incarnation UUID. */
@@ -266,8 +265,9 @@ public class SnapshotExtractor {
     }
 
     /**
-     * Diff a coordinated group of shards, completing every deletion before any addition.
-     * Readers are opened one shard pair at a time to preserve the worker's bounded disk usage.
+     * Diff shards of distinct source index incarnations, completing every deletion before any addition.
+     * The partition planner groups these shards because documents may move between shard numbers.
+     * No segments can be shared across incarnations, so each shard is diffed against an empty side.
      */
     public Flux<LuceneDocumentChange> readDeltaDocuments(
         List<ShardEntry> currentShards, List<ShardEntry> previousShards, DeltaMode deltaMode, Path workDir,
@@ -278,29 +278,27 @@ public class SnapshotExtractor {
             () -> Schedulers.newBoundedElastic(1, Schedulers.DEFAULT_BOUNDED_ELASTIC_QUEUESIZE,
                 "delta-initialization", 60, true),
             scheduler -> Flux.defer(() -> {
-                var current = new HashMap<Integer, ShardEntry>();
-                var previous = new HashMap<Integer, ShardEntry>();
-                currentShards.forEach(shard -> current.put(shard.shardId(), shard));
-                previousShards.forEach(shard -> previous.put(shard.shardId(), shard));
-                var shardNumbers = new TreeSet<Integer>(current.keySet());
-                shardNumbers.addAll(previous.keySet());
-                var counts = new HashMap<Integer, SnapshotDocumentCounts>();
-                var phases = switch (deltaMode) {
-                    case UPDATES_ONLY -> List.of(DeltaMode.UPDATES_ONLY);
-                    case DELETES_ONLY -> List.of(DeltaMode.DELETES_ONLY);
-                    case UPDATES_AND_DELETES -> List.of(DeltaMode.DELETES_ONLY, DeltaMode.UPDATES_ONLY);
+                var counts = new ArrayList<SnapshotDocumentCounts>();
+                Consumer<SnapshotDocumentCounts> collectCounts = snapshotCounts == null ? null : count -> {
+                    counts.add(count);
+                    if (counts.size() == currentShards.size()) {
+                        snapshotCounts.accept(new SnapshotDocumentCounts(
+                            counts.stream().mapToLong(SnapshotDocumentCounts::liveDocuments).sum(),
+                            counts.stream().mapToLong(SnapshotDocumentCounts::nestedDocuments).sum(),
+                            counts.stream().mapToLong(SnapshotDocumentCounts::tombstonedDocuments).sum()));
+                    }
                 };
-                return Flux.fromIterable(phases).concatMap(phase -> Flux.fromIterable(shardNumbers).concatMap(shard ->
-                    readDeltaPair(current.get(shard), previous.get(shard), phase, workDir, deltaContextFactory, count -> {
-                        counts.put(shard, count);
-                        if (snapshotCounts != null && counts.size() == current.size()) {
-                            snapshotCounts.accept(new SnapshotDocumentCounts(
-                                counts.values().stream().mapToLong(SnapshotDocumentCounts::liveDocuments).sum(),
-                                counts.values().stream().mapToLong(SnapshotDocumentCounts::nestedDocuments).sum(),
-                                counts.values().stream().mapToLong(SnapshotDocumentCounts::tombstonedDocuments).sum()));
-                        }
-                    }, phase == phases.getFirst()).subscribeOn(scheduler)));
-        }), Scheduler::dispose);
+                var deletions = deltaMode == DeltaMode.UPDATES_ONLY ? Flux.<LuceneDocumentChange>empty()
+                    : Flux.fromIterable(previousShards).concatMap(shard ->
+                        readDeltaPair(null, shard, deltaMode, workDir, deltaContextFactory, null).subscribeOn(scheduler));
+                // DELETES_ONLY still needs the current snapshot's document counts.
+                var additions = deltaMode == DeltaMode.DELETES_ONLY && snapshotCounts == null
+                    ? Flux.<LuceneDocumentChange>empty()
+                    : Flux.fromIterable(currentShards).concatMap(shard ->
+                        readDeltaPair(shard, null, deltaMode, workDir, deltaContextFactory, collectCounts)
+                            .subscribeOn(scheduler));
+                return Flux.concat(deletions, additions);
+            }), Scheduler::dispose);
     }
 
     private static Set<ShardFileInfo> compatibleFiles(ShardEntry previous, ShardEntry current) {
@@ -331,18 +329,15 @@ public class SnapshotExtractor {
 
     private Flux<LuceneDocumentChange> readDeltaPair(
         ShardEntry currentShard, ShardEntry previousShard, DeltaMode deltaMode, Path workDir,
-        Supplier<IRfsContexts.IDeltaStreamContext> deltaContextFactory, Consumer<SnapshotDocumentCounts> snapshotCounts,
-        boolean recordSegments
+        Supplier<IRfsContexts.IDeltaStreamContext> deltaContextFactory, Consumer<SnapshotDocumentCounts> snapshotCounts
     ) {
         return Flux.using(() -> {
             var opened = new ArrayList<DeltaLuceneReader.ShardReader>();
             var directory = Files.createTempDirectory(Files.createDirectories(workDir), "delta-");
             var resource = new DeltaReaders(directory, opened, new ArrayList<>());
             try {
-                // Shared immutable files can be unpacked once, but reused names across incarnations cannot.
+                // Share immutable files only when every logical filename identifies the same repository blob.
                 var sharedFiles = previousShard != null && currentShard != null
-                    && getIndexUuid(previousShard.snapshotName(), previousShard.indexName())
-                        .equals(getIndexUuid(currentShard.snapshotName(), currentShard.indexName()))
                     ? compatibleFiles(previousShard, currentShard) : null;
                 if (previousShard != null) {
                     resource.sourceShards().add(previousShard);
@@ -369,18 +364,15 @@ public class SnapshotExtractor {
             }
         }, resource -> {
             var opened = resource.shards();
-            var previous = previousShard == null ? List.<DeltaLuceneReader.ShardReader>of() : List.of(opened.get(0));
-            var current = currentShard == null ? List.<DeltaLuceneReader.ShardReader>of()
-                : List.of(opened.get(opened.size() - 1));
+            var previous = previousShard == null ? null : opened.get(0);
+            var current = currentShard == null ? null : opened.get(opened.size() - 1);
             DeltaLuceneReader.DeltaResult delta;
             try (var context = deltaContextFactory.get()) {
                 delta = DeltaLuceneReader.readDeltaDocsByLeavesFromStartingPosition(previous, current, 0, context,
-                    deltaMode, recordSegments, previousShard == null || currentShard == null ? java.util.Set.of()
+                    deltaMode, previousShard == null || currentShard == null ? Set.of()
                         : DeltaLuceneReader.sharedLegacySegments(previousShard.metadata(), currentShard.metadata()));
             }
-            var deletes = deltaMode == DeltaMode.UPDATES_ONLY ? Flux.<LuceneDocumentChange>empty() : delta.deletions;
-            var additions = deltaMode == DeltaMode.DELETES_ONLY ? Flux.<LuceneDocumentChange>empty() : delta.additions;
-            return Flux.concat(deletes, additions);
+            return Flux.concat(delta.deletions, delta.additions);
         }, this::closeDeltaReaders);
     }
 

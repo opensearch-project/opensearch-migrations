@@ -84,13 +84,15 @@ public class DeltaLuceneReader {
     private DeltaLuceneReader() {}
 
     /** Segment names are local to one shard of one source index incarnation. */
+    @SuppressWarnings({"java:S100", "java:S1186"})
     public record ShardReader(String indexUuid, int shardNumber, LuceneDirectoryReader reader) {}
 
-    private record SegmentKey(String indexUuid, int shardNumber, String segmentName) {}
+    @SuppressWarnings({"java:S100", "java:S1172", "java:S1186"})
+    private record SegmentIdentity(String indexUuid, int shardNumber, String segmentName) {}
 
-    private static final Comparator<SegmentKey> SEGMENT_ORDER = Comparator.comparing(SegmentKey::indexUuid)
-        .thenComparingInt(SegmentKey::shardNumber)
-        .thenComparing(SegmentKey::segmentName);
+    private static final Comparator<SegmentIdentity> SEGMENT_ORDER = Comparator.comparing(SegmentIdentity::indexUuid)
+        .thenComparingInt(SegmentIdentity::shardNumber)
+        .thenComparing(SegmentIdentity::segmentName);
 
     /**
      * Container class for delta results containing both additions and deletions
@@ -116,8 +118,7 @@ public class DeltaLuceneReader {
         IRfsContexts.IDeltaStreamContext deltaContext
     ) {
         return readDeltaDocsByLeavesFromStartingPosition(
-            List.of(new ShardReader("", 0, previousReader)),
-            List.of(new ShardReader("", 0, currentReader)), startDocId, deltaContext);
+            previousReader, currentReader, startDocId, deltaContext, Set.of());
     }
 
     public static DeltaResult readDeltaDocsByLeavesFromStartingPosition(
@@ -125,44 +126,21 @@ public class DeltaLuceneReader {
         IRfsContexts.IDeltaStreamContext deltaContext, Set<String> sharedLegacySegments
     ) {
         return readDeltaDocsByLeavesFromStartingPosition(
-            List.of(new ShardReader("", 0, previousReader)), List.of(new ShardReader("", 0, currentReader)),
-            startDocId, deltaContext, DeltaMode.UPDATES_AND_DELETES, true, sharedLegacySegments);
+            new ShardReader("", 0, previousReader), new ShardReader("", 0, currentReader),
+            startDocId, deltaContext, DeltaMode.UPDATES_AND_DELETES, sharedLegacySegments);
     }
 
     public static DeltaResult readDeltaDocsByLeavesFromStartingPosition(
-        List<ShardReader> previousReaders,
-        List<ShardReader> currentReaders,
-        int startDocId,
-        IRfsContexts.IDeltaStreamContext deltaContext
-    ) {
-        return readDeltaDocsByLeavesFromStartingPosition(previousReaders, currentReaders, startDocId, deltaContext,
-            DeltaMode.UPDATES_AND_DELETES, true);
-    }
-
-    public static DeltaResult readDeltaDocsByLeavesFromStartingPosition(
-        List<ShardReader> previousReaders,
-        List<ShardReader> currentReaders,
-        int startDocId,
-        IRfsContexts.IDeltaStreamContext deltaContext,
-        DeltaMode mode,
-        boolean recordSegments
-    ) {
-        return readDeltaDocsByLeavesFromStartingPosition(previousReaders, currentReaders, startDocId, deltaContext,
-            mode, recordSegments, Set.of());
-    }
-
-    public static DeltaResult readDeltaDocsByLeavesFromStartingPosition(
-        List<ShardReader> previousReaders, List<ShardReader> currentReaders, int startDocId,
-        IRfsContexts.IDeltaStreamContext deltaContext, DeltaMode mode, boolean recordSegments,
-        Set<String> sharedLegacySegments
+        ShardReader previousReader, ShardReader currentReader, int startDocId,
+        IRfsContexts.IDeltaStreamContext deltaContext, DeltaMode mode, Set<String> sharedLegacySegments
     ) {
         log.atInfo()
             .setMessage("Starting delta backfill from position {}")
             .addArgument(startDocId)
             .log();
 
-        var previousSegmentToLeafReader = indexSegments(previousReaders, "previous", sharedLegacySegments);
-        var currentSegmentToLeafReader = indexSegments(currentReaders, "current", sharedLegacySegments);
+        var previousSegmentToLeafReader = indexSegments(previousReader, "previous", sharedLegacySegments);
+        var currentSegmentToLeafReader = indexSegments(currentReader, "current", sharedLegacySegments);
 
         log.atInfo()
             .setMessage("Found {} segments in previous and {} segments in current")
@@ -172,9 +150,7 @@ public class DeltaLuceneReader {
 
         // Record total segments seen
         long totalSegmentsSeen = (long) previousSegmentToLeafReader.size() + currentSegmentToLeafReader.size();
-        if (recordSegments) {
-            deltaContext.recordSegmentsSeen(totalSegmentsSeen);
-        }
+        deltaContext.recordSegmentsSeen(totalSegmentsSeen);
 
         log.atInfo()
             .setMessage("Calculating remove and add docs in snapshot")
@@ -267,21 +243,19 @@ public class DeltaLuceneReader {
         return reader.getSegmentName() + ":" + (sharedLegacySegments.contains(reader.getSegmentName()) ? "shared" : snapshot);
     }
 
-    private static TreeMap<SegmentKey, LuceneLeafReader> indexSegments(List<ShardReader> shards, String snapshot, Set<String> sharedLegacySegments) {
-        var segments = new TreeMap<SegmentKey, LuceneLeafReader>(SEGMENT_ORDER);
-        for (var shard : shards) {
+    private static TreeMap<SegmentIdentity, LuceneLeafReader> indexSegments(ShardReader shard, String snapshot, Set<String> sharedLegacySegments) {
+        var segments = new TreeMap<SegmentIdentity, LuceneLeafReader>(SEGMENT_ORDER);
+        if (shard != null) {
             for (var leaf : shard.reader().leaves()) {
-                var key = new SegmentKey(shard.indexUuid(), shard.shardNumber(), segmentKey(leaf.reader(), snapshot, sharedLegacySegments));
-                if (segments.putIfAbsent(key, leaf.reader()) != null) {
-                    throw new IllegalArgumentException("Duplicate snapshot segment identity: " + key);
-                }
+                var key = new SegmentIdentity(shard.indexUuid(), shard.shardNumber(), segmentKey(leaf.reader(), snapshot, sharedLegacySegments));
+                segments.put(key, leaf.reader());
             }
         }
         return segments;
     }
 
-    private static List<ReaderAndBase> getAdditionsBetweenSnapshot(TreeMap<SegmentKey, LuceneLeafReader>
-      previousSegmentReaderMap, TreeMap<SegmentKey, LuceneLeafReader> currentSegmentReaderMap, int startingOffset) {
+    private static List<ReaderAndBase> getAdditionsBetweenSnapshot(TreeMap<SegmentIdentity, LuceneLeafReader>
+      previousSegmentReaderMap, TreeMap<SegmentIdentity, LuceneLeafReader> currentSegmentReaderMap, int startingOffset) {
         var previousSnapshotSegmentReaderKeys = new TreeSet<>(SEGMENT_ORDER);
         previousSnapshotSegmentReaderKeys.addAll(previousSegmentReaderMap.keySet());
         var currentSnapshotSegmentReaderKeys = new TreeSet<>(SEGMENT_ORDER);

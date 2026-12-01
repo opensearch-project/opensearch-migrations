@@ -13,6 +13,7 @@ import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 import org.opensearch.migrations.bulkload.SnapshotExtractor;
 import org.opensearch.migrations.bulkload.common.DeltaMode;
@@ -61,6 +62,7 @@ public class LuceneSnapshotSource implements DocumentSource {
     private final Set<String> loadedCollections = new HashSet<>();
     private final Map<EsShardPartition, DeltaShardGroup> deltaShardGroups = new HashMap<>();
 
+    @SuppressWarnings({"java:S100", "java:S1172", "java:S1186"})
     private record DeltaShardGroup(
         List<SnapshotExtractor.ShardEntry> current, List<SnapshotExtractor.ShardEntry> previous
     ) {}
@@ -261,16 +263,9 @@ public class LuceneSnapshotSource implements DocumentSource {
         var previousEntry = isDeltaMode() ? resolveShardEntry(esPartition, previousShardEntryCache) : null;
         var group = deltaShardGroups.get(esPartition);
         if (group != null) {
-            if (maxShardSizeBytes > 0) {
-                var sizes = new HashMap<Integer, Long>();
-                java.util.stream.Stream.concat(group.previous().stream(), group.current().stream())
-                    .forEach(shard -> sizes.merge(shard.shardId(), shard.metadata().getTotalSizeBytes(), Long::sum));
-                for (var size : sizes.values()) {
-                    if (size > maxShardSizeBytes) {
-                        return Flux.error(new ShardTooLargeException(partition, size, maxShardSizeBytes));
-                    }
-                }
-            }
+            // Distinct incarnations have disjoint segments; only one shard is unpacked at a time.
+            validateShardSize(partition, Stream.concat(group.previous().stream(), group.current().stream())
+                .mapToLong(shard -> shard.metadata().getTotalSizeBytes()).max().orElse(0));
             return withStreamPositions(extractor.readDeltaDocuments(group.current(), group.previous(), deltaMode,
                 workDir, deltaContextFactory, count -> snapshotCounts.put(partition, count)), startingPosition);
         }
@@ -279,19 +274,20 @@ public class LuceneSnapshotSource implements DocumentSource {
         }
 
         // Bound the combined shard size even when the two snapshots can share files.
-        if (maxShardSizeBytes > 0) {
-            long shardSize = (entry == null ? 0 : entry.metadata().getTotalSizeBytes())
-                + (previousEntry == null ? 0 : previousEntry.metadata().getTotalSizeBytes());
-            if (shardSize > maxShardSizeBytes) {
-                return Flux.error(new ShardTooLargeException(partition, shardSize, maxShardSizeBytes));
-            }
-        }
+        validateShardSize(partition, (entry == null ? 0 : entry.metadata().getTotalSizeBytes())
+            + (previousEntry == null ? 0 : previousEntry.metadata().getTotalSizeBytes()));
 
         if (isDeltaMode()) {
             return readDeltaDocuments(entry, previousEntry, partition, startingPosition);
         }
 
         return readRegularDocuments(entry, partition, startingPosition);
+    }
+
+    private void validateShardSize(Partition partition, long size) {
+        if (maxShardSizeBytes > 0 && size > maxShardSizeBytes) {
+            throw new ShardTooLargeException(partition, size, maxShardSizeBytes);
+        }
     }
 
     private Flux<Document> readDeltaDocuments(

@@ -383,6 +383,13 @@ class Test0093SuccessiveBackfillFeatureInterplay(_SnapshotBackfill):
     def workflow_perform_migrations(self, timeout_seconds=3600):
         config = self._config()
         config["kafkaClusterConfiguration"] = {"default": {"autoCreate": {
+            "clusterSpecOverrides": {"kafka": {"config": {
+                "offsets.topic.replication.factor": 1,
+                "transaction.state.log.replication.factor": 1,
+                "transaction.state.log.min.isr": 1,
+                "default.replication.factor": 1,
+                "min.insync.replicas": 1,
+            }}},
             "nodePoolSpecOverrides": {"replicas": 1},
             "topicSpecOverrides": {"partitions": 2, "replicas": 1},
         }}}
@@ -457,7 +464,7 @@ class Test0093SuccessiveBackfillFeatureInterplay(_SnapshotBackfill):
         self.expected[self.index_name]["captured"] = captured
         self._wait(lambda: self._target_documents(self.index_name).get("captured", (None,))[0] == captured,
                    "captured document replayed after early stop")
-        assert self._resource("trafficreplay", "replay1")["status"]["phase"] == "Ready"
+        assert self._resource("trafficreplay", "capture-proxy-target1-replay1")["status"]["phase"] == "Ready"
 
         # Reset the completed chain, then use the retained snapshot as an external baseline.
         self._cli("reset", "--all", "--include-proxies", "--delete-storage", timeout=600)

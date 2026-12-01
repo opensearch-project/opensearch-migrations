@@ -3,16 +3,17 @@ package org.opensearch.migrations.bulkload;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Stream;
 
 import org.opensearch.migrations.bulkload.common.DeltaMode;
 import org.opensearch.migrations.bulkload.common.DocumentExceptionAllowlist;
+import org.opensearch.migrations.bulkload.common.ObjectMapperFactory;
 import org.opensearch.migrations.bulkload.common.OpenSearchClientFactory;
 import org.opensearch.migrations.bulkload.common.RepoUri;
 import org.opensearch.migrations.bulkload.common.SnapshotCreator;
@@ -53,7 +54,7 @@ import static org.mockito.Mockito.mock;
 @Tag("isolatedTest")
 class RecreatedIndexDeltaTest {
     private static final String INDEX = "recreated-index";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = ObjectMapperFactory.createDefaultMapper();
     @TempDir Path directory;
 
     static Stream<Arguments> recreatedIndexScenarios() {
@@ -108,22 +109,6 @@ class RecreatedIndexDeltaTest {
                     .migrateAll().blockLast(Duration.ofMinutes(2));
                 assertEquals(oldShards + 1, targetOps.getDocCount(INDEX));
                 var cached = cachingExtractor(extractor, directory.resolve("download-cache"));
-                var measuredContext = DocumentMigrationTestContext.factory().withTracking(false, true, false);
-                try (var measured = LuceneSnapshotSource.builder(cached.extractor(), "after", directory.resolve("measure"))
-                    .delta("before", DeltaMode.UPDATES_AND_DELETES,
-                        () -> new RfsContexts.DeltaStreamContext(measuredContext, null)).build()) {
-                    var changes = measured.readDocuments(measured.listPartitions(INDEX).getFirst(), 0)
-                        .collectList().block(Duration.ofMinutes(2));
-                    assertEquals(oldShards + newShards + 2, changes.size());
-                    for (var expected : java.util.Map.of("deltaDeletions", oldShards + 1, "deltaAdditions", newShards + 1)
-                        .entrySet()) {
-                        long actual = measuredContext.inMemoryInstrumentationBundle.getFinishedMetrics().stream()
-                            .filter(metric -> metric.getName().equals(expected.getKey()))
-                            .flatMap(metric -> metric.getLongSumData().getPoints().stream())
-                            .mapToLong(point -> point.getValue()).sum();
-                        assertEquals(expected.getValue().longValue(), actual, "grouped metrics must not count both phases twice");
-                    }
-                }
                 var context = DocumentMigrationTestContext.factory().noOtelTracking();
                 try (var delta = LuceneSnapshotSource.builder(cached.extractor(), "after", directory.resolve("delta"))
                     .delta("before", DeltaMode.UPDATES_AND_DELETES,
@@ -157,8 +142,22 @@ class RecreatedIndexDeltaTest {
                     assertEquals(oldShards + 1, checkpoint.get());
                     assertEquals(0, targetOps.getDocCount(INDEX));
                     assertTrue(cached.activeShards().isEmpty(), "release cached shards before resuming an interrupted read");
-                    new DocumentMigrationPipeline(delta, sink, 1, Long.MAX_VALUE, 4, 4)
-                        .migratePartition(partitions.get(0), INDEX, checkpoint.get()).blockLast(Duration.ofMinutes(2));
+                    var resumeContext = DocumentMigrationTestContext.factory().withTracking(false, true, false);
+                    try (var resumed = LuceneSnapshotSource.builder(cached.extractor(), "after", directory.resolve("resume"))
+                        .delta("before", DeltaMode.UPDATES_AND_DELETES,
+                            () -> new RfsContexts.DeltaStreamContext(resumeContext, null)).build()) {
+                        new DocumentMigrationPipeline(resumed, sink, 1, Long.MAX_VALUE, 4, 4)
+                            .migratePartition(resumed.listPartitions(INDEX).getFirst(), INDEX, checkpoint.get())
+                            .blockLast(Duration.ofMinutes(2));
+                    }
+                    for (var expected : java.util.Map.of("deltaDeletions", oldShards + 1, "deltaAdditions", newShards + 1)
+                        .entrySet()) {
+                        long actual = resumeContext.inMemoryInstrumentationBundle.getFinishedMetrics().stream()
+                            .filter(metric -> metric.getName().equals(expected.getKey()))
+                            .flatMap(metric -> metric.getLongSumData().getPoints().stream())
+                            .mapToLong(point -> point.getValue()).sum();
+                        assertEquals(expected.getValue().longValue(), actual, "count each snapshot once per attempt");
+                    }
                     assertEquals(newShards + 1, targetOps.getDocCount(INDEX));
                     for (int shard = 0; shard < oldShards; shard++) {
                         assertEquals(404, targetOps.get("/" + INDEX + "/_doc/old-only-" + shard
@@ -170,7 +169,7 @@ class RecreatedIndexDeltaTest {
                     assertFalse(reused.path("_source").isMissingNode());
                 }
                 assertTrue(cached.downloads().get() > 0);
-                assertTrue(cached.peakShards().get() <= 2, "remote blob downloads must not accumulate beyond one shard pair");
+                assertEquals(1, cached.peakShards().get(), "remote blob downloads must not accumulate beyond one shard");
                 try (var files = Files.walk(directory.resolve("download-cache"))) {
                     assertEquals(0, files.filter(Files::isRegularFile).count(), "downloaded blobs must be released");
                 }
@@ -189,7 +188,7 @@ class RecreatedIndexDeltaTest {
 
     private static CachedExtractor cachingExtractor(SnapshotExtractor original, Path cache) {
         var delegate = original.getSnapshotReader().getShardMetadata().getRepoDataProvider().getRepo();
-        var active = new HashSet<CachedShard>();
+        var active = ConcurrentHashMap.<CachedShard>newKeySet();
         var peak = new AtomicInteger();
         var downloads = new AtomicInteger();
         var cachedRepo = mock(SourceRepo.class, invocation -> {

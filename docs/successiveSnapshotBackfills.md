@@ -76,8 +76,9 @@ and re-added. A deleted and recreated index has a new source UUID: RFS treats it
 old segments as deletions and its new segments as additions through the same diff.
 One coordinated work item completes all old-shard deletions before writing any
 replacement document, including when the recreated index has a different shard
-count. The target index and its metadata remain in place. Checkpoints resume the
-ordered stream after interruption.
+count. RFS keeps the target index and its metadata. One worker processes the recreated
+index one shard at a time, releasing files between shards. Resume rereads the ordered
+stream and skips changes through the checkpoint.
 
 Moving a document ID between shards via custom routing within the same index
 UUID requires a fresh full backfill. A shard-count change without a new source

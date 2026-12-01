@@ -2,7 +2,9 @@ package org.opensearch.migrations.bulkload.delta;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Set;
 
+import org.opensearch.migrations.bulkload.common.DeltaMode;
 import org.opensearch.migrations.bulkload.common.DocumentChangeType;
 import org.opensearch.migrations.bulkload.lucene.LuceneDirectoryReader;
 import org.opensearch.migrations.bulkload.lucene.LuceneDocument;
@@ -12,6 +14,8 @@ import org.opensearch.migrations.bulkload.lucene.LuceneLeafReaderContext;
 import org.opensearch.migrations.bulkload.tracing.IRfsContexts;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import reactor.core.publisher.Flux;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -21,13 +25,15 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class DeltaLuceneReaderIdentityTest {
-    @Test
-    void recreatedIndexAndDifferentShardsMayAllReuseTheSameSegmentName() throws Exception {
-        var previous = List.of(shard("old-uuid", 0, "old-only", "reused"));
-        var current = List.of(shard("new-uuid", 0, "new-only"), shard("new-uuid", 1, "reused"));
+    @ParameterizedTest
+    @CsvSource({"new-uuid, 0", "old-uuid, 1"})
+    void differentIndexOrShardCanReuseTheSameSegment(String currentUuid, int currentShard) throws Exception {
+        var previous = shard("old-uuid", 0, "old-only", "reused");
+        var current = shard(currentUuid, currentShard, "new-only", "reused");
         var context = mock(IRfsContexts.IDeltaStreamContext.class);
 
-        var delta = DeltaLuceneReader.readDeltaDocsByLeavesFromStartingPosition(previous, current, 0, context);
+        var delta = DeltaLuceneReader.readDeltaDocsByLeavesFromStartingPosition(
+            previous, current, 0, context, DeltaMode.UPDATES_AND_DELETES, Set.of());
         var changes = Flux.concat(delta.deletions, delta.additions).collectList().block();
 
         assertEquals(List.of("old-only", "reused", "new-only", "reused"),
@@ -41,11 +47,12 @@ class DeltaLuceneReaderIdentityTest {
 
     @Test
     void unchangedIndexShardAndSegmentStillUseTheOrdinaryDelta() throws Exception {
-        var previous = List.of(shard("same-uuid", 0, "unchanged"));
-        var current = List.of(shard("same-uuid", 0, "unchanged"));
+        var previous = shard("same-uuid", 0, "unchanged");
+        var current = shard("same-uuid", 0, "unchanged");
         var context = mock(IRfsContexts.IDeltaStreamContext.class);
 
-        var delta = DeltaLuceneReader.readDeltaDocsByLeavesFromStartingPosition(previous, current, 0, context);
+        var delta = DeltaLuceneReader.readDeltaDocsByLeavesFromStartingPosition(
+            previous, current, 0, context, DeltaMode.UPDATES_AND_DELETES, Set.of());
 
         assertEquals(List.of(), Flux.concat(delta.deletions, delta.additions).collectList().block());
         verify(context).recordDeltaDeletions(0);

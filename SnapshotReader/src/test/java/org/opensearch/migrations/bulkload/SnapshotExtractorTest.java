@@ -3,6 +3,7 @@ package org.opensearch.migrations.bulkload;
 import java.util.List;
 
 import org.opensearch.migrations.Version;
+import org.opensearch.migrations.bulkload.common.ObjectMapperFactory;
 import org.opensearch.migrations.bulkload.common.SnapshotRepo;
 import org.opensearch.migrations.bulkload.common.SourceRepo;
 import org.opensearch.migrations.bulkload.models.IndexMetadata;
@@ -47,7 +48,7 @@ class SnapshotExtractorTest {
         var extractor = createExtractor();
         var previous = mock(IndexMetadata.class);
         var current = mock(IndexMetadata.class);
-        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var mapper = ObjectMapperFactory.createDefaultMapper();
         when(previous.getSettings()).thenReturn(flatSettings ? mapper.createObjectNode().put("index.uuid", "old-uuid")
             : mapper.createObjectNode().set("index", mapper.createObjectNode().put("uuid", "old-uuid")));
         when(current.getSettings()).thenReturn(flatSettings ? mapper.createObjectNode().put("index.uuid", "new-uuid")
