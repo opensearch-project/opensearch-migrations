@@ -806,7 +806,7 @@ class TestWorkflowCLICommands:
     @patch('console_link.workflow.commands.approve._gather_gates')
     @patch('console_link.workflow.commands.approve.load_k8s_config')
     def test_approve_retry_blocks_when_resource_exists(
-        self, mock_k8s, mock_gather, mock_approve, mock_workflow
+        self, mock_k8s, mock_gather, mock_approve, mock_exists
     ):
         runner = CliRunner()
         mock_gather.return_value = [
@@ -819,7 +819,7 @@ class TestWorkflowCLICommands:
                 }
             )
         ]
-        mock_workflow.return_value = {'metadata': {'name': 'migration-workflow'}}  # resource still present → block
+        mock_exists.return_value = True  # resource still present → block
 
         result = runner.invoke(
             workflow_cli,
@@ -835,7 +835,7 @@ class TestWorkflowCLICommands:
     @patch('console_link.workflow.commands.approve._gather_gates')
     @patch('console_link.workflow.commands.approve.load_k8s_config')
     def test_approve_retry_approves_when_resource_gone(
-        self, mock_k8s, mock_gather, mock_approve, mock_workflow
+        self, mock_k8s, mock_gather, mock_approve, mock_exists
     ):
         runner = CliRunner()
         mock_gather.return_value = [
@@ -848,7 +848,7 @@ class TestWorkflowCLICommands:
                 }
             )
         ]
-        mock_workflow.return_value = None  # resource absent → allow
+        mock_exists.return_value = False  # resource absent → allow
         mock_approve.return_value = True
 
         result = runner.invoke(
