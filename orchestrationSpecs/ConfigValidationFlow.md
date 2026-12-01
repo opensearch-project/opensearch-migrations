@@ -190,12 +190,12 @@ Measured against a local kind cluster:
 | 111 | 11.37 s | 0.66 s |
 
 These measurements cover admission preflight, not initialization or mutation.
-The safety check remains part of every submit even though its cost is now a
-small fraction of the complete submission preparation path.
+The safety check runs on every submit; its cost is a small fraction of the
+complete submission preparation path.
 
 `packages/config-processor/src/submissionPreflight.ts` owns the report contract,
 Kubernetes classification, and projected-policy fallback. The submission shell
-script owns prepare/commit. Python Click, FastAPI, and Textual code adapts the
+script owns prepare/commit. Python Click and FastAPI code adapts the
 report and coordinates replacement of the existing Argo Workflow; it does not
 reimplement policy semantics.
 

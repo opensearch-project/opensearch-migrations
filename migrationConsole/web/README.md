@@ -75,6 +75,34 @@ workflow manage --web \
 
 The image's staged application does not need `--web-static-dir`.
 
+## Module map
+
+Where behavior lives in `src/`. Architecture background:
+[`docs/manageWebApplicationDesign.md`](../../docs/manageWebApplicationDesign.md); the
+configuration editor has its own deep reference,
+[`docs/manageWebConfigEditorAnatomy.md`](../../docs/manageWebConfigEditorAnatomy.md).
+
+| Module | Responsibility | Key invariant / note |
+| --- | --- | --- |
+| `app/App.tsx` | Application shell: header, navigation state, SSE wiring, polling, dialog mounting, edit-session entry/exit | Holds the only SSE-driven writer of the draft cache; a dirty draft is never replaced, only marked stale. Large (~1,900 lines); `App.test.tsx` is the msw-backed integration suite |
+| `api/client.ts` | Typed API client over the OpenAPI-generated schema; uniform error envelope (`ConfigApiError`) | `schema.generated.ts` is generated, not committed |
+| `api/eventSource.ts`, `useManageEvents.ts`, `useOperationEvents.ts` | Server-sent-event subscriptions for manage state and operations | Reconnection marks data stale rather than clearing it |
+| `components/` | `ModalDialog` (shared dialog scaffolding + focus management), `AppErrorBoundary` | New dialogs should use `ModalDialog`, not hand-rolled backdrops |
+| `features/configuration/ConfigEditor.tsx` | The edit session: draft orchestration, property table, editor dialogs | See the anatomy doc before changing; honor its invariants (commit queue, raced-save replay, no silent draft discard) |
+| `features/configuration/browserDraft.ts` | Pure draft transitions (create, apply operation, save-acknowledge, revert, mark stale) | The raced-save replay (`acknowledgeSavedBrowserConfigDraft`) preserves edits made during an in-flight save |
+| `features/configuration/editProjection.ts`, `resourceAdds.ts` | Overlay the local draft onto the observed resource graph while editing | Navigation identity is semantic keys, not array indices |
+| `features/configuration/connectivityChecks.tsx`, `environmentDiagnostics.ts`, `ValidityDashboard.tsx` | Async environment validation (k8s references; source/target/repository connectivity) | Results carry a config nonce; stale probe results never replace newer edits |
+| `features/configuration/ExternalResourceEditor.tsx` | ConfigMap/Secret/key/issuer pickers | Never displays Secret values |
+| `features/tree/` | Resource tree: `resourceView.ts` (projection), `treeLayout.ts`, `ResourceTree.tsx` (rendering, keyboard model, inline add/rename) | Manual collapses survive polls; newly added resources still auto-reveal |
+| `features/activity/` | Workflow dependency graph (`workflowGraph.ts` model, `workflowRouting.ts` edge routing, `WorkflowDependencyGraph.tsx`) and activity panel | Approval actions live in the graph because unapproved gates block downstream progress |
+| `features/workspace/` | Selected-resource workspace, runtime status dock, cluster-curl dock, runtime dashboard state | Dashboard layout serializes into a browser-owned URL fragment, never sent to the server |
+| `features/submission/SubmitConfigDialog.tsx` | Review + submit, pinned to one persisted revision | Submission names the exact revision reviewed; 409 means re-review |
+| `features/actions/` | Approvals (`approvals.ts`, `ApprovalCenterDialog`), reset/cleanup dialogs | Gate operations carry gate revisions; resets execute a version-bound plan |
+| `features/output/OutputPanel.tsx` | `workflow show` output with resource/stage/attempt context; approval review | — |
+| `features/logviewer/` | Log discovery, bounded history, follow, severity classification (`logSeverity.ts`) | Log targets are server-issued tokens with TTLs |
+| `features/status/` | Status keyword mapping and indicators | Matching is locale-independent (`toLowerCase`, not locale-aware) |
+| `hooks/useEscapeCancel.ts` | Layered Escape handling for dialogs and inline forms | — |
+
 ## Generated API client
 
 `openapi.json` and `src/api/schema.generated.ts` are local generated files and are not
