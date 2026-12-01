@@ -23,14 +23,14 @@ import { presentResourceActionText } from "../status/operationPresentation";
 import { normalizedStatus, statusLabel } from "../status/status";
 import {
   buildWorkflowGraph,
-  type WorkflowGraph,
+  type WorkflowGraphEdge,
   type WorkflowGraphNode,
   type WorkflowGraphStep,
 } from "./workflowGraph";
 import {
   connectedPath,
   dependencyAnchorY,
-  dependencyLaneGeometry,
+  dependencyLaneX,
   edgeId,
   groupDependencyRoutes,
   type DependencyEdgeSpan,
@@ -60,10 +60,9 @@ interface RoutedPath {
 
 
 function measureDependencyEdges(
-  edges: WorkflowGraph["edges"],
+  edges: (WorkflowGraphEdge & { laneX: number })[],
   nodeElements: Map<string, HTMLElement>,
   graphRect: DOMRect,
-  depthById: Map<string, number>,
 ): DependencyEdgeSpan[] {
   const measuredEdges: DependencyEdgeSpan[] = [];
   for (const edge of edges) {
@@ -79,7 +78,7 @@ function measureDependencyEdges(
         sourceRect.height,
         "outgoing",
       ),
-      targetDepth: depthById.get(edge.targetId) ?? 0,
+      targetHeight: targetRect.height,
       targetY: dependencyAnchorY(
         targetRect.top - graphRect.top,
         targetRect.height,
@@ -95,21 +94,15 @@ function routeBranches(
   route: DependencyRoute,
   nodeElements: Map<string, HTMLElement>,
   graphRect: DOMRect,
-  laneX: number,
 ): BranchPath[] {
   const branches: BranchPath[] = [];
-  for (const targetId of route.targetIds) {
+  for (const { targetId, targetY } of route.targets) {
     const target = nodeElements.get(targetId);
     if (!target) continue;
     const targetRect = target.getBoundingClientRect();
     const targetX = targetRect.left - graphRect.left;
-    const targetY = dependencyAnchorY(
-      targetRect.top - graphRect.top,
-      targetRect.height,
-      "incoming",
-    );
     branches.push({
-      d: `M ${laneX} ${targetY} H ${targetX}`,
+      d: `M ${route.laneX} ${targetY} H ${targetX}`,
       targetId,
       targetY,
     });
@@ -125,14 +118,6 @@ function routedDependencyPaths(
   nodeById: Map<string, WorkflowGraphNode>,
   approvals: ApprovalCandidate[],
 ): RoutedPath[] {
-  const firstNode = nodeElements.values().next().value;
-  const nodeLeft = firstNode
-    ? firstNode.getBoundingClientRect().left - graphRect.left
-    : 72;
-  const { laneSpacing, leftmostX, minDepth } = dependencyLaneGeometry(
-    routes.map((route) => route.depth),
-    nodeLeft,
-  );
   const paths: RoutedPath[] = [];
   for (const route of routes) {
     const source = nodeElements.get(route.sourceId);
@@ -144,12 +129,10 @@ function routedDependencyPaths(
       sourceRect.height,
       "outgoing",
     );
-    const laneX = leftmostX + (route.depth - minDepth) * laneSpacing;
     const branches = routeBranches(
       route,
       nodeElements,
       graphRect,
-      laneX,
     );
     const targetYs = branches.map((branch) => branch.targetY);
     const trunkTopY = Math.min(sourceY, ...targetYs);
@@ -159,11 +142,11 @@ function routedDependencyPaths(
       branches,
       d: [
         `M ${sourceX} ${sourceY}`,
-        `H ${laneX}`,
-        `M ${laneX} ${trunkTopY}`,
+        `H ${route.laneX}`,
+        `M ${route.laneX} ${trunkTopY}`,
         `V ${trunkBottomY}`,
       ].join(" "),
-      id: `${route.sourceId}:${route.depth}`,
+      id: `${route.sourceId}:${route.laneX}`,
       sourceId: route.sourceId,
       sourceX,
       sourceY,
@@ -511,18 +494,14 @@ export function WorkflowDependencyGraph({
   const nodeById = useMemo(() => new Map(
     graph.nodes.map((node) => [node.id, node]),
   ), [graph.nodes]);
-  const depthById = useMemo(() => new Map(
-    graph.nodes.map((node) => [node.id, node.depth]),
-  ), [graph.nodes]);
-  // Reserve only the gutter the current lanes need; the fixed 64px
-  // width wasted a quarter of the panel on shallow graphs.
-  const graphGutter = useMemo(() => {
-    if (graph.edges.length === 0) return 14;
-    const maxDepth = Math.max(0, ...graph.edges.map(
-      (edge) => depthById.get(edge.targetId) ?? 0,
-    ));
-    return Math.min(64, Math.max(24, 14 + 10 * (maxDepth + 1)));
-  }, [depthById, graph.edges]);
+  const edgesWithLanes = useMemo(() => graph.edges.map((edge) => ({
+    ...edge,
+    laneX: dependencyLaneX(
+      nodeById.get(edge.sourceId)!.depth,
+      nodeById.get(edge.targetId)!.depth,
+    ),
+  })), [graph.edges, nodeById]);
+  const graphGutter = Math.max(14, ...edgesWithLanes.map((edge) => edge.laneX));
   const prerequisitesById = useMemo(() => {
     const result = new Map<string, string[]>();
     graph.edges.forEach((edge) => {
@@ -557,10 +536,9 @@ export function WorkflowDependencyGraph({
       frame = requestAnimationFrame(() => {
         const graphRect = container.getBoundingClientRect();
         const measuredEdges = measureDependencyEdges(
-          graph.edges,
+          edgesWithLanes,
           nodeElements.current,
           graphRect,
-          depthById,
         );
         const routes = groupDependencyRoutes(measuredEdges);
         setRoutedPaths(routedDependencyPaths(
@@ -591,7 +569,7 @@ export function WorkflowDependencyGraph({
       globalThis.removeEventListener("resize", update);
     };
     // selectedNodeId changes which steps render, moving cards below.
-  }, [approvals, depthById, graph.edges, nodeById, selectedNodeId]);
+  }, [approvals, edgesWithLanes, nodeById, selectedNodeId]);
 
   if (graph.nodes.length === 0) {
     return (
@@ -656,7 +634,7 @@ export function WorkflowDependencyGraph({
           return (
             <g key={route.id}>
               <path
-                className="workflow-graph-edge-halo"
+                className="workflow-graph-edge-halo workflow-graph-trunk-halo"
                 d={route.d}
               />
               <path

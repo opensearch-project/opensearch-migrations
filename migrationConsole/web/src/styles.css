@@ -4488,6 +4488,11 @@ button.secondary-button:hover:not(:disabled) {
   vector-effect: non-scaling-stroke;
 }
 
+/* Trunks can be just 2px apart when one dependency skips a level. */
+.workflow-graph-trunk-halo {
+  stroke-width: 2.5;
+}
+
 .workflow-graph-edge.edge-blocked {
   stroke: var(--danger-strong);
   stroke-width: 2;

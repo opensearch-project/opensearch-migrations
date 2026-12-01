@@ -2,18 +2,17 @@ import type { WorkflowGraphEdge } from "./workflowGraph";
 
 
 export interface DependencyEdgeSpan extends WorkflowGraphEdge {
+  laneX: number;
   sourceY: number;
-  targetDepth: number;
+  targetHeight: number;
   targetY: number;
 }
 
 
 export interface DependencyRoute {
+  laneX: number;
   sourceId: string;
-  targetIds: string[];
-  startY: number;
-  endY: number;
-  depth: number;
+  targets: { targetId: string; targetY: number }[];
 }
 
 
@@ -23,29 +22,9 @@ export interface ConnectedPath {
 }
 
 
-export interface DependencyLaneGeometry {
-  laneSpacing: number;
-  leftmostX: number;
-  minDepth: number;
-}
-
-
-export function dependencyLaneGeometry(
-  depths: number[],
-  nodeLeft: number,
-): DependencyLaneGeometry {
-  const minDepth = Math.min(...depths);
-  const maxDepth = Math.max(...depths);
-  const edgeMargin = 14;
-  const visibleDepthCount = Math.max(1, maxDepth - minDepth + 1);
-  return {
-    minDepth,
-    laneSpacing: Math.min(
-      10,
-      Math.max(2, (nodeLeft - edgeMargin) / visibleDepthCount),
-    ),
-    leftmostX: edgeMargin,
-  };
+export function dependencyLaneX(sourceDepth: number, targetDepth: number): number {
+  const skippedDepths = Math.max(0, targetDepth - sourceDepth - 1);
+  return 14 + sourceDepth * 10 - Math.min(8, skippedDepths * 2);
 }
 
 
@@ -66,30 +45,33 @@ export function dependencyAnchorY(
 export function groupDependencyRoutes(
   edges: DependencyEdgeSpan[],
 ): DependencyRoute[] {
-  const grouped = new Map<string, DependencyEdgeSpan[]>();
+  const incoming = new Map<string, DependencyEdgeSpan[]>();
   for (const edge of edges) {
-    const key = `${edge.sourceId}\n${edge.targetDepth}`;
-    const group = grouped.get(key) ?? [];
+    const group = incoming.get(edge.targetId) ?? [];
     group.push(edge);
-    grouped.set(key, group);
+    incoming.set(edge.targetId, group);
   }
-  const routes = [...grouped.values()].map((sourceEdges) => {
-    const orderedEdges = [...sourceEdges].sort(
-      (left, right) => left.targetY - right.targetY,
-    );
-    return {
-      sourceId: sourceEdges[0].sourceId,
-      targetIds: orderedEdges.map((edge) => edge.targetId),
-      startY: Math.min(...sourceEdges.map((edge) => edge.sourceY)),
-      endY: Math.max(...sourceEdges.map((edge) => edge.targetY)),
-      depth: sourceEdges[0].targetDepth,
-    };
-  });
-  return routes.sort((left, right) => (
-    left.depth - right.depth
-    || left.startY - right.startY
-    || right.endY - left.endY
-  ));
+  const routes = new Map<string, DependencyRoute>();
+  for (const group of incoming.values()) {
+    // Let the outer lanes run below the inner arrowheads before turning right.
+    group.sort((a, b) => b.laneX - a.laneX || b.sourceY - a.sourceY);
+    const intervals = group.length - 1;
+    const spacing = Math.min(10, group[0].targetHeight / (3 * Math.max(1, intervals)));
+    group.forEach((edge, index) => {
+      const key = `${edge.sourceId}\n${edge.laneX}`;
+      const route: DependencyRoute = routes.get(key) ?? {
+        sourceId: edge.sourceId,
+        laneX: edge.laneX,
+        targets: [],
+      };
+      route.targets.push({
+        targetId: edge.targetId,
+        targetY: edge.targetY + (index - intervals / 2) * spacing,
+      });
+      routes.set(key, route);
+    });
+  }
+  return [...routes.values()].sort((a, b) => a.laneX - b.laneX);
 }
 
 

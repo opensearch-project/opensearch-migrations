@@ -3,7 +3,7 @@ import { expect, test } from "vitest";
 import {
   connectedPath,
   dependencyAnchorY,
-  dependencyLaneGeometry,
+  dependencyLaneX,
   edgeId,
   groupDependencyRoutes,
 } from "./workflowRouting";
@@ -15,104 +15,44 @@ test("places incoming and outgoing anchors on the left edge thirds", () => {
 });
 
 
-test("routes a split through one shared source lane", () => {
+test("shares a trunk for a single source and lane", () => {
+  const source = { sourceId: "parent", laneX: 24, sourceY: 10, targetHeight: 60 };
   const routes = groupDependencyRoutes([
-    {
-      sourceId: "parent",
-      targetId: "left",
-      sourceY: 10,
-      targetDepth: 2,
-      targetY: 80,
-    },
-    {
-      sourceId: "parent",
-      targetId: "right",
-      sourceY: 10,
-      targetDepth: 2,
-      targetY: 120,
-    },
+    { ...source, targetId: "left", targetY: 80 },
+    { ...source, targetId: "right", targetY: 120 },
   ]);
 
   expect(routes).toEqual([{
     sourceId: "parent",
-    targetIds: ["left", "right"],
-    startY: 10,
-    endY: 120,
-    depth: 2,
+    laneX: 24,
+    targets: [{ targetId: "left", targetY: 80 }, { targetId: "right", targetY: 120 }],
   }]);
 });
 
 
-test("assigns a stable route column from dependency depth", () => {
-  const routes = groupDependencyRoutes([
-    {
-      sourceId: "a",
-      targetId: "a-child",
-      sourceY: 10,
-      targetDepth: 1,
-      targetY: 100,
-    },
-    {
-      sourceId: "b",
-      targetId: "b-child",
-      sourceY: 40,
-      targetDepth: 2,
-      targetY: 130,
-    },
-    {
-      sourceId: "c",
-      targetId: "c-child",
-      sourceY: 140,
-      targetDepth: 3,
-      targetY: 180,
-    },
-  ]);
+test("keeps the proxy and snapshot migration paths into replay distinguishable", () => {
+  const edges = [
+    { sourceId: "proxy", targetId: "snapshot", laneX: dependencyLaneX(2, 3), sourceY: 100, targetY: 200 },
+    { sourceId: "proxy", targetId: "replay", laneX: dependencyLaneX(2, 5), sourceY: 100, targetY: 400 },
+    { sourceId: "snapshot", targetId: "migration", laneX: dependencyLaneX(3, 4), sourceY: 220, targetY: 300 },
+    { sourceId: "migration", targetId: "replay", laneX: dependencyLaneX(4, 5), sourceY: 320, targetY: 400 },
+  ];
+  const routes = groupDependencyRoutes(edges.map((edge) => ({ ...edge, targetHeight: 60 })));
 
-  expect(routes.map((route) => [route.sourceId, route.depth])).toEqual([
-    ["a", 1],
-    ["b", 2],
-    ["c", 3],
+  expect(routes).toEqual([
+    { sourceId: "proxy", laneX: 30, targets: [{ targetId: "replay", targetY: 405 }] },
+    { sourceId: "proxy", laneX: 34, targets: [{ targetId: "snapshot", targetY: 200 }] },
+    { sourceId: "snapshot", laneX: 44, targets: [{ targetId: "migration", targetY: 300 }] },
+    { sourceId: "migration", laneX: 54, targets: [{ targetId: "replay", targetY: 395 }] },
   ]);
 });
 
 
-test("aligns the shallowest visible route with the graph edge margin", () => {
-  const geometry = dependencyLaneGeometry([1, 2, 3], 68);
-
-  expect(geometry).toEqual({
-    minDepth: 1,
-    laneSpacing: 10,
-    leftmostX: 14,
-  });
-  expect(
-    geometry.leftmostX
-      + (3 - geometry.minDepth) * geometry.laneSpacing,
-  ).toBe(34);
-});
-
-
-test("keeps different target depths on separate routes after a split", () => {
-  const routes = groupDependencyRoutes([
-    {
-      sourceId: "root",
-      targetId: "direct",
-      sourceY: 10,
-      targetDepth: 1,
-      targetY: 80,
-    },
-    {
-      sourceId: "root",
-      targetId: "deep",
-      sourceY: 10,
-      targetDepth: 3,
-      targetY: 180,
-    },
-  ]);
-
-  expect(routes.map((route) => [route.depth, route.targetIds])).toEqual([
-    [1, ["direct"]],
-    [3, ["deep"]],
-  ]);
+test("limits long skips to eight pixels inside the source band", () => {
+  expect(dependencyLaneX(0, 1)).toBe(14);
+  expect(dependencyLaneX(0, 2)).toBe(12);
+  expect(dependencyLaneX(0, 20)).toBe(6);
+  expect(dependencyLaneX(10, 11)).toBe(114);
 });
 
 
