@@ -44,9 +44,9 @@ public interface LuceneLeafReader {
     /** Immutable segment ID bytes (do not modify), or null for legacy formats without IDs. */
     byte[] getSegmentIdBytes();
 
-    default String getSegmentId() {
-        var id = getSegmentIdBytes();
-        return id == null ? null : Base64.getEncoder().encodeToString(id);
+    /** Encoded immutable segment ID; empty for legacy formats without IDs. */
+    default Optional<String> getSegmentId() {
+        return Optional.ofNullable(getSegmentIdBytes()).map(Base64.getEncoder()::encodeToString);
     }
 
     public String getSegmentInfoString();
