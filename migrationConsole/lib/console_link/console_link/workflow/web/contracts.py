@@ -578,7 +578,7 @@ class RuntimeStatusSectionV1(WebModel):
 
 
 class ClusterCurlRequestV1(WebModel):
-    method: Literal["GET", "POST", "PUT", "DELETE", "HEAD"] = "GET"
+    method: Literal["GET"] = "GET"
     path: str
     headers: List[str] = Field(default_factory=list)
     body: Optional[str] = None

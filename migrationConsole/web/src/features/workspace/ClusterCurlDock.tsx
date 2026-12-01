@@ -49,7 +49,7 @@ export interface ClusterCurlExplorerState {
   id: string;
   clusterName: string;
   nodeId: string;
-  method: ClusterCurlRequest["method"];
+  method: string; // Saved dashboards can contain methods from earlier versions.
   path: string;
   body: string;
   pinned: boolean;
@@ -92,13 +92,11 @@ function parseStoredExplorers(
     if (!Array.isArray(values)) return [];
     return values.flatMap((value) => {
       if (
-        typeof value.id !== "string"
+        !value || typeof value.id !== "string"
         || typeof value.clusterName !== "string"
         || typeof value.nodeId !== "string"
         || typeof value.path !== "string"
-        || !["GET", "POST", "PUT", "DELETE", "HEAD"].includes(
-          String(value.method),
-        )
+        || typeof value.method !== "string"
       ) {
         return [];
       }
@@ -107,19 +105,15 @@ function parseStoredExplorers(
         id: value.id,
         clusterName: value.clusterName,
         nodeId: value.nodeId,
-        method: value.method as ClusterCurlRequest["method"],
+        method: value.method,
         path: value.path,
         body: typeof value.body === "string" ? value.body : "",
         pinned: pinnedOnly || Boolean(value.pinned),
         autoRefresh: Boolean(value.autoRefresh),
         expanded: hasEditingState ? value.expanded !== false : true,
-        editing: pinnedOnly
-          ? false
-          : (
-            hasEditingState
-              ? value.editing
-              : value.expanded !== false
-          ),
+        editing: !pinnedOnly && (
+          typeof value.editing === "boolean" ? value.editing : value.expanded !== false
+        ),
         height: boundedDockHeight(value.height ?? DEFAULT_DOCK_HEIGHT),
       }];
     });
@@ -301,7 +295,7 @@ function ClusterCurlExplorer({
   const [requestRevision, setRequestRevision] = useState(0);
   const [executedNodeId, setExecutedNodeId] = useState(explorer.nodeId);
   const [executedRequest, setExecutedRequest] = useState<ClusterCurlRequest>({
-    method: explorer.method,
+    method: "GET",
     path: explorer.path,
     body: explorer.body || null,
     headers: [],
@@ -330,7 +324,7 @@ function ClusterCurlExplorer({
     event?.preventDefault();
     setExecutedNodeId(explorer.nodeId);
     setExecutedRequest({
-      method: explorer.method,
+      method: "GET",
       path: explorer.path,
       body: explorer.body || null,
       headers: [],
@@ -407,20 +401,7 @@ function ClusterCurlExplorer({
               ))}
             </select>
           </label>
-          <label className="cluster-curl-method">
-            <span className="sr-only">Method</span>
-            <select
-              aria-label={`Curl explorer ${index + 1} method`}
-              onChange={(event) => update({
-                method: event.currentTarget.value as ClusterCurlRequest["method"],
-              })}
-              value={explorer.method}
-            >
-              {["GET", "POST", "PUT", "DELETE", "HEAD"].map((method) => (
-                <option key={method} value={method}>{method}</option>
-              ))}
-            </select>
-          </label>
+          <span className="cluster-curl-method">GET</span>
           <label className="cluster-curl-path">
             <span className="sr-only">Path</span>
             <input
@@ -496,17 +477,6 @@ function ClusterCurlExplorer({
               <X aria-hidden="true" />
             </button>
           </div>
-          {!["GET", "HEAD"].includes(explorer.method) ? (
-            <label className="cluster-curl-body">
-              <span>Request body</span>
-              <textarea
-                aria-label={`Curl explorer ${index + 1} request body`}
-                onChange={(event) => update({ body: event.currentTarget.value })}
-                spellCheck={false}
-                value={explorer.body}
-              />
-            </label>
-          ) : null}
         </form>
       ) : (
         <header className="cluster-curl-summary">
@@ -553,7 +523,7 @@ function ClusterCurlExplorer({
               aria-label={`Edit curl explorer ${index + 1}`}
               className="icon-button"
               onClick={() => update({ editing: true })}
-              title="Edit cluster, method, or URI"
+              title="Edit cluster or URI"
               type="button"
             >
               <Pencil aria-hidden="true" />
@@ -735,7 +705,17 @@ export function ClusterCurlDock({
       ].filter(Boolean).join(" ")}
     >
       <div className="cluster-curl-panes">
-        {explorers.map((explorer, index) => (
+        {explorers.map((explorer, index) => explorer.method !== "GET" ? (
+          <section key={explorer.id} aria-label={`Curl explorer ${index + 1}`}>
+            <p role="status">
+              This saved request can no longer run. Dashboards support only GET.
+              {" "}<code>{explorer.method} {explorer.path}</code> on {explorer.clusterName}
+            </p>
+            <button onClick={() => closeExplorer(explorer.id)} type="button">
+              Close curl explorer {index + 1}
+            </button>
+          </section>
+        ) : (
           <ClusterCurlExplorer
             availableClusters={availableClusters}
             explorer={explorer}

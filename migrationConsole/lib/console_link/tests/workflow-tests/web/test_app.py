@@ -543,6 +543,24 @@ def test_cluster_curl_resolves_source_node_and_returns_typed_output(tmp_path):
     )]
 
 
+@pytest.mark.parametrize("method", ["POST", "PUT", "DELETE", "HEAD", "PATCH"])
+def test_web_cluster_curl_rejects_non_get_before_forwarding(tmp_path, method):
+    cluster_curl = _ClusterCurl()
+    app = create_app(
+        static_dir=_static_bundle(tmp_path),
+        coordinator=_Coordinator(Observation(snapshot=_snapshot())),
+        runtime_services=WebRuntimeServices(cluster_curl=cluster_curl),
+    )
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/v1/nodes/source/cluster-curl",
+            json={"method": method, "path": "/arbitrary"},
+        )
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", "method"]
+    assert cluster_curl.calls == []
+
+
 class _Outputs:
     def __init__(self):
         self.target_id = None

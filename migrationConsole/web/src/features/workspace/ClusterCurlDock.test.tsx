@@ -1,5 +1,6 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -8,10 +9,11 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { server } from "../../test/server";
 import { ClusterCurlDock } from "./ClusterCurlDock";
+import { hydrateRuntimeDashboardFromHash, runtimeDashboardUrlFor } from "./runtimeDashboardState";
 
 
 const sourceCluster = {
@@ -72,6 +74,40 @@ function successfulCurlHandler(
 
 
 describe("cluster curl dock", () => {
+  it.each(["POST", "PUT", "DELETE", "HEAD", "PATCH"])(
+    "shows a shared %s panel without running it on open, focus, or a refresh tick",
+    async (method) => {
+      const run = vi.fn();
+      vi.useFakeTimers();
+      server.events.on("request:start", run);
+      try {
+        const url = runtimeDashboardUrlFor({
+          version: 1,
+          runtimeStatuses: [],
+          curlExplorers: [{
+            ...sourceCluster, id: "legacy", method, path: "/custom", autoRefresh: true,
+          }],
+        });
+        window.history.replaceState(null, "", url);
+        hydrateRuntimeDashboardFromHash();
+        renderDock(null, true);
+        expect(screen.getByRole("status")).toHaveTextContent(`${method} /custom`);
+        expect(screen.getByRole("status")).toHaveTextContent("can no longer run");
+        await act(async () => {
+          focusManager.setFocused(false);
+          focusManager.setFocused(true);
+          await vi.advanceTimersByTimeAsync(21_000);
+        });
+        expect(run).not.toHaveBeenCalled();
+      } finally {
+        server.events.removeListener("request:start", run);
+        focusManager.setFocused(undefined);
+        vi.useRealTimers();
+        window.history.replaceState(null, "", "/");
+      }
+    },
+  );
+
   it("runs the indices request when a source or target opens", async () => {
     const requests: Array<Record<string, unknown>> = [];
     server.use(successfulCurlHandler(requests));
@@ -102,7 +138,8 @@ describe("cluster curl dock", () => {
       name: "Curl explorer 1 path",
     });
     await user.clear(path);
-    await user.type(path, "/_cluster/health");
+    const customPath = "/plugin/custom/status?verbose=true";
+    await user.type(path, customPath);
     await user.click(screen.getByRole("button", {
       name: "Refresh curl explorer 1",
     }));
@@ -110,20 +147,20 @@ describe("cluster curl dock", () => {
     expect(screen.queryByRole("textbox", {
       name: "Curl explorer 1 path",
     })).not.toBeInTheDocument();
-    expect(screen.getByText("/_cluster/health")).toBeInTheDocument();
+    expect(screen.getByText(customPath)).toBeInTheDocument();
     await waitFor(() => expect(requests.at(-1)).toEqual({
       body: null,
       headers: [],
       method: "GET",
       nodeId: "resource:sourceconfigs:source",
-      path: "/_cluster/health",
+      path: customPath,
     }));
     await user.click(screen.getByRole("button", {
       name: "Edit curl explorer 1",
     }));
     expect(screen.getByRole("textbox", {
       name: "Curl explorer 1 path",
-    })).toHaveValue("/_cluster/health");
+    })).toHaveValue(customPath);
   });
 
   it("adds a new explorer beside the edited request for the same cluster", async () => {
