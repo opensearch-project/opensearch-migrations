@@ -74,25 +74,28 @@ def owned_children(workflow, children):
     ]
 
 
+def _sequence_supervisor_name(node):
+    template = (node.get('templateRef') or {}).get('template') or node.get('templateName') or ''
+    if template.lower() != 'runsnapshotsequence':
+        return None
+    plan = next((parameter.get('value', {}) for parameter in node.get('inputs', {}).get('parameters', [])
+                 if parameter.get('name') == 'sequencePlan'), {})
+    if isinstance(plan, str):
+        try:
+            plan = json.loads(plan)
+        except ValueError:
+            return None
+    return plan.get('name') if isinstance(plan, dict) else None
+
+
 def merge_child_workflows(workflow, children):
     """Nest current rounds under their supervisor for CLI and TUI rendering only."""
     nodes = {key: dict(node) for key, node in workflow_nodes(workflow).items()}
     supervisors = {}
     for node_id, node in nodes.items():
-        if ((node.get('templateRef') or {}).get('template') or node.get('templateName') or '').lower() \
-                != 'runsnapshotsequence':
-            continue
-        for parameter in node.get('inputs', {}).get('parameters', []):
-            if parameter.get('name') == 'sequencePlan':
-                plan = parameter.get('value', {})
-                if isinstance(plan, str):
-                    try:
-                        plan = json.loads(plan)
-                    except ValueError:
-                        continue
-                if isinstance(plan, dict) and 'name' in plan:
-                    supervisors[plan['name']] = node_id
-
+        sequence_name = _sequence_supervisor_name(node)
+        if sequence_name is not None:
+            supervisors[sequence_name] = node_id
     for child in owned_children(workflow, children):
         metadata = child['metadata']
         parent_id = supervisors.get(
