@@ -2621,7 +2621,7 @@
                   },
                   {
                     "name": "groupName_view",
-                    "value": "{{=fromJSON(inputs.parameters.replayConfig)['name']}}"
+                    "value": "{{=fromJSON(inputs.parameters.replayConfig)['fromCapturedTraffic']+' → '+sprig.dig('toTarget', 'label', '', fromJSON(inputs.parameters.replayConfig))}}"
                   },
                   {
                     "name": "sortOrder_view",

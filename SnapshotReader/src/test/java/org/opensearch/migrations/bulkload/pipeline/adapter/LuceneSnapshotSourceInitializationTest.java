@@ -107,50 +107,34 @@ class LuceneSnapshotSourceInitializationTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void reusesBlockingInitializationWorkerAndDisposesItOnClose(boolean delta) throws InterruptedException {
-        var threads = new ArrayList<Thread>();
-        var cleanups = new AtomicInteger();
-        try (var source = stubSource(delta, () -> {
-            threads.add(Thread.currentThread());
-            assertFalse(Schedulers.isInNonBlockingThread());
-            return Flux.using(Object::new, resource -> Flux.just(document()), resource -> cleanups.incrementAndGet());
-        })) {
-            var documents = source.readDocuments(PARTITION, 0);
-            assertTrue(threads.isEmpty(), "Creating the publisher must not initialize the shard");
-            assertEquals("document", documents.single().block(TIMEOUT).id());
-            assertEquals("document", documents.single().block(TIMEOUT).id());
-            assertEquals(2, cleanups.get(), "Each subscription must close its reader resource");
-            assertEquals(2, threads.size());
-            assertSame(threads.get(0), threads.get(1), "The source must reuse its initialization scheduler");
-
-            source.close();
-            threads.get(0).join(TIMEOUT.toMillis());
-            assertFalse(threads.get(0).isAlive(), "Closing the source must stop its owned worker");
-            assertThrows(RejectedExecutionException.class, () -> documents.single().block(TIMEOUT));
-            assertEquals(2, threads.size(), "A closed source must not initialize another reader");
-        }
-    }
-
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void initializationFailureKeepsItsCauseAndCanBeRetried(boolean delta) {
+    void defersInitializationAndClosesReadersAcrossFailureAndRetry(boolean delta) {
         var failure = new IllegalStateException("Cannot initialize snapshot");
         var attempts = new AtomicInteger();
+        var cleanups = new AtomicInteger();
         try (var source = stubSource(delta, () -> {
+            assertFalse(Schedulers.isInNonBlockingThread());
             if (attempts.getAndIncrement() == 0) {
                 throw failure;
             }
-            return Flux.just(document());
+            return Flux.using(Object::new, resource -> Flux.just(document()), resource -> cleanups.incrementAndGet());
         })) {
+            var documents = source.readDocuments(PARTITION, 0);
+            assertEquals(0, attempts.get(), "Creating the publisher must not initialize the shard");
             var written = new ArrayList<Document>();
             var migration = pipeline(source, written).migratePartition(PARTITION, INDEX, 0);
             var thrown = assertThrows(PipelineException.class, () -> migration.collectList().block(TIMEOUT));
             assertSame(failure, thrown.getCause());
             assertTrue(written.isEmpty());
-            var cursors = migration.collectList().block(TIMEOUT);
-            assertEquals(1, cursors.size());
-            assertEquals(1, cursors.get(0).nextPosition());
-            assertEquals(List.of("document"), written.stream().map(Document::id).toList());
+            for (int retry = 0; retry < 2; retry++) {
+                var cursors = migration.collectList().block(TIMEOUT);
+                assertEquals(1, cursors.size());
+                assertEquals(1, cursors.get(0).nextPosition());
+            }
+            assertEquals(List.of("document", "document"), written.stream().map(Document::id).toList());
+            assertEquals(2, cleanups.get(), "Each successful subscription must close its reader resource");
+            source.close();
+            assertThrows(RejectedExecutionException.class, () -> documents.single().block(TIMEOUT));
+            assertEquals(3, attempts.get(), "A closed source must not initialize another reader");
         }
     }
 

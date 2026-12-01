@@ -914,7 +914,9 @@ export const FullMigration = WorkflowBuilder.create({
                 targetConnectionIdentity: expr.serialize(expr.get(replay, "targetConnectionIdentity")),
                 replayerOptions: expr.serialize(expr.get(replay, "replayerConfig")),
                 useLocalStack: expr.dig(replay, ["replayerConfig", "useLocalStack"], false),
-                groupName_view: expr.get(replay, "name"),
+                groupName_view: expr.concat(
+                    expr.get(replay, "fromCapturedTraffic"), expr.literal(" → "),
+                    expr.dig(replay, ["toTarget", "label"], "")),
                 sortOrder_view: expr.literal(5),
             }));
         })
