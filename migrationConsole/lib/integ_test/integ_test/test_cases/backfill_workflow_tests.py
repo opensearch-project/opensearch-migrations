@@ -118,8 +118,8 @@ class Test0093SuccessiveBackfillFeatureInterplay(_ChildWorkflowTest):
 
     def _gate(self, kind="step", name=None):
         gates = json.loads(self._cli("approve", kind, "--list", "--output", "json"))
-        return next((gate for gate in gates if gate.get("status") == "waiting"
-                     and (name is None or gate["name"] == name)), None)
+        return next((gate for gate in gates if gate.get("status") == "waiting" and
+                     (name is None or gate["name"] == name)), None)
 
     def _backfill_gate(self):
         return self._wait(lambda: self._gate(name=f"documentbackfill.{BASELINE}"), "child approval")
@@ -144,10 +144,11 @@ class Test0093SuccessiveBackfillFeatureInterplay(_ChildWorkflowTest):
                 "listenPort": 9201, "noCapture": False, "podReplicas": 1,
                 "serviceType": self.capture_proxy_service_type,
             }}},
-            "replayers": {"replay1": {"fromCapturedTraffic": "capture-proxy", "toTarget": "target1",
-                                     "replayerConfig": {"speedupFactor": self.speedup_factor,
-                                                        "useLocalStack": not self.imported_clusters,
-                                                        "podReplicas": 1}}},
+            "replayers": {"replay1": {
+                "fromCapturedTraffic": "capture-proxy", "toTarget": "target1",
+                "replayerConfig": {"speedupFactor": self.speedup_factor,
+                                   "useLocalStack": not self.imported_clusters, "podReplicas": 1},
+            }},
         }
         self._submit(config)
         self._backfill_gate()
@@ -168,8 +169,9 @@ class Test0093SuccessiveBackfillFeatureInterplay(_ChildWorkflowTest):
         assert self._marker()["run"] == 1
 
         self._cli("stop", "--workflow-name", PARENT)
-        self._wait(lambda: all(child.get("status", {}).get("phase") in ("Failed", "Error", "Succeeded")
-                              for child in self._children()), "stopped child workflows")
+        self._wait(lambda: all(
+            child.get("status", {}).get("phase") in ("Failed", "Error", "Succeeded")
+            for child in self._children()), "stopped child workflows")
         self._submit()
         self._backfill_gate()
 
@@ -257,9 +259,9 @@ class Test0094BackfillSequenceScale(_ChildWorkflowTest):
             return next((pod for pod in pods
                          if any(env["name"] == "SEQUENCE_NAME"
                                 for container in pod["spec"]["containers"]
-                                for env in container.get("env", []))
-                         and any(container["name"] == "main" and "running" in container.get("state", {})
-                                 for container in pod.get("status", {}).get("containerStatuses", []))), None)
+                                for env in container.get("env", [])) and
+                         any(container["name"] == "main" and "running" in container.get("state", {})
+                             for container in pod.get("status", {}).get("containerStatuses", []))), None)
 
         old = self._wait(supervisor, "running sequence supervisor")
         self._command("kubectl", "delete", "pod", old["metadata"]["name"], "--grace-period=30", "--wait=true")
