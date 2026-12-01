@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   projectConfigResourceGraph,
@@ -335,8 +336,6 @@ function ManageApp() {
     useState<PendingResourceRename[]>([]);
   const [editGlobalActionsTarget, setEditGlobalActionsTarget] =
     useState<HTMLDivElement | null>(null);
-  const editExitRef = useRef<(() => void) | null>(null);
-  const editSubmitRef = useRef<(() => void) | null>(null);
   // An optimistic add moves the selection onto a resource that may never
   // exist, so remember where the user was in case the server rejects it.
   const selectionRef = useRef<{
@@ -651,11 +650,9 @@ function ManageApp() {
       : submitTitle
   );
 
-  const registerEditExit = useCallback((handler: (() => void) | null) => {
-    editExitRef.current = handler;
-  }, []);
-  const registerEditSubmit = useCallback((handler: (() => void) | null) => {
-    editSubmitRef.current = handler;
+  const exitEditingDirectly = useCallback(() => {
+    setLinkedNavigation([]);
+    setEditContext(null);
   }, []);
   const editStateSummary = useMemo(() => {
     if (!editContext) return null;
@@ -1249,43 +1246,19 @@ function ManageApp() {
               ref={setEditGlobalActionsTarget}
             />
           ) : null}
-          {editContext ? (
+          {!editContext ? (
             <button
-              aria-label="Save and submit"
-              className="edit-mode-button submit-mode-button"
-              onClick={() => editSubmitRef.current?.()}
-              title="Save configuration, submit the workflow, and leave editing"
+              aria-label="Edit configuration"
+              className="edit-mode-button"
+              disabled={!state.data}
+              onClick={() => startEditing()}
+              title="Edit workflow configuration"
               type="button"
             >
-              <Send aria-hidden="true" />
-              <span>Save and submit</span>
+              <Pencil aria-hidden="true" />
+              <span>Edit configuration</span>
             </button>
           ) : null}
-          <button
-            aria-label={editContext ? "Exit editing" : "Edit configuration"}
-            className={`edit-mode-button ${editContext ? "active" : ""}`}
-            disabled={!state.data}
-            onClick={() => {
-              if (editContext) {
-                if (editExitRef.current) editExitRef.current();
-                else {
-                  setLinkedNavigation([]);
-                  setEditContext(null);
-                }
-              } else {
-                startEditing();
-              }
-            }}
-            title={editContext
-              ? "Review unsaved changes and leave editing"
-              : "Edit workflow configuration"}
-            type="button"
-          >
-            {editContext
-              ? <LogOut aria-hidden="true" />
-              : <Pencil aria-hidden="true" />}
-            <span>{editContext ? "Exit editing" : "Edit configuration"}</span>
-          </button>
           {!editContext ? (
             <button
               aria-label={blockingGateCount > 0
@@ -1598,10 +1571,25 @@ function ManageApp() {
               {editContext ? (
                 <Suspense
                   fallback={(
-                    <section className="workspace shell-loading">
-                      <LoaderCircle className="spin" />
-                      <strong>Opening configuration</strong>
-                    </section>
+                    <>
+                      {editGlobalActionsTarget ? createPortal(
+                        <button
+                          aria-label="Exit editing"
+                          className="edit-mode-button active"
+                          onClick={exitEditingDirectly}
+                          title="Leave editing"
+                          type="button"
+                        >
+                          <LogOut aria-hidden="true" />
+                          <span>Exit editing</span>
+                        </button>,
+                        editGlobalActionsTarget,
+                      ) : null}
+                      <section className="workspace shell-loading">
+                        <LoaderCircle className="spin" />
+                        <strong>Opening configuration</strong>
+                      </section>
+                    </>
                   )}
                 >
                   <ConfigEditor
@@ -1615,8 +1603,6 @@ function ManageApp() {
                       setLinkedNavigation([]);
                       setEditContext(null);
                     }}
-                    onExitReady={registerEditExit}
-                    onSubmitReady={registerEditSubmit}
                     onNavigateBack={navigateLinkedBack}
                     onDraftReverted={resourceDraftReverted}
                     onResourceAddSettled={resourceAddSettled}

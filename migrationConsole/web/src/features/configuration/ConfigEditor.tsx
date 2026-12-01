@@ -20,7 +20,9 @@ import {
   Network,
   Pencil,
   Plus,
+  LogOut,
   Save,
+  Send,
   SquareArrowOutUpRight,
   Trash2,
   Unlink,
@@ -128,8 +130,6 @@ interface ConfigEditorProps {
   initialTargetId?: string | null;
   navigationBackLabel?: string | null;
   onClose: () => void;
-  onExitReady: (handler: (() => void) | null) => void;
-  onSubmitReady: (handler: (() => void) | null) => void;
   onNavigateBack?: () => void;
   onDraftReverted: () => void;
   onResourceAddStarted: (addition: PendingResourceAddition) => void;
@@ -201,8 +201,6 @@ export function ConfigEditor({
   initialTargetId,
   navigationBackLabel,
   onClose,
-  onExitReady,
-  onSubmitReady,
   onNavigateBack,
   onDraftReverted,
   onResourceAddStarted,
@@ -1550,20 +1548,6 @@ export function ConfigEditor({
   };
 
   useEffect(() => {
-    onExitReady(() => {
-      void close();
-    });
-    return () => onExitReady(null);
-  });
-
-  useEffect(() => {
-    onSubmitReady(() => {
-      void openSubmitReview();
-    });
-    return () => onSubmitReady(null);
-  });
-
-  useEffect(() => {
     onResourceAddsReady({
       options: resourceAddOptions,
       renames: resourceRenames,
@@ -1580,12 +1564,43 @@ export function ConfigEditor({
     resourceRenames,
   ]);
 
+
+  const submitAndExitActions = (
+    <>
+      <button
+        aria-label="Save and submit"
+        className="edit-mode-button submit-mode-button"
+        onClick={() => void openSubmitReview()}
+        title="Save configuration, submit the workflow, and leave editing"
+        type="button"
+      >
+        <Send aria-hidden="true" />
+        <span>Save and submit</span>
+      </button>
+      <button
+        aria-label="Exit editing"
+        className="edit-mode-button active"
+        onClick={() => void close()}
+        title="Review unsaved changes and leave editing"
+        type="button"
+      >
+        <LogOut aria-hidden="true" />
+        <span>Exit editing</span>
+      </button>
+    </>
+  );
+
   if (draftQuery.isPending) {
     return (
-      <section className="workspace shell-loading">
-        <LoaderCircle className="spin" />
-        <strong>Opening configuration</strong>
-      </section>
+      <>
+        {globalActionsTarget
+          ? createPortal(submitAndExitActions, globalActionsTarget)
+          : null}
+        <section className="workspace shell-loading">
+          <LoaderCircle className="spin" />
+          <strong>Opening configuration</strong>
+        </section>
+      </>
     );
   }
   if (draftQuery.isError || !draft) {
@@ -1593,14 +1608,19 @@ export function ConfigEditor({
       ? draftQuery.error.message
       : "The server did not return a configuration draft.";
     return (
-      <section className="workspace shell-error" role="alert">
-        <AlertTriangle />
-        <h2>Configuration is unavailable</h2>
-        <p>{message}</p>
-        <button onClick={() => void draftQuery.refetch()} type="button">
-          Try again
-        </button>
-      </section>
+      <>
+        {globalActionsTarget
+          ? createPortal(submitAndExitActions, globalActionsTarget)
+          : null}
+        <section className="workspace shell-error" role="alert">
+          <AlertTriangle />
+          <h2>Configuration is unavailable</h2>
+          <p>{message}</p>
+          <button onClick={() => void draftQuery.refetch()} type="button">
+            Try again
+          </button>
+        </section>
+      </>
     );
   }
 
@@ -1654,6 +1674,7 @@ export function ConfigEditor({
             <Save aria-hidden="true" />
             <span>Save</span>
           </button>
+          {submitAndExitActions}
         </>,
         globalActionsTarget,
       ) : null}
