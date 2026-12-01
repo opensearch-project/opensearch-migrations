@@ -250,6 +250,34 @@ class Test0094BackfillSequenceScale(_ChildWorkflowTest):
     def verify_clusters(self):
         pass
 
+    def _restart_supervisor(self, child):
+        def supervisor():
+            pods = json.loads(self._command(
+                "kubectl", "get", "pods", "-l", f"workflows.argoproj.io/workflow={PARENT}", "-o", "json"))["items"]
+            return next((pod for pod in pods
+                         if any(env["name"] == "SEQUENCE_NAME"
+                                for container in pod["spec"]["containers"]
+                                for env in container.get("env", []))
+                         and any(container["name"] == "main" and "running" in container.get("state", {})
+                                 for container in pod.get("status", {}).get("containerStatuses", []))), None)
+
+        old = self._wait(supervisor, "running sequence supervisor")
+        self._command("kubectl", "delete", "pod", old["metadata"]["name"], "--grace-period=30", "--wait=true")
+
+        def replacement():
+            pod = supervisor()
+            return pod if pod and pod["metadata"]["uid"] != old["metadata"]["uid"] else None
+
+        new = self._wait(replacement, "retried sequence supervisor")
+        self._wait(lambda: f"Waiting for {child['metadata']['name']}" in self._command(
+            "kubectl", "logs", new["metadata"]["name"], "-c", "main"), "supervisor reattached to existing round")
+        children = self._children()
+        assert len(children) == 1 and children[0]["metadata"]["uid"] == child["metadata"]["uid"], children
+        assert not children[0]["spec"].get("shutdown"), children[0]
+        logger.info("Retried supervisor %s reused child %s",
+                    new["metadata"]["name"], child["metadata"]["name"])
+        return children
+
     def _install_noop_round(self):
         self.original_template = self._resource("workflowtemplate", "full-migration")
         template = copy.deepcopy(self.original_template)
@@ -320,6 +348,8 @@ patch("snapshotmigration", name, {"status": {
                        f"scale round {run}", timeout=timeout_seconds or self.CHECKPOINT_TIMEOUT_SECONDS)
             children = self._children()
             assert len(children) == 1, children
+            if run == self.CHECKPOINTS[0]:
+                children = self._restart_supervisor(children[0])
             marker = self._marker()
             assert marker["run"] == run and not marker["completed"], marker
             migration = self._resource("snapshotmigration", marker["currentMigrationName"])
