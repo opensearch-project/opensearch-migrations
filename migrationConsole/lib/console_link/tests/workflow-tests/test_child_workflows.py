@@ -3,15 +3,17 @@
 import base64
 import copy
 import gzip
+import json
 from unittest.mock import Mock, patch
 
+import pytest
 from click.testing import CliRunner
 
 from console_link.workflow.child_workflows import (
     PARENT_WORKFLOW_LABEL, SNAPSHOT_SEQUENCE_LABEL, has_snapshot_sequences, include_child_workflows, workflow_nodes,
 )
 from console_link.workflow.cli import workflow_cli
-from console_link.workflow.commands import argo_utils, reset
+from console_link.workflow.commands import argo_utils, reset, submit
 from console_link.workflow.commands.approve import waiting_gates
 from console_link.workflow.commands.status import WorkflowDataFetcher
 from console_link.workflow.services.workflow_service import WorkflowService
@@ -125,13 +127,36 @@ def test_stop_command_stops_parent_before_children_and_delete_waits_for_cascadin
         calls = api.return_value.patch_namespaced_custom_object.call_args_list
         assert [call.kwargs['name'] for call in calls] == ['migration', 'round-42']
         assert all(call.kwargs['body'] == {'spec': {'shutdown': 'Stop'}} for call in calls)
-        assert argo_utils.delete_workflow('ma', 'migration')
+        assert argo_utils.delete_workflow('ma', 'ordinary')
+        assert 'propagation_policy' not in api.return_value.delete_namespaced_custom_object.call_args.kwargs
+        assert argo_utils.delete_workflow('ma', 'migration', foreground=True)
         assert api.return_value.delete_namespaced_custom_object.call_args.kwargs['propagation_policy'] == 'Foreground'
 
 
-def test_reset_quiesces_repeat_parent_before_deleting_current_migration():
+def test_resubmit_waits_for_sequence_children_before_starting_a_new_parent():
     root, _, _ = workflows()
-    migration = {'metadata': {'labels': {'migrations.opensearch.org/workflow-name': 'migration'}}}
+    with patch.object(submit, 'get_workflow', return_value=root), \
+            patch.object(submit, 'stop_workflow', return_value=True), \
+            patch.object(submit, 'delete_workflow', return_value=True) as delete, \
+            patch.object(submit, 'wait_until_workflow_deleted', return_value=True) as wait:
+        assert submit._remove_existing_workflow('migration', 'ma')
+    delete.assert_called_once_with('ma', 'migration', foreground=True)
+    wait.assert_called_once_with('ma', 'migration', timeout_seconds=120)
+
+
+@pytest.mark.parametrize('name,fields,stops_parent', [
+    ('baseline', {}, True),
+    ('round-42', {'spec': {'previousMigrationResourceName': 'round-41'}}, True),
+    ('checkpoint', {'status': {'backfillSequence': {'run': 42}}}, True),
+    ('independent', {}, False),
+])
+def test_reset_quiesces_only_sequence_resources_before_deleting_migration(name, fields, stops_parent):
+    root, _, _ = workflows()
+    root['spec'] = {'arguments': {'parameters': [{'name': 'config', 'value': json.dumps({
+        'snapshotMigrations': [{'resourceName': 'baseline'}, {'resourceName': 'independent'}],
+        'snapshotSequences': [{'name': 'orders', 'steps': [{'migrationIndex': 0}]}],
+    })}]}}
+    migration = {'metadata': {'labels': {'migrations.opensearch.org/workflow-name': 'migration'}}, **fields}
     events = []
     with patch.object(reset, '_resource_metadata', return_value=('uid', 'created')), \
             patch.object(reset, '_mark_deleting'), \
@@ -141,10 +166,11 @@ def test_reset_quiesces_repeat_parent_before_deleting_current_migration():
             patch.object(reset.client, 'CustomObjectsApi') as api, \
             patch.object(reset, 'get_workflow', return_value=root), \
             patch.object(reset, 'stop_workflow', side_effect=lambda *_: events.append('stop') or True), \
-            patch.object(reset, 'delete_workflow', side_effect=lambda *_: events.append('delete workflow') or True), \
+            patch.object(reset, 'delete_workflow',
+                         side_effect=lambda *_, **__: events.append('delete workflow') or True), \
             patch.object(reset, 'wait_until_workflow_deleted',
                          side_effect=lambda *_, **__: events.append('workflow gone') or True), \
             patch.object(reset, '_delete_crd', side_effect=lambda *_: events.append('delete CR') or True):
         api.return_value.get_namespaced_custom_object.return_value = migration
-        assert reset._delete_and_wait('ma', 'snapshotmigrations', 'round-42') == ('round-42', True)
-    assert events == ['stop', 'delete workflow', 'workflow gone', 'delete CR']
+        assert reset._delete_and_wait('ma', 'snapshotmigrations', name) == (name, True)
+    assert events == (['stop', 'delete workflow', 'workflow gone'] if stops_parent else []) + ['delete CR']

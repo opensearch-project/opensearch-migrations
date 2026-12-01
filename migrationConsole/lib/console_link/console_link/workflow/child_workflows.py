@@ -27,20 +27,38 @@ def workflow_nodes(workflow):
         return {}
 
 
-def has_snapshot_sequences(workflow):
-    if any(
-        ((node.get('templateRef') or {}).get('template') or node.get('templateName') or '').lower()
-        == 'runsnapshotsequence'
-        for node in workflow_nodes(workflow).values()
-    ):
-        return True
+def _workflow_config(workflow):
     for parameter in workflow.get('spec', {}).get('arguments', {}).get('parameters', []):
         if parameter.get('name') == 'config':
             try:
-                return bool(yaml.safe_load(parameter.get('value', '{}')).get('snapshotSequences'))
+                value = yaml.safe_load(parameter.get('value', '{}'))
+                return value if isinstance(value, dict) else {}
             except (yaml.YAMLError, TypeError, AttributeError):
-                return False
-    return False
+                return {}
+    return {}
+
+
+def has_snapshot_sequences(workflow):
+    return bool(_workflow_config(workflow).get('snapshotSequences')) or any(
+        ((node.get('templateRef') or {}).get('template') or node.get('templateName') or '').lower()
+        == 'runsnapshotsequence'
+        for node in workflow_nodes(workflow).values()
+    )
+
+
+def snapshot_sequence_migration_names(workflow):
+    """Resolve the initial sequence resources, including a baseline with no checkpoint yet."""
+    config = _workflow_config(workflow)
+    indices = {
+        step['migrationIndex']
+        for plan in config.get('snapshotSequences', [])
+        for step in plan.get('steps', [])
+    }
+    return {
+        migration.get('resourceName')
+        for index, migration in enumerate(config.get('snapshotMigrations', []))
+        if index in indices
+    }
 
 
 def owned_children(workflow, children):

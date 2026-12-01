@@ -63,7 +63,7 @@ def stop_workflow(namespace, name):
         return False
 
 
-def delete_workflow(namespace, name):
+def delete_workflow(namespace, name, foreground=False):
     """Delete an Argo workflow."""
     custom = client.CustomObjectsApi()
     try:
@@ -73,7 +73,7 @@ def delete_workflow(namespace, name):
             namespace=namespace,
             plural='workflows',
             name=name,
-            propagation_policy='Foreground',
+            **({'propagation_policy': 'Foreground'} if foreground else {}),
         )
         return True
     except ApiException as e:

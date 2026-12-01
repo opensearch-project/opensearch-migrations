@@ -10,7 +10,7 @@ from kubernetes.client.rest import ApiException
 from ..models.utils import ExitCode, load_k8s_config, get_current_namespace
 from .artifact_store import ArtifactStoreError, artifact_uri, delete_artifact_prefix
 from .argo_utils import get_workflow, stop_workflow, delete_workflow, wait_until_workflow_deleted
-from ..child_workflows import has_snapshot_sequences
+from ..child_workflows import has_snapshot_sequences, snapshot_sequence_migration_names
 from .crd_utils import (
     CRD_GROUP,
     CRD_VERSION,
@@ -748,12 +748,18 @@ def _remove_snapshot_round_workflows(namespace, name):
         workflow = get_workflow(namespace, root_name, include_children=False)
         if not workflow or not has_snapshot_sequences(workflow):
             return True
+        if not (
+            migration.get('spec', {}).get('previousMigrationResourceName')
+            or 'backfillSequence' in migration.get('status', {})
+            or name in snapshot_sequence_migration_names(workflow)
+        ):
+            return True
         # Foreground removal waits for both the supervisor and its owned rounds.
         # The durable migration CRs and their checkpoint are independent owners.
         if not stop_workflow(namespace, root_name):
             # Parallel reset of another sequence may have already removed this parent.
             return get_workflow(namespace, root_name, include_children=False) is None
-        return delete_workflow(namespace, root_name) and wait_until_workflow_deleted(
+        return delete_workflow(namespace, root_name, foreground=True) and wait_until_workflow_deleted(
             namespace, root_name, timeout_seconds=OWNED_RESOURCE_DELETION_TIMEOUT_SECONDS)
     except ApiException as error:
         if error.status == 404:
