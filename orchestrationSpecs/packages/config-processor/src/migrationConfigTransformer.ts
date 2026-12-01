@@ -27,7 +27,6 @@ import {
     NORMALIZED_PARAMETERIZED_MIGRATION_CONFIG,
     SOLR_EXTERNAL_BACKUP_CONFIG,
     TRAFFIC_CONFIG,
-    S3_CAPTURED_TRAFFIC_SOURCE,
     PER_SNAPSHOT_MIGRATION_CONFIG_RECORD,
     PROXY_TLS_CONFIG,
     CERT_MANAGER_ISSUER_REF,
@@ -92,19 +91,11 @@ const NORMALIZED_PROXY_TLS = z.discriminatedUnion("mode", [
     }),
     ...OTHER_PROXY_TLS,
 ]);
-// Traffic normalization removes the empty-topic sentinel. Reading saved options must not put it back.
 const NORMALIZED_TRAFFIC_CONFIG = TRAFFIC_CONFIG.safeExtend({
     proxies: z.record(
         TRAFFIC_CONFIG.shape.proxies.unwrap().removeDefault().keyType,
         CAPTURE_CONFIG.extend({
-            kafkaTopic: CAPTURE_CONFIG.shape.kafkaTopic.unwrap().removeDefault().optional(),
             proxyConfig: CAPTURE_CONFIG.shape.proxyConfig.safeExtend({tls: NORMALIZED_PROXY_TLS.optional()}),
-        }),
-    ).optional(),
-    s3Sources: z.record(
-        TRAFFIC_CONFIG.shape.s3Sources.unwrap().removeDefault().keyType,
-        S3_CAPTURED_TRAFFIC_SOURCE.extend({
-            kafkaTopic: S3_CAPTURED_TRAFFIC_SOURCE.shape.kafkaTopic.unwrap().removeDefault().optional(),
         }),
     ).optional(),
 });
@@ -687,17 +678,13 @@ function prepareProxyConfig(
 }
 
 function normalizeTrafficConfig(traffic: InputConfig["traffic"]): InputConfig["traffic"] {
-    // Drop user-schema sentinel placeholders that are equivalent to omission so
-    // AJV validates the canonical user config rather than Zod's empty-string defaults.
     if (!traffic) {
         return traffic;
     }
 
     const normalizedProxies: NonNullable<InputConfig["traffic"]>["proxies"] = {};
     for (const [key, proxy] of Object.entries(traffic.proxies ?? {})) {
-        let normalized = proxy.kafkaTopic === ""
-            ? (({kafkaTopic, ...rest}) => rest)(proxy)
-            : proxy;
+        let normalized = proxy;
 
         // Secure-by-default: inject self-signed TLS when no TLS config is specified.
         // Users can opt out with tls.mode: "plaintext".
@@ -723,21 +710,10 @@ function normalizeTrafficConfig(traffic: InputConfig["traffic"]): InputConfig["t
         normalizedProxies[key] = normalized;
     }
 
-    const normalizedS3Sources: NonNullable<InputConfig["traffic"]>["s3Sources"] = {};
-    for (const [key, s3] of Object.entries(traffic.s3Sources ?? {})) {
-        // Same sentinel-placeholder strip as proxies — empty-string kafkaTopic
-        // means "default to the source name", and the unified schema rejects
-        // empty strings for that field.
-        const normalized = s3.kafkaTopic === ""
-            ? (({kafkaTopic, ...rest}) => rest)(s3)
-            : s3;
-        normalizedS3Sources[key] = normalized;
-    }
-
     return {
         ...traffic,
         proxies: normalizedProxies,
-        s3Sources: normalizedS3Sources,
+        s3Sources: traffic.s3Sources ?? {},
     };
 }
 

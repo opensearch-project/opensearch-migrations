@@ -1125,8 +1125,9 @@ describe('MigrationConfigTransformer validation', () => {
         expect(metadataOnly.configChecksum).not.toEqual(backfillOnly.configChecksum);
     });
 
-    it('should normalize workflow-managed Kafka auth and drop empty kafkaTopic placeholders before AJV validation', () => {
+    it('should normalize workflow-managed Kafka auth and preserve omitted Kafka topics', () => {
         const parsed = OVERALL_MIGRATION_CONFIG.parse(baseConfig);
+        expect(parsed.traffic?.proxies?.proxy1).not.toHaveProperty("kafkaTopic");
         const normalized = normalizeUserConfig(parsed);
 
         expect(normalized.kafkaClusterConfiguration.default).toMatchObject({

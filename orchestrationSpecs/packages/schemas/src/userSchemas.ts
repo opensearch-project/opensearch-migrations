@@ -1498,8 +1498,8 @@ export const SOURCE_CLUSTER_REPOS_RECORD =
 export const CAPTURE_CONFIG = z.object({
     kafka: z.string().regex(K8S_NAMING_PATTERN).default("default").optional()
         .describe("Label of the Kafka cluster to use for captured traffic. Must match a key in kafkaClusterConfiguration."),
-    kafkaTopic: z.string().regex(K8S_NAMING_PATTERN).default("").optional()
-        .describe("Kafka topic name for captured traffic. If empty, defaults to the proxy name (the key in the proxies record)."),
+    kafkaTopic: z.string().regex(K8S_NAMING_PATTERN).optional()
+        .describe("Kafka topic name for captured traffic. If omitted, defaults to the proxy name (the key in the proxies record)."),
     source: z.string()
         .describe("Name of the source cluster this proxy sits in front of. Must match a key in sourceClusters."),
     skipApproval: z.boolean().optional()
@@ -1519,8 +1519,8 @@ export const S3_CAPTURED_TRAFFIC_SOURCE = z.object({
             "LocalStack endpoints are automatically resolved to IP addresses during config transformation."),
     kafka: z.string().regex(K8S_NAMING_PATTERN).default("default").optional()
         .describe("Label of the Kafka cluster to load captured traffic into. Must match a key in kafkaClusterConfiguration."),
-    kafkaTopic: z.string().regex(K8S_NAMING_PATTERN).default("").optional()
-        .describe("Kafka topic name to load captured traffic into. If empty, defaults to the s3Source name (the key in the s3Sources record)."),
+    kafkaTopic: z.string().regex(K8S_NAMING_PATTERN).optional()
+        .describe("Kafka topic name to load captured traffic into. If omitted, defaults to the s3Source name (the key in the s3Sources record)."),
     sourceLabel: z.string()
         .describe("Label of the source cluster this dump was originally captured from. " +
             "Used for resource labeling. Does NOT need to match a sourceClusters key " +
@@ -1594,12 +1594,12 @@ export const TRAFFIC_CONFIG = z.object({
     };
     for (const [name, p] of Object.entries(proxies)) {
         const cluster = p.kafka ?? "default";
-        const topic = (p.kafkaTopic && p.kafkaTopic !== "") ? p.kafkaTopic : name;
+        const topic = p.kafkaTopic ?? name;
         recordClaim(cluster, topic, { kind: 'proxy', name }, ['proxies', name, 'kafkaTopic']);
     }
     for (const [name, s3] of Object.entries(s3Sources)) {
         const cluster = s3.kafka ?? "default";
-        const topic = (s3.kafkaTopic && s3.kafkaTopic !== "") ? s3.kafkaTopic : name;
+        const topic = s3.kafkaTopic ?? name;
         recordClaim(cluster, topic, { kind: 's3Source', name }, ['s3Sources', name, 'kafkaTopic']);
     }
     for (const [name, rc] of Object.entries(data.replayers)) {

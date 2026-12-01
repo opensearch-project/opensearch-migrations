@@ -7489,8 +7489,7 @@ exports[`test schemas matches expected argo user matches expected 1`] = `
               "kafkaTopic": {
                 "type": "string",
                 "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$",
-                "default": "",
-                "description": "Kafka topic name for captured traffic. If empty, defaults to the proxy name (the key in the proxies record)."
+                "description": "Kafka topic name for captured traffic. If omitted, defaults to the proxy name (the key in the proxies record)."
               },
               "source": {
                 "type": "string",
@@ -8060,8 +8059,7 @@ exports[`test schemas matches expected argo user matches expected 1`] = `
               "kafkaTopic": {
                 "type": "string",
                 "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$",
-                "default": "",
-                "description": "Kafka topic name to load captured traffic into. If empty, defaults to the s3Source name (the key in the s3Sources record)."
+                "description": "Kafka topic name to load captured traffic into. If omitted, defaults to the s3Source name (the key in the s3Sources record)."
               },
               "sourceLabel": {
                 "type": "string",
