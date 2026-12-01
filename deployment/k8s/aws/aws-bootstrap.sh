@@ -141,6 +141,8 @@ while [[ $# -gt 0 ]]; do
       echo "  --skip-cfn-deploy                         Skip CloudFormation deployment. Use when the Migration"
       echo "                                            Assistant stack is already deployed and you only want to"
       echo "                                            bootstrap the EKS cluster (install helm chart, images, etc)."
+      echo "                                            For a Terraform-provisioned cluster, first load the module's"
+      echo "                                            migration_environment output into the shell."
       echo ""
       echo "CloudFormation deployment options:"
       echo "  --stack-name <name>                       CloudFormation stack name (required with --deploy-*-cfn)."
@@ -265,6 +267,10 @@ while [[ $# -gt 0 ]]; do
       echo "     --vpc-id vpc-0abc123 --subnet-ids subnet-111,subnet-222 --region us-east-1"
       echo ""
       echo "  # Bootstrap only (CloudFormation stack already deployed):"
+      echo "  $0 --skip-cfn-deploy --stage dev --region us-east-1"
+      echo ""
+      echo "  # Bootstrap a cluster provisioned by deployment/terraform/aws:"
+      echo "  eval \"\$(terraform -chdir=deployment/terraform/aws output -raw migration_environment)\""
       echo "  $0 --skip-cfn-deploy --stage dev --region us-east-1"
       echo ""
       echo "  # Add an admin to an existing cluster WITHOUT re-running the whole bootstrap:"
@@ -829,6 +835,130 @@ fi
 # generates later (tags, private ECR), so keep this copy for the cluster check after CFN.
 user_helm_values="$extra_helm_values"
 
+# --- source helper scripts (inlined by assemble-bootstrap.sh for release) ---
+# @source deployment/k8s/charts/aggregates/migrationAssistantWithArgo/scripts/mirrorToEcrUtils.sh
+# @source deployment/k8s/charts/aggregates/migrationAssistantWithArgo/scripts/mirrorToEcr.sh
+# @source deployment/k8s/charts/aggregates/migrationAssistantWithArgo/scripts/generatePrivateEcrValues.sh
+# @source deployment/k8s/charts/aggregates/migrationAssistantWithArgo/scripts/bootstrapMirror.sh
+_bootstrap_source_helpers() {
+  local scripts_dir="${base_dir}/deployment/k8s/charts/aggregates/migrationAssistantWithArgo/scripts"
+  # shellcheck source=../../../charts/aggregates/migrationAssistantWithArgo/scripts/mirrorToEcrUtils.sh
+  . "$scripts_dir/mirrorToEcrUtils.sh"
+  # shellcheck source=../../../charts/aggregates/migrationAssistantWithArgo/scripts/mirrorToEcr.sh
+  . "$scripts_dir/mirrorToEcr.sh"
+  # shellcheck source=../../../charts/aggregates/migrationAssistantWithArgo/scripts/generatePrivateEcrValues.sh
+  . "$scripts_dir/generatePrivateEcrValues.sh"
+  # shellcheck source=../../../charts/aggregates/migrationAssistantWithArgo/scripts/bootstrapMirror.sh
+  . "$scripts_dir/bootstrapMirror.sh"
+}
+# Only source if functions aren't already defined (i.e., not assembled).
+if ! type mirror_bootstrap_artifacts &>/dev/null; then
+  _bootstrap_source_helpers
+fi
+
+mirror_pid=""
+mirror_registry_file=""
+ecr_values_file=""
+mirror_inputs_prepared=false
+include_ma_images=false
+
+cleanup_bootstrap_mirroring() {
+  [[ "${BASH_SUBSHELL:-0}" -eq 0 ]] || return
+  if [[ -n "$mirror_pid" ]] && kill -0 "$mirror_pid" 2>/dev/null; then
+    echo "Stopping in-flight ECR mirroring..." >&2
+    kill "$mirror_pid" 2>/dev/null || true
+    wait "$mirror_pid" 2>/dev/null || true
+  fi
+  [[ -z "$mirror_registry_file" ]] || rm -f "$mirror_registry_file"
+  [[ -z "$ecr_values_file" ]] || rm -f "$ecr_values_file"
+}
+trap cleanup_bootstrap_mirroring EXIT
+
+prepare_bootstrap_mirroring() {
+  [[ "$mirror_inputs_prepared" == "true" ]] && return
+
+  echo "Preparing private ECR mirror inputs..."
+  mirror_manifest_file=$(resolve_mirror_manifest_file)
+  echo "Using ECR mirror manifest: ${mirror_manifest_file}"
+  load_private_ecr_manifest "$mirror_manifest_file"
+
+  include_ma_images=true
+  if [[ "$build" == "true" && -z "$ma_images_source" ]]; then
+    include_ma_images=false
+  fi
+
+  mirror_registry_file=$(mktemp)
+  ecr_values_file=$(mktemp)
+  if [[ -n "$extra_helm_values" ]]; then
+    extra_helm_values="$extra_helm_values,$ecr_values_file"
+  else
+    extra_helm_values="$ecr_values_file"
+  fi
+  mirror_inputs_prepared=true
+}
+
+start_bootstrap_mirroring() {
+  local registry_source="$1" registry_value="$2"
+  [[ -n "$mirror_pid" ]] && return
+  prepare_bootstrap_mirroring
+
+  (
+    local registry_uri mirror_child_pid="" mirror_rc=0
+    stop_mirror_child() {
+      if [[ -n "$mirror_child_pid" ]] && kill -0 "$mirror_child_pid" 2>/dev/null; then
+        kill "$mirror_child_pid" 2>/dev/null || true
+        wait "$mirror_child_pid" 2>/dev/null || true
+      fi
+    }
+    trap 'stop_mirror_child; exit 129' HUP
+    trap 'stop_mirror_child; exit 130' INT
+    trap 'stop_mirror_child; exit 143' TERM
+    trap 'stop_mirror_child' EXIT
+
+    if [[ "$registry_source" == "repository" ]]; then
+      registry_uri=$(wait_for_ecr_repository_uri "$region" "$registry_value")
+    else
+      registry_uri="$registry_value"
+    fi
+    printf '%s\n' "$registry_uri" > "$mirror_registry_file"
+    echo "Starting private ECR mirroring against $registry_uri..."
+    mirror_bootstrap_artifacts "$registry_uri" "$region" "$IMAGES" "$CHARTS" \
+      "$include_ma_images" "$BOOTSTRAP_ARTIFACT_VERSION" "$IMAGE_TAG" \
+      "$ma_images_source" "$ecr_values_file" &
+    mirror_child_pid=$!
+    wait "$mirror_child_pid" || mirror_rc=$?
+    mirror_child_pid=""
+    trap - EXIT HUP INT TERM
+    exit "$mirror_rc"
+  ) &
+  mirror_pid=$!
+}
+
+wait_for_bootstrap_mirroring() {
+  local mirrored_registry
+  [[ -n "$mirror_pid" ]] || return
+
+  echo "Waiting for private ECR mirroring to finish..."
+  if ! wait "$mirror_pid"; then
+    mirror_pid=""
+    echo "Private ECR mirroring failed." >&2
+    exit 1
+  fi
+  mirror_pid=""
+
+  mirrored_registry=$(cat "$mirror_registry_file")
+  if [[ "$mirrored_registry" != "$MIGRATIONS_ECR_REGISTRY" ]]; then
+    echo "Error: Mirrored into '$mirrored_registry', but CloudFormation exported" >&2
+    echo "       '$MIGRATIONS_ECR_REGISTRY'." >&2
+    exit 1
+  fi
+  echo "Private ECR mirroring completed successfully."
+}
+
+if [[ "$push_images_to_ecr" == "true" && "$grant_eks_access_only" != "true" ]]; then
+  prepare_bootstrap_mirroring
+fi
+
 # --- CFN deployment (optional) ---
 if [[ "$deploy_cfn" == "true" ]]; then
   # Determine template source
@@ -914,14 +1044,22 @@ if [[ "$deploy_cfn" == "true" ]]; then
   echo "Deploying CloudFormation stack: $cfn_stack_name"
 
   # Check for stack states that prevent deployment
+  cfn_operation_in_progress=false
   if aws cloudformation describe-stacks --stack-name "$cfn_stack_name" ${region:+--region "$region"} >/dev/null 2>&1; then
     _stack_status=$(aws cloudformation describe-stacks --stack-name "$cfn_stack_name" ${region:+--region "$region"} \
       --query 'Stacks[0].StackStatus' --output text 2>/dev/null)
-    if [[ "$_stack_status" == *_IN_PROGRESS ]]; then
-      echo "Error: Stack $cfn_stack_name is in $_stack_status state." >&2
-      echo "Wait for the current operation to complete before re-running." >&2
-      exit 1
-    fi
+    case "$_stack_status" in
+      CREATE_IN_PROGRESS|UPDATE_IN_PROGRESS|UPDATE_COMPLETE_CLEANUP_IN_PROGRESS|IMPORT_IN_PROGRESS)
+        echo "Stack $cfn_stack_name is already in $_stack_status state."
+        echo "Attaching to the in-progress operation instead of starting another update."
+        cfn_operation_in_progress=true
+        ;;
+      *_IN_PROGRESS)
+        echo "Error: Stack $cfn_stack_name is in $_stack_status state." >&2
+        echo "Wait for that operation to finish before re-running." >&2
+        exit 1
+        ;;
+    esac
     if [[ "$_stack_status" == "DELETE_FAILED" || "$_stack_status" == "UPDATE_ROLLBACK_FAILED" ]]; then
       echo "Error: Stack $cfn_stack_name is in $_stack_status state." >&2
       echo "Manual intervention required before re-running." >&2
@@ -931,14 +1069,21 @@ if [[ "$deploy_cfn" == "true" ]]; then
 
   # Stream CloudFormation stack events in the background while deploy runs.
   # Polls describe-stack-events every 10s, prints new resource status changes.
+  # This is a progress display, not a full history: --no-paginate fetches only the
+  # first (newest) page of events instead of the whole stack history on every poll.
+  # The API returns events newest first; the query reverses that page so events print
+  # in the order they happened. (Reversing in the query rather than piping through
+  # `tac` keeps this working on macOS, which does not ship `tac`. The query is applied
+  # per page, which is another reason to fetch only one.)
   stream_cfn_events() {
     local seen_file
     seen_file=$(mktemp)
     trap "rm -f '$seen_file'" RETURN
     while true; do
       aws cloudformation describe-stack-events --stack-name "$cfn_stack_name" ${region:+--region "$region"} \
-        --query 'StackEvents[].[EventId,Timestamp,ResourceStatus,ResourceType,LogicalResourceId,ResourceStatusReason]' \
-        --output text 2>/dev/null | tac | while IFS=$'\t' read -r eid ts status rtype logical reason; do
+        --no-paginate \
+        --query 'reverse(StackEvents)[].[EventId,Timestamp,ResourceStatus,ResourceType,LogicalResourceId,ResourceStatusReason]' \
+        --output text 2>/dev/null | while IFS=$'\t' read -r eid ts status rtype logical reason; do
           grep -qxF "$eid" "$seen_file" 2>/dev/null && continue
           echo "$eid" >> "$seen_file"
           [[ "$reason" == "None" ]] && reason=""
@@ -967,24 +1112,85 @@ if [[ "$deploy_cfn" == "true" ]]; then
     return $rc
   }
 
-  run_cfn_deploy \
-    || { echo "CloudFormation deployment failed for: $cfn_stack_name"; exit 1; }
+  wait_for_cfn_operation() {
+    local stream_pid stack_status rc=0
+    local poll_interval="${CFN_POLL_INTERVAL:-10}"
+    stream_cfn_events &
+    stream_pid=$!
+    while true; do
+      stack_status=$(aws cloudformation describe-stacks \
+        --stack-name "$cfn_stack_name" \
+        ${region:+--region "$region"} \
+        --query 'Stacks[0].StackStatus' \
+        --output text 2>/dev/null || true)
+      case "$stack_status" in
+        *_IN_PROGRESS)
+          sleep "$poll_interval"
+          ;;
+        CREATE_COMPLETE|UPDATE_COMPLETE|IMPORT_COMPLETE)
+          break
+          ;;
+        *)
+          echo "CloudFormation operation ended in $stack_status." >&2
+          rc=1
+          break
+          ;;
+      esac
+    done
+    kill "$stream_pid" 2>/dev/null || true
+    wait "$stream_pid" 2>/dev/null || true
+    return "$rc"
+  }
+
+  if [[ "$push_images_to_ecr" == "true" ]]; then
+    start_bootstrap_mirroring \
+      repository "migration-ecr-${stage_filter}-${region}"
+  fi
+
+  if [[ "$cfn_operation_in_progress" == "true" ]]; then
+    wait_for_cfn_operation \
+      || { echo "CloudFormation deployment failed for: $cfn_stack_name"; exit 1; }
+  else
+    run_cfn_deploy \
+      || { echo "CloudFormation deployment failed for: $cfn_stack_name"; exit 1; }
+  fi
 
   echo "CloudFormation stack deployed successfully: $cfn_stack_name"
 fi
 
-if ! output=$(get_cfn_export); then
-  echo "Unable to find any CloudFormation stacks with a 'MigrationsExportString' export${region:+ in region '$region'}${stage_filter:+ matching stage '$stage_filter'}." >&2
-  echo "Has the Migration Assistant CloudFormation template been deployed?" >&2
-  if [[ -z "$region" ]]; then
-    echo "No --region specified; used default region from AWS CLI config." >&2
+# The AWS Terraform module's migration_environment output exports the same values as the
+# MigrationsExportString, so an environment that already holds them needs no CloudFormation stack.
+exports_from_environment=false
+if [[ "$deploy_cfn" == "false" && -n "${MIGRATIONS_EKS_CLUSTER_NAME:-}" &&
+      -n "${MIGRATIONS_ECR_REGISTRY:-}" && -n "${SNAPSHOT_ROLE+set}" ]]; then
+  if [[ -n "$stage_filter" && "$stage_filter" != "${STAGE:-}" ]]; then
+    echo "Error: --stage '$stage_filter' does not match STAGE='${STAGE:-}' from the environment." >&2
+    echo "  Unset the MIGRATIONS_* exports to use CloudFormation, or load the matching environment." >&2
+    exit 1
   fi
-  echo "If the stack is in a different region, re-run with --region <region>." >&2
-  echo "To deploy the stack now, re-run with --deploy-create-vpc-cfn or --deploy-import-vpc-cfn." >&2
-  exit 1
+  if [[ -n "$region" && -n "${AWS_CFN_REGION:-}" && "$region" != "$AWS_CFN_REGION" ]]; then
+    echo "Error: --region '$region' does not match AWS_CFN_REGION='$AWS_CFN_REGION' from the environment." >&2
+    echo "  Unset the MIGRATIONS_* exports to use CloudFormation, or load the matching environment." >&2
+    exit 1
+  fi
+  exports_from_environment=true
+  echo "Using Migration Assistant exports from the environment (cluster ${MIGRATIONS_EKS_CLUSTER_NAME});" \
+    "skipping the CloudFormation export lookup."
+else
+  if ! output=$(get_cfn_export); then
+    echo "Unable to find any CloudFormation stacks with a 'MigrationsExportString' export${region:+ in region '$region'}${stage_filter:+ matching stage '$stage_filter'}." >&2
+    echo "Has the Migration Assistant CloudFormation template been deployed?" >&2
+    if [[ -z "$region" ]]; then
+      echo "No --region specified; used default region from AWS CLI config." >&2
+    fi
+    echo "If the stack is in a different region, re-run with --region <region>." >&2
+    echo "To deploy the stack now, re-run with --deploy-create-vpc-cfn or --deploy-import-vpc-cfn." >&2
+    echo "For a Terraform-provisioned environment, first run: eval \"\$(terraform output -raw migration_environment)\"" >&2
+    exit 1
+  fi
+  echo "Setting ENV variables: $output"
+  eval "$output"
 fi
-echo "Setting ENV variables: $output"
-eval "$output"
 
 AWS_ACCOUNT="${AWS_ACCOUNT:-$(aws sts get-caller-identity --query Account --output text)}"
 AWS_CFN_REGION="${AWS_CFN_REGION:-$(aws configure get region)}"
@@ -992,8 +1198,13 @@ STAGE="${STAGE:-${MA_STAGE:-dev}}"
 MA_QUALIFIER="${MA_QUALIFIER:-${MIGRATIONS_QUALIFIER:-default}}"
 
 # Validate required variables from CFN exports
+required_vars=(MIGRATIONS_EKS_CLUSTER_NAME MIGRATIONS_ECR_REGISTRY)
+# Terraform exports an empty SNAPSHOT_ROLE when create_opensearch_service_snapshot_role is false.
+if [[ "$exports_from_environment" != "true" ]]; then
+  required_vars+=(SNAPSHOT_ROLE)
+fi
 missing_vars=()
-for var in MIGRATIONS_EKS_CLUSTER_NAME MIGRATIONS_ECR_REGISTRY SNAPSHOT_ROLE; do
+for var in "${required_vars[@]}"; do
   if [[ -z "${!var:-}" ]]; then
     missing_vars+=("$var")
   fi
@@ -1003,6 +1214,10 @@ if [[ ${#missing_vars[@]} -gt 0 ]]; then
   printf '  %s\n' "${missing_vars[@]}" >&2
   echo "This may indicate the stack was deployed with an older template version." >&2
   exit 1
+fi
+
+if [[ "$push_images_to_ecr" == "true" && "$grant_eks_access_only" != "true" && -z "$mirror_pid" ]]; then
+  start_bootstrap_mirroring registry "$MIGRATIONS_ECR_REGISTRY"
 fi
 
 # Show resolved configuration and sources
@@ -1095,6 +1310,41 @@ else
   kubectl config use-context "${KUBE_CONTEXT}" >/dev/null 2>&1
 fi
 
+# NodeClass that the Helm chart's NodePools will reference. The built-in EKS-managed class is the
+# default, while --tags creates the named class below. On --skip-cfn-deploy this is resolved from
+# the live cluster before any builds or Helm installs.
+auto_mode_node_class="default"
+AUTO_MODE_TAGGED_NODE_CLASS="migrations-tagged"
+AUTO_MODE_BOOTSTRAP_NODE_POOL="migrations-bootstrap-pool"
+configure_tagged_auto_mode_compute_requested=false
+user_node_class_override=""
+
+extract_rendered_node_class_names() {
+  awk '
+    {
+      match($0, /^[[:space:]]*/)
+      indent = RLENGTH
+      line = $0
+      sub(/^[[:space:]]*/, "", line)
+
+      if (in_ref && indent <= ref_indent && line != "") {
+        in_ref = 0
+      }
+      if (line == "nodeClassRef:") {
+        in_ref = 1
+        ref_indent = indent
+        next
+      }
+      if (in_ref && line ~ /^name:[[:space:]]*/) {
+        sub(/^name:[[:space:]]*/, "", line)
+        gsub(/^"|"$/, "", line)
+        print line
+        in_ref = 0
+      }
+    }
+  ' | sort -u
+}
+
 # --- validate --helm-values against the cluster ---
 # This is the first point the cluster is reachable, and it comes before anything slow or
 # cluster-mutating: the Auto Mode compute changes for --tags, image mirroring and --build. Render
@@ -1106,13 +1356,22 @@ validate_helm_values_against_cluster() {
   [[ -z "$user_helm_values" || "$use_general_node_pool" == "true" ]] && return 0
   resolve_chart_source
 
-  local eks_values nodepool f
-  local -a values_args files
+  local eks_values nodepool node_class_probe f node_class_values_file
+  local node_class_sentinel="auto-mode-discovery-sentinel"
+  local -a values_args=() files rendered_node_classes=()
   if [[ -f "$ma_chart_dir" ]]; then
     eks_values=$(tar -xzOf "$ma_chart_dir" migration-assistant/valuesEks.yaml)
   else
     eks_values=$(<"$ma_chart_dir/valuesEks.yaml")
   fi
+
+  # Put a valid sentinel before the deployer's values. If the rendered NodePools replace it, the
+  # deployer explicitly selected aws.nodeClassName and that selection takes precedence over
+  # automatic cluster discovery. A --set flag cannot be used here because Helm always gives it
+  # precedence over values files regardless of argument order.
+  node_class_values_file=$(mktemp)
+  printf 'aws:\n  nodeClassName: %s\n' "$node_class_sentinel" > "$node_class_values_file"
+  values_args=(-f "$node_class_values_file")
   IFS=',' read -ra files <<< "$user_helm_values"
   for f in "${files[@]}"; do values_args+=(-f "$f"); done
 
@@ -1121,12 +1380,44 @@ validate_helm_values_against_cluster() {
     --set stageName="$STAGE" --set aws.region="$AWS_CFN_REGION" --set-string aws.account="$AWS_ACCOUNT" \
     --set aws.eksClusterName="$MIGRATIONS_EKS_CLUSTER_NAME" \
     --show-only templates/resources/aws/workloadsNodePool.yaml <<< "$eks_values") \
-    || { echo "Error: failed to render workload NodePools from --helm-values." >&2; exit 1; }
-  kubectl --context="$KUBE_CONTEXT" apply --dry-run=server -f - <<< "$nodepool" >/dev/null \
-    || { echo "Error: the cluster rejected workload NodePools as rendered from --helm-values:" >&2
-         echo "$nodepool" >&2
-         echo "  Nothing was changed. Fix the workloadsNodePool values and re-run the bootstrap." >&2
+    || { rm -f "$node_class_values_file"
+         echo "Error: failed to render workload NodePools from --helm-values." >&2
          exit 1; }
+  # The workload pools can be disabled by a values file while the dedicated migration-console
+  # NodePool remains enabled. Probe that template too so any effective aws.nodeClassName is still
+  # validated and passed consistently to BuildKit.
+  node_class_probe=$(helm template "$namespace" "$ma_chart_dir" --kube-version 1.35.0 -f - "${values_args[@]}" \
+    --set stageName="$STAGE" --set aws.region="$AWS_CFN_REGION" --set-string aws.account="$AWS_ACCOUNT" \
+    --set aws.eksClusterName="$MIGRATIONS_EKS_CLUSTER_NAME" \
+    --show-only templates/resources/migrationConsole.yaml <<< "$eks_values") \
+    || { rm -f "$node_class_values_file"
+         echo "Error: failed to resolve aws.nodeClassName from --helm-values." >&2
+         exit 1; }
+  rm -f "$node_class_values_file"
+
+  while IFS= read -r f; do
+    [[ -n "$f" ]] && rendered_node_classes+=("$f")
+  done < <(printf '%s\n%s\n' "$nodepool" "$node_class_probe" | extract_rendered_node_class_names)
+  if [[ ${#rendered_node_classes[@]} -gt 1 ]]; then
+    echo "Error: --helm-values rendered workload NodePools with multiple NodeClasses:" >&2
+    printf '  %s\n' "${rendered_node_classes[@]}" >&2
+    exit 1
+  fi
+  if [[ ${#rendered_node_classes[@]} -eq 1 &&
+        "${rendered_node_classes[0]}" != "$node_class_sentinel" ]]; then
+    user_node_class_override="${rendered_node_classes[0]}"
+    echo "  Explicit aws.nodeClassName override: ${user_node_class_override}"
+  fi
+
+  # A values file may deliberately disable the chart-managed NodePools. There is then no manifest
+  # for the API server to validate, and its aws.nodeClassName value is irrelevant to this chart.
+  if [[ -n "${nodepool//[[:space:]]/}" ]]; then
+    kubectl --context="$KUBE_CONTEXT" apply --dry-run=server -f - <<< "$nodepool" >/dev/null \
+      || { echo "Error: the cluster rejected workload NodePools as rendered from --helm-values:" >&2
+           echo "$nodepool" >&2
+           echo "  Nothing was changed. Fix the workloadsNodePool values and re-run the bootstrap." >&2
+           exit 1; }
+  fi
 }
 validate_helm_values_against_cluster
 
@@ -1142,12 +1433,6 @@ validate_helm_values_against_cluster
 # built-in "system"/"general-purpose" NodePools are hard-wired to it. Tagging every node therefore
 # means replacing all three with our own, which is why this only happens when --tags is given.
 # =============================================================================
-
-# NodeClass that the Helm chart's NodePools will reference. Stays "default" (the EKS-managed one)
-# unless tags need to be carried. Must not be named "default": EKS owns that name.
-auto_mode_node_class="default"
-AUTO_MODE_TAGGED_NODE_CLASS="migrations-tagged"
-AUTO_MODE_BOOTSTRAP_NODE_POOL="migrations-bootstrap-pool"
 
 # Inherit the deployed stack's tags when --tags was not passed, so that a re-run (in particular
 # --skip-cfn-deploy, which never touches stack tags) keeps the cluster's tagging in step with the
@@ -1174,19 +1459,210 @@ emit_resource_tags_yaml() {
   done
 }
 
-# Write the tags into a Helm values file. The chart uses them for the StorageClass's
-# tagSpecification parameters and for load balancer annotations, and needs nodeClassName so its
-# NodePools bind to the NodeClass created below rather than to "default".
-emit_tag_helm_values() {
+print_auto_mode_compute_state() {
+  local nodepools_json="$1"
+  local nodeclasses_json="$2"
+  echo "  In-cluster NodePool references:" >&2
+  jq -r '
+    if (.items | length) == 0 then
+      "    <none>"
+    else
+      .items[] |
+        "    NodePool/\(.metadata.name) -> NodeClass/\(.spec.template.spec.nodeClassRef.name // "<missing>")"
+    end
+  ' <<< "$nodepools_json" >&2
+  echo "  In-cluster NodeClasses:" >&2
+  jq -r '
+    if (.items | length) == 0 then
+      "    <none>"
+    else
+      .items[] |
+        ([.status.conditions[]? | select(.type == "Ready") | .status] | last // "Missing") as $ready |
+        "    NodeClass/\(.metadata.name) Ready=\($ready)"
+    end
+  ' <<< "$nodeclasses_json" >&2
+}
+
+restore_auto_mode_node_class() {
+  local node_class_name="$1"
+  local restore_resource_tags="${2:-false}"
+  local nodeclass_json ready_status tag_key tag_value restored_count=0
+
+  if ! nodeclass_json=$(kubectl --context="${KUBE_CONTEXT}" \
+      get nodeclass "$node_class_name" -o json 2>/dev/null); then
+    echo "Error: selected EKS Auto Mode NodeClass '${node_class_name}' does not exist." >&2
+    echo "  Refusing to install NodePools that would remain unusable." >&2
+    return 1
+  fi
+  ready_status=$(jq -r \
+    '[.status.conditions[]? | select(.type == "Ready") | .status] | last // "Missing"' \
+    <<< "$nodeclass_json")
+  if [[ "$ready_status" != "True" ]]; then
+    echo "Error: selected EKS Auto Mode NodeClass '${node_class_name}' is not Ready" >&2
+    echo "  (Ready=${ready_status}). Refusing to install NodePools that cannot provision nodes." >&2
+    return 1
+  fi
+
+  if [[ "$restore_resource_tags" == "true" && "$node_class_name" != "default" ]]; then
+    while IFS= read -r -d '' tag_key && IFS= read -r -d '' tag_value; do
+      validate_and_add_tag "$tag_key" "$tag_value" "NodeClass/${node_class_name} tag"
+      restored_count=$((restored_count + 1))
+    done < <(jq -j '(.spec.tags // {}) | to_entries[] | .key, "\u0000", (.value | tostring), "\u0000"' \
+      <<< "$nodeclass_json")
+    echo "  Restored ${restored_count} resource tag(s) from NodeClass/${node_class_name}."
+  fi
+}
+
+discover_auto_mode_node_class() {
+  local nodepools_json nodeclasses_json candidate="" candidate_source=""
+  local bootstrap_count
+  local -a referenced_node_classes=() available_node_classes=()
+
+  echo "Discovering the existing cluster's EKS Auto Mode NodeClass..."
+  if ! nodepools_json=$(kubectl --context="${KUBE_CONTEXT}" get nodepools -o json); then
+    echo "Error: could not list EKS Auto Mode NodePools in context ${KUBE_CONTEXT}." >&2
+    return 1
+  fi
+  if ! nodeclasses_json=$(kubectl --context="${KUBE_CONTEXT}" get nodeclasses -o json); then
+    echo "Error: could not list EKS Auto Mode NodeClasses in context ${KUBE_CONTEXT}." >&2
+    return 1
+  fi
+
+  # This pool is deliberately kept outside the MA Helm release, so it survives the documented
+  # uninstall/redeploy flow. Its reference is therefore the strongest signal of the class that the
+  # bootstrap previously selected, even if other application NodePools are temporarily present.
+  bootstrap_count=$(jq -r --arg name "$AUTO_MODE_BOOTSTRAP_NODE_POOL" \
+    '[.items[] | select(.metadata.name == $name)] | length' <<< "$nodepools_json")
+  if [[ "$bootstrap_count" -gt 0 ]]; then
+    candidate=$(jq -r --arg name "$AUTO_MODE_BOOTSTRAP_NODE_POOL" \
+      '.items[] | select(.metadata.name == $name) |
+       .spec.template.spec.nodeClassRef.name // empty' <<< "$nodepools_json")
+    if [[ -z "$candidate" ]]; then
+      echo "Error: NodePool/${AUTO_MODE_BOOTSTRAP_NODE_POOL} has no NodeClass reference." >&2
+      print_auto_mode_compute_state "$nodepools_json" "$nodeclasses_json"
+      return 1
+    fi
+    candidate_source="persistent NodePool/${AUTO_MODE_BOOTSTRAP_NODE_POOL}"
+  else
+    while IFS= read -r candidate; do
+      [[ -n "$candidate" ]] && referenced_node_classes+=("$candidate")
+    done < <(jq -r '[.items[].spec.template.spec.nodeClassRef.name // empty] | unique[]' \
+      <<< "$nodepools_json")
+
+    if [[ ${#referenced_node_classes[@]} -eq 1 ]]; then
+      candidate="${referenced_node_classes[0]}"
+      candidate_source="the cluster's NodePool references"
+    elif [[ ${#referenced_node_classes[@]} -gt 1 ]]; then
+      echo "Error: EKS Auto Mode NodeClass discovery is ambiguous; NodePools reference multiple classes." >&2
+      print_auto_mode_compute_state "$nodepools_json" "$nodeclasses_json"
+      echo "  Set aws.nodeClassName explicitly with --helm-values to select one." >&2
+      return 1
+    else
+      while IFS= read -r candidate; do
+        [[ -n "$candidate" ]] && available_node_classes+=("$candidate")
+      done < <(jq -r '[.items[].metadata.name] | unique[]' <<< "$nodeclasses_json")
+      if [[ ${#available_node_classes[@]} -eq 1 ]]; then
+        candidate="${available_node_classes[0]}"
+        candidate_source="the only in-cluster NodeClass"
+      elif [[ ${#available_node_classes[@]} -gt 1 ]]; then
+        echo "Error: EKS Auto Mode NodeClass discovery is ambiguous; no NodePool selects among the classes." >&2
+        print_auto_mode_compute_state "$nodepools_json" "$nodeclasses_json"
+        echo "  Set aws.nodeClassName explicitly with --helm-values to select one." >&2
+        return 1
+      else
+        echo "Error: no EKS Auto Mode NodeClass exists in context ${KUBE_CONTEXT}." >&2
+        print_auto_mode_compute_state "$nodepools_json" "$nodeclasses_json"
+        return 1
+      fi
+    fi
+  fi
+
+  auto_mode_node_class="$candidate"
+  echo "  Preserving NodeClass/${auto_mode_node_class} from ${candidate_source}."
+  restore_auto_mode_node_class "$auto_mode_node_class" true
+}
+
+resolve_auto_mode_configuration() {
+  if [[ "$use_general_node_pool" == "true" ]]; then
+    if [[ ${#tag_keys[@]} -gt 0 ]]; then
+      echo "Error: --use-general-node-pool cannot be combined with resource tags restored from" >&2
+      echo "  the existing stack; the built-in NodeClass/default cannot carry those tags." >&2
+      return 1
+    fi
+    auto_mode_node_class="default"
+    if [[ "$skip_cfn_deploy" == "true" ]]; then
+      restore_auto_mode_node_class "$auto_mode_node_class" false
+    fi
+    return 0
+  fi
+
+  # Capture this before discovery restores tags from an existing class. Only explicit/stack tags
+  # should reconfigure compute; restored tags are for Helm-created storage and load balancers.
+  if [[ ${#tag_keys[@]} -gt 0 ]]; then
+    configure_tagged_auto_mode_compute_requested=true
+    auto_mode_node_class="$AUTO_MODE_TAGGED_NODE_CLASS"
+  fi
+
+  if [[ -n "$user_node_class_override" ]]; then
+    if [[ "$configure_tagged_auto_mode_compute_requested" == "true" &&
+          "$user_node_class_override" == "default" ]]; then
+      echo "Error: --helm-values selects NodeClass/default, but --tags disables and removes it." >&2
+      echo "  Select a Ready custom NodeClass or remove one of those explicit configurations." >&2
+      return 1
+    fi
+    auto_mode_node_class="$user_node_class_override"
+    if [[ "$configure_tagged_auto_mode_compute_requested" != "true" ||
+          "$auto_mode_node_class" != "$AUTO_MODE_TAGGED_NODE_CLASS" ]]; then
+      # Explicit --tags remain authoritative for resourceTags. Without them, restore the selected
+      # custom class's tags so EBS and load-balancer resources stay aligned with its compute.
+      restore_auto_mode_node_class "$auto_mode_node_class" \
+        "$([[ ${#tag_keys[@]} -eq 0 ]] && echo true || echo false)"
+    fi
+    return 0
+  fi
+
+  if [[ "$configure_tagged_auto_mode_compute_requested" == "true" ]]; then
+    return 0
+  fi
+  if [[ "$skip_cfn_deploy" == "true" ]]; then
+    discover_auto_mode_node_class
+  fi
+}
+
+resolve_auto_mode_configuration || exit 1
+
+# Write the resolved NodeClass and resource tags into a generated values file. It is prepended to
+# the deployer's --helm-values files so explicit user values retain their established precedence.
+emit_auto_mode_helm_values() {
   local values_file
   values_file=$(mktemp)
   {
     echo "aws:"
     echo "  nodeClassName: \"${auto_mode_node_class}\""
-    echo "  resourceTags:"
-    emit_resource_tags_yaml
+    if [[ ${#tag_keys[@]} -gt 0 ]]; then
+      echo "  resourceTags:"
+      emit_resource_tags_yaml
+    else
+      echo "  resourceTags: {}"
+    fi
   } > "$values_file"
   printf '%s' "$values_file"
+}
+
+prepend_auto_mode_helm_values() {
+  auto_mode_values_file=$(emit_auto_mode_helm_values)
+  echo "  Auto Mode values written to $auto_mode_values_file"
+  if [[ -n "$extra_helm_values" ]]; then
+    extra_helm_values="$auto_mode_values_file,$extra_helm_values"
+  else
+    extra_helm_values="$auto_mode_values_file"
+  fi
+}
+
+set_buildkit_node_class_helm_arg() {
+  # Put the generated value first so an explicit BUILDKIT_HELM_ARGS value retains precedence.
+  BUILDKIT_HELM_ARGS="--set-string nodeClassName=${auto_mode_node_class}${BUILDKIT_HELM_ARGS:+ $BUILDKIT_HELM_ARGS}"
+  export BUILDKIT_HELM_ARGS
 }
 
 AUTO_MODE_TAG_PROPAGATION_POLICY_NAME="AutoModeTagPropagationPolicy"
@@ -1626,11 +2102,16 @@ EOF
   kubectl --context="${KUBE_CONTEXT}" apply -f "$manifest" \
     || { echo "Error: failed to apply the tagged NodeClass/NodePool." >&2; cat "$manifest" >&2; exit 1; }
   rm -f "$manifest"
+  echo "  Waiting for NodeClass/${AUTO_MODE_TAGGED_NODE_CLASS} to become Ready..."
+  kubectl --context="${KUBE_CONTEXT}" wait --for=condition=Ready \
+    "nodeclass/${AUTO_MODE_TAGGED_NODE_CLASS}" --timeout=5m \
+    || { echo "Error: NodeClass/${AUTO_MODE_TAGGED_NODE_CLASS} did not become Ready." >&2
+         echo "  Refusing to remove the existing compute or install unusable NodePools." >&2
+         exit 1; }
 
   # These are applied outside the Helm release on purpose: the release's own pre-install hook Jobs
   # need a schedulable node before the release exists, and they must outlive `helm uninstall` so a
   # reinstall has somewhere to run.
-  auto_mode_node_class="${AUTO_MODE_TAGGED_NODE_CLASS}"
 
   # Every node from a built-in NodePool uses the untaggable "default" NodeClass, so leaving either
   # enabled would keep producing untagged instances. Removing them from computeConfig deletes the
@@ -1675,21 +2156,18 @@ EOF
   fi
 }
 
-if [[ ${#tag_keys[@]} -gt 0 ]]; then
+if [[ "$configure_tagged_auto_mode_compute_requested" == "true" ]]; then
   configure_tagged_auto_mode_compute
-  # Prepended, not appended, so an explicit --helm-values file still wins.
-  tag_values_file=$(emit_tag_helm_values)
-  echo "  Tag values written to $tag_values_file"
-  if [[ -n "$extra_helm_values" ]]; then
-    extra_helm_values="$tag_values_file,$extra_helm_values"
-  else
-    extra_helm_values="$tag_values_file"
-  fi
 fi
 
-# Check if general-purpose pool is disabled and re-enable if needed for installation. The tagged
-# path already created its replacement pool, so it needs neither this check nor another API call.
-if [[ ${#tag_keys[@]} -eq 0 ]]; then
+# Always carry the resolved class into the MA chart. Prepending the generated file preserves the
+# precedence of an explicit --helm-values file, including an explicit aws.nodeClassName.
+prepend_auto_mode_helm_values
+
+# Check if the general-purpose pool is disabled and re-enable if needed for installation. A custom
+# NodeClass means the cluster intentionally uses custom compute, so do not restore an incompatible
+# built-in pool merely because its tags were discovered rather than passed again.
+if [[ "$auto_mode_node_class" == "default" ]]; then
   CURRENT_NODEPOOLS=$(aws eks describe-cluster --name "${MIGRATIONS_EKS_CLUSTER_NAME}" --region "${AWS_CFN_REGION}" \
     --query 'cluster.computeConfig.nodePools' --output text 2>/dev/null)
   if [[ "$CURRENT_NODEPOOLS" != *"general-purpose"* ]] && [[ "$build" != "true" ]]; then
@@ -1824,106 +2302,11 @@ fi
 
 
 
-# --- source helper scripts (inlined by assemble-bootstrap.sh for release) ---
-# @source deployment/k8s/charts/aggregates/migrationAssistantWithArgo/scripts/mirrorToEcr.sh
-# @source deployment/k8s/charts/aggregates/migrationAssistantWithArgo/scripts/generatePrivateEcrValues.sh
-_bootstrap_source_helpers() {
-  local scripts_dir="${base_dir}/deployment/k8s/charts/aggregates/migrationAssistantWithArgo/scripts"
-  # shellcheck source=../../../charts/aggregates/migrationAssistantWithArgo/scripts/mirrorToEcr.sh
-  . "$scripts_dir/mirrorToEcr.sh"
-  # shellcheck source=../../../charts/aggregates/migrationAssistantWithArgo/scripts/generatePrivateEcrValues.sh
-  . "$scripts_dir/generatePrivateEcrValues.sh"
-}
-# Only source if functions aren't already defined (i.e., not assembled)
-if ! type mirror_images_to_ecr &>/dev/null; then
-  _bootstrap_source_helpers
-fi
-
-# --- mirror public images to private ECR (optional) ---
-# Run before build so that buildkit image is available in ECR for isolated clusters.
+# --- join private ECR mirroring before its artifacts are consumed ---
+# CloudFormation and cluster configuration have run concurrently with this work.
 if [[ "$push_images_to_ecr" == "true" ]]; then
-  echo "Mirroring public images and helm charts to private ECR..."
-  ECR_HOST="${MIGRATIONS_ECR_REGISTRY%%/*}"
-  mirror_manifest_file=$(resolve_mirror_manifest_file)
-  echo "Using ECR mirror manifest: ${mirror_manifest_file}"
-  load_private_ecr_manifest "$mirror_manifest_file"
-  mirror_images_to_ecr "$ECR_HOST" "${AWS_CFN_REGION}" "$IMAGES"
-  mirror_charts_to_ecr "$ECR_HOST" "${AWS_CFN_REGION}" "$CHARTS"
-
-  echo "Generating private ECR helm values override..."
-  ecr_values_file=$(mktemp)
-  generate_private_ecr_values "$ECR_HOST" > "$ecr_values_file"
-  if [[ -n "$extra_helm_values" ]]; then
-    extra_helm_values="$extra_helm_values,$ecr_values_file"
-  else
-    extra_helm_values="$ecr_values_file"
-  fi
-  echo "Private ECR values written to $ecr_values_file"
-fi
-
-# Mirror MA images — runs regardless of whether base mirror was parallel or sequential
-if [[ "$push_images_to_ecr" == "true" ]]; then
-  # Mirror MA images to the private ECR repo with expected tags
-  # Skip if --build is set without --ma-images-source — locally-built images take precedence
-  if [[ "$build" != "true" || -n "$ma_images_source" ]]; then
-    echo "Mirroring MA images to private ECR..."
-    export PATH="${HOME}/bin:${PATH}"
-
-    # crane copy with exponential backoff retry
-    crane_copy_retry() {
-      local src="$1" dst="$2"
-      local attempt
-      for attempt in 1 2 3 4 5; do
-        if crane copy "$src" "$dst" 2>&1 | tail -1; then
-          return 0
-        fi
-        sleep $((5 * 2**(attempt-1)))  # exponential backoff: 5s, 10s, 20s, 40s, 80s
-      done
-      echo "  ❌ FAILED: $src → $dst" >&2
-      return 1
-    }
-
-    # MA image mapping: build_tag_name|public_ecr_suffix
-    # build_tag_name: what the build system produces (migrations_<name>_latest)
-    # public_ecr_suffix: the public.ecr.aws image name suffix (opensearch-migrations-<suffix>)
-    MA_IMAGES="capture_proxy|traffic-capture-proxy
-traffic_replayer|traffic-replayer
-reindex_from_snapshot|reindex-from-snapshot
-migration_console|console"
-
-    if [[ -n "${ma_images_source:-}" ]]; then
-      # Copy from another ECR registry using build tag names
-      echo "$MA_IMAGES" | while IFS='|' read -r build_name _; do
-        src="${ma_images_source}:migrations_${build_name}_latest"
-        dst="${MIGRATIONS_ECR_REGISTRY}:migrations_${build_name}_latest"
-        echo "  $build_name → $dst"
-        crane_copy_retry "$src" "$dst"
-      done
-    else
-      # Copy from public ECR, trying pull-through cache first when available
-      _ecr_public_authed=false
-      echo "$MA_IMAGES" | while IFS='|' read -r build_name public_suffix; do
-        dst="${MIGRATIONS_ECR_REGISTRY}:migrations_${build_name}_latest"
-        echo "  $public_suffix → $dst"
-        if [[ -n "${ECR_PULL_THROUGH_ENDPOINT:-}" ]] && \
-           crane_copy_retry "${ECR_PULL_THROUGH_ENDPOINT}/ecr-public/opensearchproject/opensearch-migrations-${public_suffix}:${BOOTSTRAP_ARTIFACT_VERSION}" "$dst" 2>/dev/null; then
-          continue
-        fi
-        if [[ "$_ecr_public_authed" != "true" ]]; then
-          aws ecr-public get-login-password --region us-east-1 2>/dev/null | \
-            crane auth login public.ecr.aws -u AWS --password-stdin 2>/dev/null || true
-          _ecr_public_authed=true
-        fi
-        crane_copy_retry "public.ecr.aws/opensearchproject/opensearch-migrations-${public_suffix}:${BOOTSTRAP_ARTIFACT_VERSION}" "$dst"
-      done
-    fi
-    # Tag mirrored images with the immutable IMAGE_TAG
-    echo "Tagging MA images with $IMAGE_TAG..."
-    echo "$MA_IMAGES" | while IFS='|' read -r build_name _; do
-      crane_copy_retry "${MIGRATIONS_ECR_REGISTRY}:migrations_${build_name}_latest" \
-        "${MIGRATIONS_ECR_REGISTRY}:migrations_${build_name}_${IMAGE_TAG}"
-    done
-  else
+  wait_for_bootstrap_mirroring
+  if [[ "$include_ma_images" != "true" ]]; then
     echo "Skipping MA image mirroring — --build will push locally-built images."
   fi
 
@@ -1949,30 +2332,29 @@ if [[ "$build" == "true" && -z "$ma_images_source" ]]; then
   # EKS/bootstrap builds are always Kubernetes-hosted; they cannot assume
   # direct access to a local Docker daemon from the target environment.
   source "${base_dir}/buildImages/backends/eksKubernetesBuildkit.sh"
-  BUILDER_NAME="builder-${KUBE_CONTEXT//[^a-zA-Z0-9_-]/-}"
+  BUILDER_NAME="builder-${KUBE_CONTEXT//[^a-zA-Z0-9_-]/-}-pinned"  # must match ensure_eks_buildx_builder
+  if [[ "$push_images_to_ecr" == "true" ]]; then
+    # Use the ECR-mirrored buildkit image so the kubernetes driver doesn't pull
+    # from Docker Hub. mirror_images_to_ecr already copied this image above.
+    ECR_HOST="${MIGRATIONS_ECR_REGISTRY%%/*}"
+    export BUILDKIT_IMAGE="${ECR_HOST}/mirrored/docker.io/moby/buildkit:buildx-stable-1"
+  else
+    unset BUILDKIT_IMAGE
+  fi
+  # Reconcile the release on every build, even when an existing buildx builder is healthy. The
+  # BuildKit NodePool must use the same resolved NodeClass as the MA NodePools.
+  set_buildkit_node_class_helm_arg
+  ensure_eks_buildkit_release
+
   if builder_status=$(docker buildx inspect "$BUILDER_NAME" 2>/dev/null) \
       && buildx_nodes_are_ready <<< "$builder_status"; then
-    echo "Buildkit already configured and healthy, skipping setup"
+    echo "Buildkit release reconciled and existing builder is healthy"
   else
-    echo "Setting up buildkit for local builds..."
+    echo "Setting up the buildx builder for local builds..."
     # Remove stale builder if it exists but failed health check above (e.g. orphaned
     # from a previous interrupted run). This is safe — the builder is recreated below.
     docker buildx rm "$BUILDER_NAME" 2>/dev/null || true
-    if [[ "$push_images_to_ecr" == "true" ]]; then
-      # Use the ECR-mirrored buildkit image so the kubernetes driver doesn't pull
-      # from Docker Hub. mirror_images_to_ecr already copied this image above.
-      ECR_HOST="${MIGRATIONS_ECR_REGISTRY%%/*}"
-      export BUILDKIT_IMAGE="${ECR_HOST}/mirrored/docker.io/moby/buildkit:buildx-stable-1"
-    else
-      unset BUILDKIT_IMAGE
-    fi
-    # buildkit gets its own NodePool; point it at the same NodeClass as everything else so its
-    # (large, short-lived) build instances are tagged too, and so it doesn't reference the
-    # built-in "default" NodeClass after --tags has disabled the built-in NodePools.
-    if [[ "$auto_mode_node_class" != "default" ]]; then
-      export BUILDKIT_HELM_ARGS="${BUILDKIT_HELM_ARGS:+$BUILDKIT_HELM_ARGS }--set nodeClassName=${auto_mode_node_class}"
-    fi
-    setup_build_backend
+    ensure_eks_buildx_builder
   fi
 
   echo "Building images to MIGRATIONS_ECR_REGISTRY=$MIGRATIONS_ECR_REGISTRY"
@@ -1982,8 +2364,8 @@ if [[ "$build" == "true" && -z "$ma_images_source" ]]; then
     | docker login --username AWS --password-stdin "$ecr_domain" \
     || { echo "ECR login failed"; exit 1; }
 
-  # Test-only images (the SearchGuard Elasticsearch used by the Docker Compose and ECS solutions)
-  # are never needed on EKS: the testClusters source there uses the public elasticsearch-oss image.
+  # Test-only images used by Docker Compose are never needed on EKS: the testClusters
+  # source there uses the public elasticsearch-oss image.
   skip_test_arg="-PskipTestImages=true"
 
   "$base_dir/gradlew" -p "$base_dir" ${BUILD_TARGETS} -PregistryEndpoint="$MIGRATIONS_ECR_REGISTRY" -Pbuilder="$BUILDER_NAME" -PimageVersion="$IMAGE_TAG" $skip_test_arg -x test \

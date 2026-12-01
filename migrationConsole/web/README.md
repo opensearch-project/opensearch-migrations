@@ -54,8 +54,9 @@ checks for the staged `index.html` before it starts the server.
 For frontend development, run the API and Vite in separate terminals:
 
 ```sh
-cd migrationConsole/lib/console_link
-.venv/bin/python -m console_link.workflow.web.server
+cd migrationConsole
+pipenv install --deploy
+pipenv run python -m console_link.workflow.web.server
 ```
 
 ```sh
@@ -119,6 +120,6 @@ Force regeneration after changing the FastAPI contract with:
 npm run generate:api
 ```
 
-Generation uses `migrationConsole/lib/console_link/.venv` when available, then an active
+Generation uses `migrationConsole/.venv` when available, then an active
 virtualenv, configured system Python, or Pipenv. Set `MANAGE_WEB_PYTHON` to select another
 Python interpreter with the console-link dependencies installed.

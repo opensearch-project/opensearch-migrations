@@ -54,9 +54,11 @@ These operators pull images at runtime that don't appear in `helm template`:
 
 | Operator | Runtime images | How to find |
 |----------|---------------|-------------|
-| strimzi | kafka, kafka-bridge, kaniko-executor, maven-builder | `helm template` → grep `STRIMZI_` env vars |
+| strimzi | kafka, kafka-bridge, maven-builder, buildah | `helm template` → grep `STRIMZI_` env vars |
 | prometheus-operator | thanos sidecar | Check `thanosRuler` in kube-prometheus-stack values |
+| prometheus-operator | config-reloader, thanos | `--prometheus-config-reloader=` / `--thanos-default-base-image=` operator args |
 | kube-prometheus-stack | grafana sidecar (`kiwigrid/k8s-sidecar`) | In grafana sub-chart values |
+| kube-prometheus-stack | CRD upgrade job (`busybox`, `kubectl`) | `crds.upgradeJob` in kube-prometheus-stack values |
 
 ### 3. Check orchestrationSpecs for images
 
@@ -125,7 +127,7 @@ Add it, re-mirror, and retry until all pods are Running.
 
 1. Forgetting runtime images (strimzi kafka, thanos sidecar)
 2. Using full URL in `repository` when chart expects `registry` + `repository` split
-3. Not updating the OCI chart version override for cert-manager (`v` prefix)
+3. Writing a chart version in `values.yaml` that differs from the published form (e.g. dropping cert-manager's `v` prefix) — OCI mirrors pull charts by exact tag
 4. Missing the `docker.io/` prefix — images like `busybox:latest` are actually `docker.io/library/busybox:latest`
 5. Not checking the `testClusters` and `buildImages` manifests separately
 

@@ -3,7 +3,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 WEB_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
-CONSOLE_LINK_DIR="$(cd -- "${WEB_DIR}/../lib/console_link" && pwd)"
+CONSOLE_DIR="$(cd -- "${WEB_DIR}/.." && pwd)"
+CONSOLE_LINK_DIR="${CONSOLE_DIR}/lib/console_link"
 OPENAPI_PATH="${WEB_DIR}/openapi.json"
 CLIENT_PATH="${WEB_DIR}/src/api/schema.generated.ts"
 
@@ -21,9 +22,9 @@ generate_openapi() {
             echo "  ${MANAGE_WEB_PYTHON}" >&2
             return 1
         fi
-    elif [[ -x "${CONSOLE_LINK_DIR}/.venv/bin/python" ]] &&
-            can_import_web_app "${CONSOLE_LINK_DIR}/.venv/bin/python"; then
-        python_command=("${CONSOLE_LINK_DIR}/.venv/bin/python")
+    elif [[ -x "${CONSOLE_DIR}/.venv/bin/python" ]] &&
+            can_import_web_app "${CONSOLE_DIR}/.venv/bin/python"; then
+        python_command=("${CONSOLE_DIR}/.venv/bin/python")
     elif [[ -n "${VIRTUAL_ENV:-}" && -x "${VIRTUAL_ENV}/bin/python" ]] &&
             can_import_web_app "${VIRTUAL_ENV}/bin/python"; then
         python_command=("${VIRTUAL_ENV}/bin/python")
@@ -34,18 +35,18 @@ generate_openapi() {
     elif command -v pipenv >/dev/null; then
         echo "Installing locked console-link dependencies for OpenAPI generation..."
         (
-            cd "${CONSOLE_LINK_DIR}"
+            cd "${CONSOLE_DIR}"
             PIPENV_IGNORE_VIRTUALENVS=1 PIPENV_VENV_IN_PROJECT=1 \
                 pipenv sync
         )
-        python_command=("${CONSOLE_LINK_DIR}/.venv/bin/python")
+        python_command=("${CONSOLE_DIR}/.venv/bin/python")
         if ! can_import_web_app "${python_command[@]}"; then
             echo "The locked console-link environment cannot import the web app." >&2
             return 1
         fi
     else
         echo "Unable to generate OpenAPI. Install Python 3.11 and pipenv, then run:" >&2
-        echo "  cd migrationConsole/lib/console_link && pipenv install --deploy" >&2
+        echo "  cd migrationConsole && pipenv install --deploy" >&2
         echo "or set MANAGE_WEB_PYTHON to a configured Python interpreter." >&2
         return 1
     fi
@@ -65,7 +66,7 @@ needs_generation() {
         "${CONSOLE_LINK_DIR}/console_link/workflow/web/app.py" \
         "${CONSOLE_LINK_DIR}/console_link/workflow/web/contracts.py" \
         "${CONSOLE_LINK_DIR}/console_link/workflow/web/openapi.py" \
-        "${CONSOLE_LINK_DIR}/Pipfile.lock" \
+        "${CONSOLE_DIR}/Pipfile.lock" \
         "${WEB_DIR}/package.json" \
         "${BASH_SOURCE[0]}"; do
         [[ "${input}" -nt "${OPENAPI_PATH}" || "${input}" -nt "${CLIENT_PATH}" ]] && return 0

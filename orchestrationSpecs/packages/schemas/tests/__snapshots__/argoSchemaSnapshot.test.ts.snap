@@ -583,6 +583,12 @@ exports[`test schemas matches expected argo schema matches expected 1`] = `
                                                 "changeRestriction": "impossible",
                                                 "x-change-restriction": "impossible",
                                                 "x-expert": true
+                                              },
+                                              "skipRepositoryVerification": {
+                                                "type": "boolean",
+                                                "default": false,
+                                                "description": "[Expert] Registers the snapshot repository with verify=false, skipping the source cluster's check that every node can write to it. Intended for storage emulators whose URLs the cluster's repository plugin cannot verify against. Not supported for Solr sources.",
+                                                "x-expert": true
                                               }
                                             },
                                             "description": "Configuration for creating a new Elasticsearch/OpenSearch snapshot of the source cluster."
@@ -1933,6 +1939,11 @@ exports[`test schemas matches expected argo schema matches expected 1`] = `
                         "description": "When omitted, the workflow creates a cert-manager certificate using the cluster's preconfigured migrations-ca issuer and generated proxy service DNS names."
                       }
                     },
+                    "sslProtocols": {
+                      "type": "string",
+                      "pattern": "^\\\\s*(TLSv1\\\\.3|TLSv1\\\\.2|TLSv1\\\\.1|TLSv1)\\\\s*(,\\\\s*(TLSv1\\\\.3|TLSv1\\\\.2|TLSv1\\\\.1|TLSv1)\\\\s*)*$",
+                      "default": "TLSv1.3,TLSv1.2"
+                    },
                     "enableMSKAuth": {
                       "type": "boolean",
                       "default": false
@@ -2371,6 +2382,10 @@ exports[`test schemas matches expected argo schema matches expected 1`] = `
                           "includeGlobalState": {
                             "type": "boolean",
                             "default": true
+                          },
+                          "skipRepositoryVerification": {
+                            "type": "boolean",
+                            "default": false
                           },
                           "mode": {
                             "type": "string",
@@ -5336,6 +5351,12 @@ exports[`test schemas matches expected argo user matches expected 1`] = `
                                       "description": "[Expert] Includes cluster global state (persistent settings, templates, etc.) in the snapshot. Only disable if metadata migration encounters template processing issues that cannot be resolved via an allowlist.",
                                       "changeRestriction": "impossible",
                                       "x-change-restriction": "impossible",
+                                      "x-expert": true
+                                    },
+                                    "skipRepositoryVerification": {
+                                      "type": "boolean",
+                                      "default": false,
+                                      "description": "[Expert] Registers the snapshot repository with verify=false, skipping the source cluster's check that every node can write to it. Intended for storage emulators whose URLs the cluster's repository plugin cannot verify against. Not supported for Solr sources.",
                                       "x-expert": true
                                     }
                                   },
@@ -9908,6 +9929,14 @@ exports[`test schemas matches expected argo user matches expected 1`] = `
                       "label": "cert-manager migration CA",
                       "description": "When omitted, the workflow creates a cert-manager certificate using the cluster's preconfigured migrations-ca issuer and generated proxy service DNS names."
                     }
+                  },
+                  "sslProtocols": {
+                    "type": "string",
+                    "pattern": "^\\\\s*(TLSv1\\\\.3|TLSv1\\\\.2|TLSv1\\\\.1|TLSv1)\\\\s*(,\\\\s*(TLSv1\\\\.3|TLSv1\\\\.2|TLSv1\\\\.1|TLSv1)\\\\s*)*$",
+                    "default": "TLSv1.3,TLSv1.2",
+                    "description": "Comma-separated TLS protocols the proxy accepts from clients when TLS is enabled (e.g. 'TLSv1.3,TLSv1.2'). Enabling TLSv1.1 or TLSv1 is insecure, is intended only for legacy clients, and also requires the JVM property jdk.tls.disabledAlgorithms to permit those protocols.",
+                    "changeRestriction": "gated",
+                    "x-change-restriction": "gated"
                   },
                   "enableMSKAuth": {
                     "type": "boolean",

@@ -12,7 +12,7 @@ export type WorkflowManagedKafkaClusterConfig = KafkaClusterConfig & {
 export const DEFAULT_KAFKA_CLUSTER_NAME = "default";
 
 /** Kafka version deployed by auto-created clusters. Not user-configurable. */
-export const KAFKA_VERSION = "4.0.0";
+export const KAFKA_VERSION = "4.2.2";
 
 export const DEFAULT_AUTO_CREATE_CONFIG: KafkaClusterConfig = {autoCreate: {}};
 

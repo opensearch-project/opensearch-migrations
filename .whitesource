@@ -13,5 +13,198 @@
   },
   "issueSettings": {
     "minSeverityLevel": "NONE"
+  },
+  "remediateSettings": {
+    "enableRenovate": true,
+    "description": [
+      "Renovate keeps the container image and Helm chart pins current, which Dependabot cannot read (Dockerfile ARG defaults, image literals in Gradle, the charts in values.yaml and the ECR mirror manifest). Dependabot keeps Gradle, npm, pip, GitHub Actions and the testClusters chart.",
+      "Schedule: Monday 00:00-11:59 UTC. Pins use tag@sha256 digests; Renovate keeps both the tag and the digest current."
+    ],
+    "extends": ["config:recommended", ":gitSignOff"],
+    "enabledManagers": ["dockerfile", "custom.regex"],
+    "schedule": ["* 0-11 * * 1"],
+    "prConcurrentLimit": 5,
+    "labels": ["dependencies"],
+    "customManagers": [
+      {
+        "customType": "regex",
+        "description": "Image literals in Gradle and the ECR mirror manifest",
+        "managerFilePatterns": ["/(^|/)[^/]+\\.gradle$/", "/(^|/)private-ecr-manifest\\.yaml$/"],
+        "matchStrings": [
+          "(?<depName>[a-z0-9-]+(?:\\.[a-z0-9-]+)+(?::\\d+)?/[a-z0-9._/-]+):(?<currentValue>[\\w][\\w.-]*)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?"
+        ],
+        "datasourceTemplate": "docker",
+        "depTypeTemplate": "image",
+        "autoReplaceStringTemplate": "{{{depName}}}:{{{newValue}}}{{#if newDigest}}@{{{newDigest}}}{{/if}}"
+      },
+      {
+        "customType": "regex",
+        "description": "Jib base image in buildImages/build.gradle",
+        "managerFilePatterns": ["/(^|/)buildImages/build\\.gradle$/"],
+        "matchStrings": [
+          "baseImageConfig\\(\"(?<registry>[^\"]+)\", \"(?<group>[^\"]+)\", \"(?<name>[^\"]+)\", \"(?<currentValue>[^\"@]+)@(?<currentDigest>sha256:[a-f0-9]{64})\"\\)"
+        ],
+        "depNameTemplate": "{{{registry}}}/{{{group}}}/{{{name}}}",
+        "datasourceTemplate": "docker",
+        "depTypeTemplate": "image"
+      },
+      {
+        "customType": "regex",
+        "description": "k6 version compiled by xk6 in the k6 runner Dockerfile",
+        "managerFilePatterns": ["/(^|/)TrafficCapture/trafficLoadTest/Dockerfile$/"],
+        "matchStrings": ["xk6 build v(?<currentValue>\\d+\\.\\d+\\.\\d+)"],
+        "depNameTemplate": "docker.io/grafana/k6",
+        "datasourceTemplate": "docker",
+        "depTypeTemplate": "k6-build-version"
+      },
+      {
+        "customType": "regex",
+        "description": "Helm-repo charts in migrationAssistantWithArgo values.yaml",
+        "managerFilePatterns": ["/(^|/)migrationAssistantWithArgo/values\\.yaml$/"],
+        "matchStrings": [
+          "\\n  (?<depName>[a-z0-9-]+):\\n(?:    .*\\n)*?    version: \"?(?<currentValue>[^\"\\s]+)\"?.*\\n    repository: \"?(?<registryUrl>https://[^\"\\s]+?)/?\"?\\n"
+        ],
+        "datasourceTemplate": "helm",
+        "depTypeTemplate": "helm-chart"
+      },
+      {
+        "customType": "regex",
+        "description": "OCI charts in migrationAssistantWithArgo values.yaml",
+        "managerFilePatterns": ["/(^|/)migrationAssistantWithArgo/values\\.yaml$/"],
+        "matchStrings": [
+          "    version: \"?(?<currentValue>[^\"\\s]+)\"?.*\\n    repository: \"?oci://(?<ociRepo>[^\"\\s]+)/(?<depName>[^\"/\\s]+)\"?\\n"
+        ],
+        "packageNameTemplate": "{{{ociRepo}}}/{{{depName}}}",
+        "datasourceTemplate": "docker",
+        "depTypeTemplate": "helm-chart"
+      },
+      {
+        "customType": "regex",
+        "description": "Annotated image tags in migrationAssistantWithArgo values.yaml: a '# renovate: depName=<image>' comment marks the tag: line below it. The ECR mirror manifest line for the same image shares the depName, so both files move in the same update.",
+        "managerFilePatterns": ["/(^|/)migrationAssistantWithArgo/values\\.yaml$/"],
+        "matchStrings": [
+          "# renovate: depName=(?<depName>[^\\s]+)\\n\\s*tag: \"?(?<currentValue>[a-zA-Z0-9][\\w.-]*)\"?",
+          "# renovate: depName=(?<depName>[^\\s]+)\\n\\s*[a-zA-Z]+: \"[a-z0-9._/-]+:(?<currentValue>[\\w][\\w.-]*)\""
+        ],
+        "datasourceTemplate": "docker",
+        "depTypeTemplate": "image"
+      },
+      {
+        "customType": "regex",
+        "description": "Inline-tagged image refs in generatePrivateEcrValues.sh (aws-cli, otel-collector, thanos). These are single-string values, so the registry rewrite has to restate the tag; Renovate bumps the script copy together with the values.yaml and manifest lines, which share the depName. In-place replacement keeps the ${M} mirror prefix.",
+        "managerFilePatterns": ["/(^|/)generatePrivateEcrValues\\.sh$/"],
+        "matchStrings": [
+          "\\$\\{M\\}/(?<depName>[a-z0-9-]+(?:\\.[a-z0-9-]+)+/[a-z0-9._/-]+):(?<currentValue>[\\w][\\w.-]*)\""
+        ],
+        "datasourceTemplate": "docker",
+        "depTypeTemplate": "image"
+      },
+      {
+        "customType": "regex",
+        "description": "Charts in the ECR mirror manifest",
+        "managerFilePatterns": ["/(^|/)private-ecr-manifest\\.yaml$/"],
+        "matchStrings": [
+          "- \"(?<depName>[a-z0-9-]+)\\|(?<currentValue>[^|\"]+)\\|(?<registryUrl>https://[^|\"]+?)/?\"",
+          "- \"(?<depName>[a-z0-9-]+)\\|(?<currentValue>[^|\"]+)\\|oci://(?<ociRepo>[^|\"]+)\""
+        ],
+        "packageNameTemplate": "{{#if ociRepo}}{{{ociRepo}}}/{{{depName}}}{{else}}{{{depName}}}{{/if}}",
+        "datasourceTemplate": "{{#if ociRepo}}docker{{else}}helm{{/if}}",
+        "depTypeTemplate": "helm-chart"
+      }
+    ],
+    "packageRules": [
+      {
+        "description": "Pin every image to tag@sha256 and keep the digest current. This is an explicit rule rather than the docker:pinDigests preset, so the rules below that turn it off always win.",
+        "matchDatasources": ["docker"],
+        "pinDigests": true
+      },
+      {
+        "description": "Every non-major update (images, digests, charts) lands in one weekly PR, so one EKS run covers it. If one update breaks the run, close it from the Dependency Dashboard and merge the rest.",
+        "matchUpdateTypes": ["minor", "patch", "digest", "pin", "pinDigest"],
+        "groupName": "dependency updates",
+        "commitMessageAction": "Update",
+        "group": {
+          "commitMessageTopic": "container images and Helm charts"
+        }
+      },
+      {
+        "description": "Chart versions have nowhere to hold a digest. The values.yaml entry and the ECR manifest line share a name, so they change together.",
+        "matchDepTypes": ["helm-chart"],
+        "pinDigests": false
+      },
+      {
+        "description": "Majors (Amazon Linux 2027, Kafka 4, chart majors) need a person: approve them from the Dependency Dashboard.",
+        "matchUpdateTypes": ["major"],
+        "dependencyDashboardApproval": true
+      },
+      {
+        "description": "A major Amazon Linux move changes every copy, full and -minimal, in one PR.",
+        "matchDatasources": ["docker"],
+        "matchPackageNames": ["/(^|/)amazonlinux$/"],
+        "matchUpdateTypes": ["major"],
+        "groupName": "Amazon Linux"
+      },
+      {
+        "description": "A major k6 move changes the runtime image and the version xk6 compiles in one PR.",
+        "matchPackageNames": ["docker.io/grafana/k6"],
+        "matchUpdateTypes": ["major"],
+        "groupName": "k6"
+      },
+      {
+        "description": "Source-cluster and JDK-matrix images are chosen on purpose: only refresh their digests.",
+        "matchDatasources": ["docker"],
+        "matchPackageNames": ["/elasticsearch/", "/opensearch/", "/(^|/)solr$/", "/amazoncorretto/"],
+        "matchUpdateTypes": ["major", "minor", "patch"],
+        "enabled": false
+      },
+      {
+        "description": "The Corretto 21 runtime for the Migration Assistant Java images takes minor and patch releases. The Corretto 8/11/17 test-matrix images stay digest-only.",
+        "matchDatasources": ["docker"],
+        "matchPackageNames": ["/(^|/)amazoncorretto$/"],
+        "matchCurrentValue": "/^21\\./",
+        "matchUpdateTypes": ["minor", "patch"],
+        "enabled": true
+      },
+      {
+        "description": "Manifest images must match what each chart version deploys. Regenerate them on the update branch with deployment/k8s/charts/imageMirroringHelpers/updateEcrManifest.sh rather than bumping them alone. The next rule re-enables the images whose tag values.yaml pins directly.",
+        "matchFileNames": ["**/private-ecr-manifest.yaml"],
+        "matchDepTypes": ["image"],
+        "enabled": false
+      },
+      {
+        "description": "Image tags pinned in values.yaml (annotated with '# renovate: depName=') or restated by generatePrivateEcrValues.sh update on the image's own release cadence for security fixes, without waiting for a chart release. Every copy shares the depName, so values.yaml, the script and the mirror manifest move in the same weekly group. Compatibility pins stay out: kubectl tracks the cluster version, and the coordinator opensearch stays locked (bumped manually) under the chosen-on-purpose rule.",
+        "matchDepTypes": ["image"],
+        "matchPackageNames": [
+          "cr.fluentbit.io/fluent/fluent-bit",
+          "mirror.gcr.io/grafana/grafana",
+          "quay.io/kiwigrid/k8s-sidecar",
+          "mirror.gcr.io/localstack/localstack",
+          "mirror.gcr.io/amazon/aws-cli",
+          "public.ecr.aws/aws-observability/aws-otel-collector",
+          "quay.io/thanos/thanos"
+        ],
+        "enabled": true
+      },
+      {
+        "description": "The mirror scripts parse image refs as name:tag with shell suffix stripping, and the values.yaml/script fields hold bare tags, so lines in these files cannot carry a @sha256 digest.",
+        "matchDepTypes": ["image"],
+        "matchFileNames": [
+          "**/migrationAssistantWithArgo/values.yaml",
+          "**/private-ecr-manifest.yaml",
+          "**/generatePrivateEcrValues.sh"
+        ],
+        "pinDigests": false
+      },
+      {
+        "description": "The xk6 build line holds a version only; there is no digest to pin.",
+        "matchDepTypes": ["k6-build-version"],
+        "pinDigests": false
+      },
+      {
+        "description": "Images built earlier in this repository's own build (migrations/*, custom-*) aren't published anywhere: don't look them up.",
+        "matchPackageNames": ["/^migrations\\//", "/^custom-/"],
+        "enabled": false
+      }
+    ]
   }
 }

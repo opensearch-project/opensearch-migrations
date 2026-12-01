@@ -14,6 +14,8 @@ node {
     download = true
 }
 
+def nodeExtension = extensions.getByType(NodeExtension)
+
 tasks.register('installDependencies', NpmTask) {
     description = 'Install npm dependencies including dev dependencies'
     args = ['install', '--include=dev']
@@ -56,11 +58,12 @@ abstract class CdkSynthTask extends DefaultTask {
         cdkOut.mkdirs()
 
         def cdkExecutable = getNodeModulesDir().file('aws-cdk/bin/cdk').get().getAsFile()
-        def nodeExecutable = getNodeExecutable().get().asFile
+        def nodeBinDir = nodeExecutable.get().asFile.parentFile
 
         execOperations.exec {
-            commandLine = [nodeExecutable, cdkExecutable, 'synth', '*']
+            commandLine = [nodeExecutable.get().asFile, cdkExecutable, 'synth', '*']
             environment 'CDK_OUT', cdkOut.getAbsolutePath()
+            environment 'PATH', "${nodeBinDir.absolutePath}${File.pathSeparator}${System.getenv('PATH') ?: ''}"
         }.assertNormalExitValue()
     }
 }
@@ -73,7 +76,7 @@ tasks.register('cdkSynth', CdkSynthTask) {
 
     cdkOutDir.set(layout.projectDirectory.dir('cdk.out'))
     nodeModulesDir.set(layout.projectDirectory.dir('node_modules'))
-    nodeExecutable.set(NodeExtension.get(project).resolvedNodeDir.file('bin/node'))
+    nodeExecutable.set(nodeExtension.resolvedNodeDir.file('bin/node'))
 
     def cdkAppDir = layout.projectDirectory.dir('deployment/migration-assistant-solution')
     def libDir = layout.projectDirectory.dir('lib')

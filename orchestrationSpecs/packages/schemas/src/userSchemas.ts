@@ -1646,6 +1646,14 @@ export const USER_PROXY_PROCESS_OPTIONS = withOtelExportOptions(z.object({
             description: "When omitted, the workflow creates a cert-manager certificate using the cluster's preconfigured migrations-ca issuer and generated proxy service DNS names.",
         })
         .changeRestriction('gated'),
+    sslProtocols: z.string()
+        .regex(/^\s*(TLSv1\.3|TLSv1\.2|TLSv1\.1|TLSv1)\s*(,\s*(TLSv1\.3|TLSv1\.2|TLSv1\.1|TLSv1)\s*)*$/,
+            "Must be a comma-separated list of TLSv1.3, TLSv1.2, TLSv1.1 or TLSv1")
+        .default("TLSv1.3,TLSv1.2").optional()
+        .describe("Comma-separated TLS protocols the proxy accepts from clients when TLS is enabled (e.g. 'TLSv1.3,TLSv1.2'). " +
+            "Enabling TLSv1.1 or TLSv1 is insecure, is intended only for legacy clients, and also requires the JVM " +
+            "property jdk.tls.disabledAlgorithms to permit those protocols.")
+        .changeRestriction('gated'),
     enableMSKAuth: z.boolean().default(false).optional()
         .describe("Enable SASL/IAM authentication for the proxy's Kafka producer when connecting to Amazon MSK. Uses the pod's IAM role via EKS Pod Identity.")
         .expert()
@@ -1968,6 +1976,9 @@ export const USER_CREATE_SNAPSHOT_PROCESS_OPTIONS = withOtelExportOptions(z.obje
             "Only disable if metadata migration encounters template processing issues that cannot be resolved via an allowlist.")
         .expert()
         .changeRestriction('impossible'),
+    skipRepositoryVerification: z.boolean().default(false).optional()
+        .describe("[Expert] Registers the snapshot repository with verify=false, skipping the source cluster's check that every node can write to it. " +
+            "Intended for storage emulators whose URLs the cluster's repository plugin cannot verify against. Not supported for Solr sources."),
 })).describe("Process-level options for the CreateSnapshot command, controlling which indices are snapshotted and rate limiting.");
 
 export const USER_CREATE_SNAPSHOT_WORKFLOW_OPTION_KEYS = getZodKeys(USER_CREATE_SNAPSHOT_WORKFLOW_OPTIONS);
