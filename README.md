@@ -18,6 +18,7 @@
   - [Roadmap](#roadmap)
   - [User Guide Documentation](#user-guide-documentation)
   - [Getting Started](#getting-started)
+    - [Try the Workflow Web UI (preview)](#try-the-workflow-web-ui-preview)
     - [Quick starts](#quick-starts)
     - [Local Deployment](#local-deployment)
     - [AWS Deployment](#aws-deployment)
@@ -157,6 +158,26 @@ For upcoming features, enhancements, and priorities, check out the [OpenSearch M
 User guide documentation is available in the [OpenSearch Migration Assistant documentation](https://docs.opensearch.org/latest/migration-assistant/).
 
 ## Getting Started
+
+### Try the Workflow Web UI (preview)
+
+Migration Assistant includes a browser interface for configuring and operating
+migrations — resource navigation, schema-guided configuration editing, validation and
+connectivity checks, submission, approvals, logs, and runtime status. It is an early
+preview, and feedback and contributions are welcome.
+
+You can try the configuration editor against sample data with nothing but Node.js 22.19
+or later — no cluster required:
+
+```shell
+npm --prefix migrationConsole/web run sample
+```
+
+Then open `http://127.0.0.1:5174`. The
+[Workflow Web README](migrationConsole/web/README.md) has a short guided tour of the
+sample, and the [local Kubernetes quick start](deployment/k8s/quickstart.md) shows the
+full application running against a real migration. The design is described in
+[`docs/manageWebApplicationDesign.md`](docs/manageWebApplicationDesign.md).
 
 ### Quick starts
 
