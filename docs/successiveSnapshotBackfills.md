@@ -101,6 +101,8 @@ retries across the sequence; a persistent failure requires resubmission.
 The usual workflow status and approval commands include the active child.
 Stopping the parent stops its child. Resubmission resumes the current round with
 the same snapshot; resetting stops the sequence before removing its resources.
+Reset removes resources in dependency order, so cleanup time grows with the number
+of retained rounds.
 Append new labels to extend an explicit sequence. To change
 a delta's baseline, reset dependent rounds and rebuild the target from the baseline.
 
