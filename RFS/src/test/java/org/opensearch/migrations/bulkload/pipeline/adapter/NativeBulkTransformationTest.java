@@ -112,7 +112,8 @@ class NativeBulkTransformationTest {
     void deleteTransformationsCanReadSourceBeforeItsBodyIsOmitted(boolean nativePath) throws Exception {
         BulkOperationTransformer reroute = operations -> {
             for (var operation : operations) {
-                operation.getOperation().setIndex((String) operation.getDocument().get("title"));
+                assertInstanceOf(DeleteOperationMeta.class, operation.getOperation())
+                    .setIndex((String) operation.getDocument().get("title"));
             }
             return operations;
         };
