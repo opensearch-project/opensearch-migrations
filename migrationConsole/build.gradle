@@ -70,12 +70,15 @@ def configureConfigProcessorTask = { task ->
     configureNpmTask(task)
 
     task.inputs.dir(configProcessorP.dir("src"))
+    task.inputs.dir(configEditCoreP.dir("src"))
     task.inputs.dir(schemasP.dir("src"))
     task.inputs.dir(schemasP.dir("generated"))
 
     task.inputs.files(
         configProcessorP.file("package.json"),
         configProcessorP.file("tsconfig.json"),
+        configEditCoreP.file("package.json"),
+        configEditCoreP.file("tsconfig.json"),
     )
 
     task.inputs.files(rootTsConfigFiles)
