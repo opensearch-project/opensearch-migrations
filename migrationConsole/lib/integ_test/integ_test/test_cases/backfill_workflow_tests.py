@@ -27,6 +27,8 @@ class _ChildWorkflowTest(_SnapshotBackfill):
     @staticmethod
     def _command(*args, stdin=None, timeout=180):
         result = subprocess.run(args, input=stdin, text=True, capture_output=True, timeout=timeout)
+        if result.returncode:
+            logger.error("Command %s failed:\n%s\n%s", args, result.stdout, result.stderr)
         assert result.returncode == 0, (args, result.stdout, result.stderr)
         return result.stdout
 
@@ -106,7 +108,8 @@ class _ChildWorkflowTest(_SnapshotBackfill):
             self._wait(self._finished, "completed migration")
 
     def cleanup(self):
-        super().cleanup()
+        if not self.keep_workflows:
+            self._command("kubectl", "delete", "workflow", PARENT, "--ignore-not-found")
         if self.setup_template:
             self._command("kubectl", "delete", "workflowtemplate", self.setup_template, "--ignore-not-found")
 
@@ -137,7 +140,7 @@ class Test0093SuccessiveBackfillFeatureInterplay(_ChildWorkflowTest):
         config = self._config()
         config["kafkaClusterConfiguration"] = {"default": {"autoCreate": {
             "nodePoolSpecOverrides": {"replicas": 1},
-            "topicSpecOverrides": {"partitions": 1, "replicas": 1},
+            "topicSpecOverrides": {"partitions": 2, "replicas": 1},
         }}}
         config["traffic"] = {
             "proxies": {"capture-proxy": {"source": "source1", "proxyConfig": {
