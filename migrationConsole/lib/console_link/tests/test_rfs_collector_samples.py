@@ -38,7 +38,7 @@ def test_tier_sweeps_and_simultaneous_counter_writers(tmp_path, request):
         previous = signal.signal(signal.SIGPIPE, signal.SIG_IGN)
         request.addfinalizer(lambda: signal.signal(signal.SIGPIPE, previous))
     source = yaml.safe_load(yaml.safe_load((CHART / "valuesEks.yaml").read_text())["metrics"]["collectorConfig"])
-    image = yaml.safe_load((CHART / "values.yaml").read_text())["otelCollectorImage"]
+    image = yaml.safe_load((CHART / "valuesForLocalK8s.yaml").read_text())["otelCollectorImage"]
     # Exercise the same filter, batch and EMF exporter as the deployed collector.
     config = {"receivers": {}, "processors": {}, "exporters": {}, "service": {"pipelines": {}}}
     ports = {"rfs-tier": 4320}
