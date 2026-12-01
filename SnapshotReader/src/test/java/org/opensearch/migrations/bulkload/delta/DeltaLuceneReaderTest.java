@@ -1,6 +1,7 @@
 package org.opensearch.migrations.bulkload.delta;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.BitSet;
 import java.util.List;
@@ -32,8 +33,9 @@ class DeltaLuceneReaderTest {
 
     @Test
     void identicalCommitsEmitNoChanges() throws IOException {
-        var leaf = leaf("_0", "immutable-id", "one", "two");
-        var result = delta(leaf, leaf);
+        var previous = leaf("_0", "immutable-id", "one", "two");
+        var current = leaf("_0", "immutable-id", "one", "two");
+        var result = delta(previous, current);
         StepVerifier.create(Flux.concat(result.deletions, result.additions)).verifyComplete();
         verify(context).recordDeltaDeletions(0);
         verify(context).recordDeltaAdditions(0);
@@ -130,7 +132,7 @@ class DeltaLuceneReaderTest {
         when(leaf.openNumericValueReader("_version"))
             .thenReturn(docId -> (Long) leaf.getNumericValue(docId, "_version"));
         when(leaf.getSegmentName()).thenReturn(name);
-        when(leaf.getSegmentId()).thenReturn(segmentId);
+        when(leaf.getSegmentId()).thenReturn(segmentId == null ? null : segmentId.getBytes(StandardCharsets.UTF_8));
         when(leaf.maxDoc()).thenReturn(ids.length);
         for (int i = 0; i < ids.length; i++) {
             var id = mock(LuceneField.class);

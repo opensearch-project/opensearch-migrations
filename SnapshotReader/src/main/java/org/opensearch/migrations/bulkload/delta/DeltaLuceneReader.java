@@ -2,6 +2,7 @@ package org.opensearch.migrations.bulkload.delta;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -231,7 +232,7 @@ public class DeltaLuceneReader {
 
     private static String segmentKey(LuceneLeafReader reader, String snapshot, Set<String> sharedLegacySegments) {
         var id = reader.getSegmentId();
-        if (id != null) return reader.getSegmentName() + ":id:" + id;
+        if (id != null) return reader.getSegmentName() + ":id:" + Base64.getEncoder().encodeToString(id);
         return reader.getSegmentName() + ":" + (sharedLegacySegments.contains(reader.getSegmentName()) ? "shared" : snapshot);
     }
 

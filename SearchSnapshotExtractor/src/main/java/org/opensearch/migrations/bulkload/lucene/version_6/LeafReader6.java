@@ -134,9 +134,8 @@ public class LeafReader6 implements LuceneLeafReader {
     }
 
     @Override
-    public String getSegmentId() {
-        var id = getSegmentReader().getSegmentInfo().info.getId();
-        return id == null ? null : Base64.getEncoder().encodeToString(id);
+    public byte[] getSegmentId() {
+        return getSegmentReader().getSegmentInfo().info.getId();
     }
 
     private volatile List<DocValueFieldInfo> cachedDocValueFields;

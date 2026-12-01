@@ -47,7 +47,7 @@ class DeltaLuceneReaderIdentityTest {
     private static DeltaLuceneReader.ShardReader shard(String uuid, int shardNumber, String... ids) throws Exception {
         var leaf = mock(LuceneLeafReader.class, CALLS_REAL_METHODS);
         when(leaf.getSegmentName()).thenReturn("_0");
-        when(leaf.getSegmentId()).thenReturn("stable-segment-id");
+        when(leaf.getSegmentId()).thenReturn("stable-segment-id".getBytes(StandardCharsets.UTF_8));
         when(leaf.maxDoc()).thenReturn(ids.length);
         when(leaf.newView()).thenReturn(leaf);
         for (int i = 0; i < ids.length; i++) {

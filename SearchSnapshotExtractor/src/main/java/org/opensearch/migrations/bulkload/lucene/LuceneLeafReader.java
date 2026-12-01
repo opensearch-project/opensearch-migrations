@@ -40,10 +40,8 @@ public interface LuceneLeafReader {
 
     public String getSegmentName();
 
-    /** Immutable segment identity, or null for old Lucene formats without segment IDs. */
-    default String getSegmentId() {
-        return null;
-    }
+    /** Immutable segment ID bytes (do not modify), or null for legacy formats without IDs. */
+    byte[] getSegmentId();
 
     public String getSegmentInfoString();
 
