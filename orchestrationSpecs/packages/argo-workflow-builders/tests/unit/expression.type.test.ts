@@ -25,12 +25,12 @@ describe("expression type contracts", () => {
         expect(toArgoExpressionString(state)).toBe(
             "{{=sprig.dig('checkpoint', 'outputs', 'parameters', 'state', 'pending', steps)}}");
 
-        const task = new FromParameterExpression<[string, number], TaskOutputSource>({
-            kind: "tasks_output", taskName: "checkpoint", parameterName: "position",
+        const task = new FromParameterExpression<string, TaskOutputSource>({
+            kind: "tasks_output", taskName: "checkpoint", parameterName: "checksum",
         });
-        expectTypeOf(expr.optionalOutput(task, ["", 0])._resultType).toEqualTypeOf<[string, number]>();
-        expect(toArgoExpressionString(expr.optionalOutput(task, ["", 0]))).toBe(
-            "{{=sprig.dig('checkpoint', 'outputs', 'parameters', 'position', [\"\",0], tasks)}}");
+        expectTypeOf(expr.optionalOutput(task, "")._resultType).toEqualTypeOf<string>();
+        expect(toArgoExpressionString(expr.optionalOutput(task, ""))).toBe(
+            "{{=sprig.dig('checkpoint', 'outputs', 'parameters', 'checksum', '', tasks)}}");
 
         // @ts-expect-error - defaults cannot widen the output type
         expr.optionalOutput(step, "invalid");
@@ -56,6 +56,33 @@ describe("expression type contracts", () => {
             flags: [true, false];
             volumes: ({kind: "configMap"; readOnly: true} | {kind: "image"; readOnly: false})[];
         }>();
+    });
+
+    it("optional outputs retain inference through step and task registration", () => {
+        const workflow = WorkflowBuilder.create({k8sResourceName: "optional-output-types"})
+            .addTemplate("producer", t => t.addSteps(s => s)
+                .addExpressionOutput("checksum", () => "complete")
+                .addExpressionOutput("position", () => 1))
+            .addTemplate("consumer", t => t.addRequiredInput("checksum", typeToken<string>()).addSteps(s => s))
+            .addTemplate("steps", t => t.addSteps(s => s
+                .addStep("producer", INTERNAL, "producer")
+                .addStep("consumer", INTERNAL, "consumer", c => {
+                    const checksum = expr.optionalOutput(c.steps.producer.outputs.checksum, "");
+                    expectTypeOf(checksum._resultType).toEqualTypeOf<string>();
+                    // @ts-expect-error - a numeric fallback cannot widen a registered string output
+                    expr.optionalOutput(c.steps.producer.outputs.checksum, 0);
+                    return c.register({checksum});
+                })))
+            .addTemplate("dag", t => t.addDag(d => d
+                .addTask("producer", INTERNAL, "producer")
+                .addTask("consumer", INTERNAL, "consumer", c => {
+                    const checksum = expr.optionalOutput(c.tasks.producer.outputs.checksum, "");
+                    expectTypeOf(checksum._resultType).toEqualTypeOf<string>();
+                    // @ts-expect-error - optionalOutput does not parse raw Argo strings into numbers
+                    expr.optionalOutput(c.tasks.producer.outputs.position, 0);
+                    return c.register({checksum});
+                })));
+        expectTypeOf(workflow).not.toBeAny();
     });
 
     it("withoutKey preserves record types and restricts keys; asInt returns a number", () => {

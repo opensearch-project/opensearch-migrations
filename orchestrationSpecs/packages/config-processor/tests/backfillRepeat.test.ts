@@ -8,6 +8,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {parse} from "yaml";
 import {z} from "zod";
+import {expectTypeOf} from "expect-type";
 
 function policyConfig(maxRuns = 3, snapshotLag?: string) {
     return {
@@ -49,6 +50,8 @@ describe("declarative repeated backfills", () => {
             .toEqual(["backfill-1"]);
         const plan = output.snapshotSequences![0];
         expect(plan.repeat).toEqual({maxRuns: 3, snapshotLagTargetSeconds: 120});
+        expect(JSON.parse(plan.materializationConfig!))
+            .toEqual({userConfig: parse(example), deploymentDefaults: {}});
         const materialized = await rounds(parse(example));
         expect(materialized[0].config.snapshotMigrations).toEqual(output.snapshotMigrations);
         expect(materialized[0].config.snapshots).toEqual(output.snapshots);
@@ -105,7 +108,11 @@ describe("declarative repeated backfills", () => {
                     },
                 }],
             })));
-        expect(explicit).toEqual(omitted);
+        const withoutSavedInput = (output: typeof omitted) => ({
+            ...output,
+            snapshotSequences: output.snapshotSequences?.map(({materializationConfig: _, ...plan}) => plan),
+        });
+        expect(withoutSavedInput(explicit)).toEqual(withoutSavedInput(omitted));
     });
 
     it("automatically runs a target's replay after its backfill policy, without a generated snapshot reference", async () => {
@@ -124,7 +131,7 @@ describe("declarative repeated backfills", () => {
         expect(output.trafficReplays[0].dependsOn).toEqual(expect.arrayContaining(
             output.snapshotMigrations.map(migration => migration.resourceName),
         ));
-        // Saved options retain omitted topic defaults, generated TLS settings, and checksum field order.
+        // Revalidating the original options reproduces topic defaults, generated TLS and checksum field order.
         const {config} = await materializeBackfillRound({sequencePlan: output.snapshotSequences![0], round: 1});
         expect(config.snapshots).toEqual(output.snapshots);
         expect(config.snapshotMigrations).toEqual(output.snapshotMigrations);
@@ -244,6 +251,23 @@ describe("repeated backfill initialization", () => {
 });
 
 describe("lazy round compatibility", () => {
+    it("retains snapshot types through normalization and requires valid saved user options", async () => {
+        const transformer = new MigrationConfigTransformer();
+        const normalized = transformer.validateInput(policyConfig());
+        type Snapshot = NonNullable<typeof normalized.sourceClusters[string]["snapshotInfo"]>["snapshots"][string];
+        expectTypeOf<Snapshot["repoName"]>().toEqualTypeOf<string>();
+        // @ts-expect-error - the heterogeneous ES/Solr map must not fall back to any
+        type InvalidSnapshotField = Snapshot["notASnapshotField"];
+        const initial = await transformer.processFromObject(policyConfig());
+        const plan = initial.snapshotSequences![0];
+        await expect(materializeBackfillRound({
+            sequencePlan: {...plan, materializationConfig: JSON.stringify({
+                userConfig: {}, deploymentDefaults: {},
+            })},
+            round: 1,
+        })).rejects.toThrow(/sourceClusters|targetClusters|snapshotMigrationConfigs/);
+    });
+
     it("forwards every option through the same transformer as an explicit sequence", async () => {
         const telemetry = {
             otelTraceExportEnabled: true, otelTraceCollectorEndpoint: "http://trace:4317",

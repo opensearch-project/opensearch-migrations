@@ -1,7 +1,7 @@
-import type {NormalizedUserConfig} from "./migrationConfigTransformer";
+import type {ValidatedUserConfig} from "./migrationConfigTransformer";
 
 /** Materialize only the current snapshot and its predecessor through the ordinary sequence transformer. */
-export function expandBackfillPolicies(config: NormalizedUserConfig, round = 1): NormalizedUserConfig {
+export function expandBackfillPolicies(config: ValidatedUserConfig, round = 1): ValidatedUserConfig {
     const sourceClusters = {...config.sourceClusters};
     const snapshotMigrationConfigs = config.snapshotMigrationConfigs.map(migration => {
         const backfill = migration.backfill;

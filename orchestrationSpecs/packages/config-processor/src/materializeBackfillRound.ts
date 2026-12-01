@@ -1,8 +1,11 @@
-import {ARGO_MIGRATION_CONFIG_PRE_ENRICH, SNAPSHOT_SEQUENCE_PLAN} from "@opensearch-migrations/schemas";
+import {
+    ARGO_MIGRATION_CONFIG_PRE_ENRICH, DEPLOYMENT_DEFAULTS_CONFIG, SNAPSHOT_SEQUENCE_PLAN,
+} from "@opensearch-migrations/schemas";
 import {z} from "zod";
 import {mkdir, writeFile} from "node:fs/promises";
 import {join} from "node:path";
-import {BACKFILL_MATERIALIZATION_CONFIG, MigrationConfigTransformer} from "./migrationConfigTransformer";
+import {Console} from "node:console";
+import {MigrationConfigTransformer} from "./migrationConfigTransformer";
 import {MigrationInitializer} from "./migrationInitializer";
 import {expandBackfillPolicies} from "./expandBackfillPolicies";
 import {crdName} from "./crdNaming";
@@ -11,6 +14,10 @@ const REQUEST = z.object({
     sequencePlan: SNAPSHOT_SEQUENCE_PLAN,
     round: z.number().int().positive(),
 });
+const MATERIALIZATION_CONFIG = z.object({
+    userConfig: z.unknown(),
+    deploymentDefaults: DEPLOYMENT_DEFAULTS_CONFIG,
+});
 
 /** Reuse the transformer on a two-snapshot window, then bootstrap only the requested round. */
 export async function materializeBackfillRound(input: z.infer<typeof REQUEST>) {
@@ -18,9 +25,11 @@ export async function materializeBackfillRound(input: z.infer<typeof REQUEST>) {
     if (!sequencePlan.repeat || !sequencePlan.materializationConfig || round > sequencePlan.repeat.maxRuns) {
         throw new Error("The requested round is outside this repeated backfill policy");
     }
-    const {userConfig, deploymentDefaults} = BACKFILL_MATERIALIZATION_CONFIG.parse(
+    const {userConfig: rawUserConfig, deploymentDefaults} = MATERIALIZATION_CONFIG.parse(
         JSON.parse(sequencePlan.materializationConfig),
     );
+    const transformer = new MigrationConfigTransformer(deploymentDefaults);
+    const userConfig = transformer.validateInput(rawUserConfig);
     const migration = userConfig.snapshotMigrationConfigs.find(
         item => crdName(item.fromSource, item.toTarget) === sequencePlan.name,
     );
@@ -28,7 +37,7 @@ export async function materializeBackfillRound(input: z.infer<typeof REQUEST>) {
     const window = expandBackfillPolicies({
         ...userConfig, snapshotMigrationConfigs: [migration],
     }, round);
-    const transformed = await new MigrationConfigTransformer(deploymentDefaults).transform(window);
+    const transformed = transformer.validateOutput(await transformer.transform(window));
     const label = `backfill-${round}`;
     const currentMigration = transformed.snapshotMigrations.find(
         item => item.sequenceName === sequencePlan.name && item.label === label,
@@ -47,6 +56,8 @@ export async function materializeBackfillRound(input: z.infer<typeof REQUEST>) {
 }
 
 export async function main() {
+    // Keep validation diagnostics off stdout, which carries the materialized JSON.
+    global.console = new Console({stdout: process.stderr, stderr: process.stderr});
     const chunks: Buffer[] = [];
     for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
     const request = REQUEST.extend({

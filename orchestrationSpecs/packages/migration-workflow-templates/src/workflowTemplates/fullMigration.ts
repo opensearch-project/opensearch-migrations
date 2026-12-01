@@ -406,7 +406,6 @@ export const FullMigration = WorkflowBuilder.create({
                     ...selectInputsForRegister(b, c),
                     snapshotItemConfig: expr.serialize(expr.makeDict({
                         label: expr.get(c.item, "label"),
-                        sequenceName: expr.dig(c.item, ["sequenceName"], ""),
                         snapshotPrefix: expr.get(c.item, "snapshotPrefix"),
                         sourceConnectionIdentity: expr.deserializeRecord(expr.get(c.item, "sourceConnectionIdentity")),
                         config: expr.deserializeRecord(expr.get(c.item, "config")),
@@ -631,9 +630,9 @@ export const FullMigration = WorkflowBuilder.create({
                         migrationLabel: expr.get(snapshotMigrationConfig, "migrationLabel"),
                         metadataMigrationConfig: expr.ternary(
                             expr.hasKey(snapshotMigrationConfig, "metadataMigrationConfig"),
-                            expr.cast(expr.serialize(
+                            expr.serialize(
                                 expr.getLoose(snapshotMigrationConfig, "metadataMigrationConfig")
-                            )).to<Serialized<z.infer<typeof ARGO_METADATA_OPTIONS>>>(),
+                            ),
                             expr.empty<Serialized<z.infer<typeof ARGO_METADATA_OPTIONS>>>()
                         ),
                         documentBackfillConfig: expr.ternary(

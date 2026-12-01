@@ -193,7 +193,7 @@ type DeepStripUndefined<T> =
     T extends MissingField ? MissingField :
         // Serialized payload preserved; scrub inside the payload
         T extends Serialized<infer U> ? Serialized<DeepStripUndefined<Exclude<U, undefined>>> :
-            // arrays
+            // Preserve tuple positions and the array's readonly modifier.
             T extends readonly unknown[] ? { [K in keyof T]: DeepStripUndefined<Exclude<T[K], undefined>> } :
                 // objects (including records)
                 T extends object ? { [K in keyof T]-?: DeepStripUndefined<Exclude<T[K], undefined>> } :
@@ -431,7 +431,7 @@ export class FromParameterExpression<
     }
 }
 
-export class OptionalOutputExpression<T extends PlainObject> extends BaseExpression<T, "complicatedExpression"> {
+export class OptionalOutputExpression<T extends string> extends BaseExpression<T, "complicatedExpression"> {
     constructor(
         public readonly source: StepOutputSource | TaskOutputSource,
         public readonly defaultValue: BaseExpression<T>
@@ -490,8 +490,7 @@ type NormalizeSerializedForToBoundary<T extends PlainObject> =
             }
             : T extends Record<string, PlainObject>
                 ? {
-                    [K in keyof T]:
-                    T[K] extends PlainObject ? NormalizeSerializedForToBoundary<T[K]> : never
+                    [K in keyof T]: NormalizeSerializedForToBoundary<T[K]>
                 }
                 : T;
 type SerializedBoundaryResult<R extends PlainObject> =
@@ -1073,8 +1072,8 @@ class ExprBuilder {
     }
 
     // Parameter functions
-    /** A skipped step or task has no outputs; resolve its default without referencing a missing member. */
-    optionalOutput<T extends PlainObject>(
+    /** Argo parameters are strings; safely default an output when its step or task was skipped. */
+    optionalOutput<T extends string>(
         output: FromParameterExpression<T, StepOutputSource | TaskOutputSource>,
         defaultValue: AllowLiteralOrExpression<NoInfer<T>>
     ): TemplateExpression<T> {

@@ -22,21 +22,11 @@ import {
     TARGET_CLUSTER_CONNECTION_IDENTITY,
     snapshotLagDurationSeconds,
     FAILED_DOCUMENT_STREAM_CONFIG,
-    ELASTICSEARCH_SNAPSHOT_INFO,
-    ELASTICSEARCH_DYNAMIC_SNAPSHOT_CONFIG,
-    NORMALIZED_PARAMETERIZED_MIGRATION_CONFIG,
-    SOLR_EXTERNAL_BACKUP_CONFIG,
-    TRAFFIC_CONFIG,
-    PER_SNAPSHOT_MIGRATION_CONFIG_RECORD,
-    PROXY_TLS_CONFIG,
-    CERT_MANAGER_ISSUER_REF,
-    SOLR_CREATE_BACKUP_OPTIONS,
 } from '@opensearch-migrations/schemas';
 import {StreamSchemaTransformer} from './streamSchemaTransformer';
 import { z } from 'zod';
 import {promises as dns} from "dns";
 import {createHash} from "crypto";
-import {isDeepStrictEqual} from "node:util";
 import { generateSemaphoreKey, resolveSerializeSnapshotCreation } from './semaphoreUtils';
 import { crdName } from './crdNaming';
 import {validateInputAgainstUnifiedSchema} from "./unifiedSchemaValidator";
@@ -48,92 +38,23 @@ type InputConfig = z.infer<typeof OVERALL_MIGRATION_CONFIG>;
 type OutputConfig = z.infer<typeof ARGO_MIGRATION_CONFIG_PRE_ENRICH>;
 type PendingSnapshotMigration = Omit<z.infer<typeof SNAPSHOT_MIGRATION_CONFIG>,
     "configChecksum" | "checksumForReplayer" | "workloadIdentityChecksum" | "resourceUid" | "resourceName">;
-const NORMALIZED_SOLR_EXTERNAL_BACKUP = z.object({
-    ...SOLR_EXTERNAL_BACKUP_CONFIG.shape,
-    collectionAllowlist: z.array(z.string()),
-}).omit({repoName: true});
-const NORMALIZED_SOLR_BACKUP_CONFIG = z.union([
-    NORMALIZED_SOLR_EXTERNAL_BACKUP,
-    z.object({
-        collectionAllowlist: z.array(z.string()),
-        topology: SOLR_EXTERNAL_BACKUP_CONFIG.shape.topology,
-    }),
-]);
-type SolrExternalBackupNormalizedConfig = z.infer<typeof NORMALIZED_SOLR_EXTERNAL_BACKUP>;
-const NORMALIZED_SNAPSHOT_DEFINITION = ELASTICSEARCH_DYNAMIC_SNAPSHOT_CONFIG.extend({
-    config: z.union([
-        z.object({
-            createSnapshotConfig: z.object({
-                ...SOLR_CREATE_BACKUP_OPTIONS.shape,
-                solrCollections: z.array(z.string()),
-                solrTopology: SOLR_CREATE_BACKUP_OPTIONS.shape.topology,
-            }).omit({collectionAllowlist: true, topology: true}),
-        }),
-        ELASTICSEARCH_DYNAMIC_SNAPSHOT_CONFIG.shape.config,
-    ]),
-    solrBackupConfig: NORMALIZED_SOLR_BACKUP_CONFIG.optional(),
-});
-type NormalizedSnapshotDefinition = z.infer<typeof NORMALIZED_SNAPSHOT_DEFINITION>;
+type PendingSnapshot = Omit<z.input<typeof PER_SOURCE_CREATE_SNAPSHOTS_CONFIG>,
+    "dependsOn" | "configChecksum" | "resourceUid">;
+type PendingSnapshots = {
+    sourceConfig: OutputConfig["snapshots"][number]["sourceConfig"];
+    createSnapshotConfig: PendingSnapshot[];
+};
+type NormalizedSnapshotInfo = NonNullable<ReturnType<typeof normalizeSnapshotInfo>>;
+type NormalizedSnapshotDefinition = NormalizedSnapshotInfo["snapshots"][string];
+type SolrExternalBackupNormalizedConfig = Extract<
+    Extract<NormalizedSnapshotDefinition, {solrBackupConfig: object}>["solrBackupConfig"],
+    {externalBackupName: string}
+>;
 type WorkflowSnapshotNameConfig = NormalizedSnapshotDefinition["config"];
 type WorkflowGeneratedSnapshotConfig = Extract<WorkflowSnapshotNameConfig, {createSnapshotConfig: object}>;
 type WorkflowExternalSnapshotConfig = Extract<WorkflowSnapshotNameConfig, {externallyManagedSnapshotName: string}>;
-const NORMALIZED_SNAPSHOT_INFO = ELASTICSEARCH_SNAPSHOT_INFO.extend({
-    snapshots: z.record(z.string(), NORMALIZED_SNAPSHOT_DEFINITION),
-});
-type NormalizedSnapshotInfo = z.infer<typeof NORMALIZED_SNAPSHOT_INFO>;
-const [CERT_MANAGER_TLS, ...OTHER_PROXY_TLS] = PROXY_TLS_CONFIG.options;
-const NORMALIZED_PROXY_TLS = z.discriminatedUnion("mode", [
-    CERT_MANAGER_TLS.extend({
-        // Auto-configured TLS omits the issuer group, relying on cert-manager's default.
-        issuerRef: CERT_MANAGER_ISSUER_REF.extend({
-            group: CERT_MANAGER_ISSUER_REF.shape.group.unwrap().removeDefault().optional(),
-        }),
-    }),
-    ...OTHER_PROXY_TLS,
-]);
-const NORMALIZED_TRAFFIC_CONFIG = TRAFFIC_CONFIG.safeExtend({
-    proxies: z.record(
-        TRAFFIC_CONFIG.shape.proxies.unwrap().removeDefault().keyType,
-        CAPTURE_CONFIG.extend({
-            proxyConfig: CAPTURE_CONFIG.shape.proxyConfig.safeExtend({tls: NORMALIZED_PROXY_TLS.optional()}),
-        }),
-    ).optional(),
-});
-// Normalization has already checked user-facing cross-field restrictions. Its internal shape also
-// carries generated sequence entries and converts Solr backups into snapshot definitions.
-const NORMALIZED_USER_CONFIG = z.object({
-    ...OVERALL_MIGRATION_CONFIG.shape,
-    kafkaClusterConfiguration: z.record(z.string(), KAFKA_CLUSTER_CONFIG),
-    sourceClusters: z.record(z.string(), z.object({
-        ...SOURCE_CLUSTER_CONFIG.shape,
-        snapshotInfo: NORMALIZED_SNAPSHOT_INFO.optional(),
-    })),
-    snapshotMigrationConfigs: z.array(z.object({
-        ...NORMALIZED_PARAMETERIZED_MIGRATION_CONFIG.shape,
-        snapshotSequence: z.array(z.string().min(1)).min(1).optional(),
-        perSnapshotConfig: z.record(
-            PER_SNAPSHOT_MIGRATION_CONFIG_RECORD.keyType,
-            z.array(USER_PER_INDICES_SNAPSHOT_MIGRATION_CONFIG.safeExtend({
-                // Explicit snapshots retain the empty default; generated backfill passes omit the label.
-                label: z.union([
-                    z.literal(""), USER_PER_INDICES_SNAPSHOT_MIGRATION_CONFIG.shape.label.unwrap().removeDefault(),
-                ]).optional(),
-            })).min(1),
-        ).optional(),
-    })),
-    traffic: NORMALIZED_TRAFFIC_CONFIG.optional(),
-});
-export type NormalizedUserConfig = z.infer<typeof NORMALIZED_USER_CONFIG>;
-const MATERIALIZATION_CONFIG = z.object({
-    userConfig: NORMALIZED_USER_CONFIG,
-    deploymentDefaults: DEPLOYMENT_DEFAULTS_CONFIG,
-});
-// Checksums depend on stored key order. Validate without replacing normalized data: parsing again
-// can move defaulted options. Check this contract both when saving a plan and when loading a round.
-export const BACKFILL_MATERIALIZATION_CONFIG = z.custom<z.infer<typeof MATERIALIZATION_CONFIG>>(value => {
-    const parsed = MATERIALIZATION_CONFIG.safeParse(value);
-    return parsed.success && isDeepStrictEqual(value, parsed.data);
-}, "The saved backfill configuration must contain fully normalized migration options");
+export type NormalizedUserConfig = ReturnType<typeof normalizeUserConfig>;
+export type ValidatedUserConfig = NormalizedUserConfig & {backfillMaterializationConfig?: string};
 type NormalizedSourceCluster = NormalizedUserConfig["sourceClusters"][string];
 type ClusterAuthConfig = z.infer<typeof SOURCE_CLUSTER_CONFIG>["authConfig"];
 type ClusterConnectionConfig = Pick<NormalizedSourceCluster, "endpoint" | "allowInsecure" | "authConfig">
@@ -141,9 +62,9 @@ type ClusterConnectionConfig = Pick<NormalizedSourceCluster, "endpoint" | "allow
     & {label: string};
 type PreparedUserConfig = Omit<NormalizedUserConfig, "sourceClusters"> & {
     sourceClusters: Record<string, Omit<NormalizedSourceCluster, "snapshotInfo"> & {
-        snapshotInfo?: Omit<NormalizedSnapshotInfo, "repos"> & {
+        snapshotInfo: (Omit<NormalizedSnapshotInfo, "repos"> & {
             repos?: Record<string, z.infer<typeof DENORMALIZED_REPO_CONFIG>>;
-        };
+        }) | undefined;
     }>;
 };
 
@@ -719,7 +640,7 @@ function normalizeTrafficConfig(traffic: InputConfig["traffic"]): InputConfig["t
 
 function normalizeSnapshotInfo(
     snapshotInfo: z.infer<typeof SOURCE_CLUSTER_CONFIG>["snapshotInfo"]
-): NormalizedSnapshotInfo | undefined {
+) {
     if (!snapshotInfo) {
         return undefined;
     }
@@ -727,69 +648,54 @@ function normalizeSnapshotInfo(
         return snapshotInfo;
     }
 
+    const snapshots = Object.entries(snapshotInfo.backups).map(([label, backup]) => {
+        if ("createBackupConfig" in backup) {
+            const {repoName, createBackupConfig} = backup;
+            const {collectionAllowlist, topology, ...createBackupOptions} = createBackupConfig;
+            const normalizedCollectionAllowlist = collectionAllowlist ?? [];
+            return [
+                label,
+                {
+                    repoName,
+                    config: {
+                        createSnapshotConfig: {
+                            ...createBackupOptions,
+                            solrCollections: normalizedCollectionAllowlist,
+                            ...(topology ? {solrTopology: topology} : {}),
+                        },
+                    },
+                    solrBackupConfig: {
+                        collectionAllowlist: normalizedCollectionAllowlist,
+                        ...(topology ? {topology} : {}),
+                    },
+                },
+            ] satisfies [string, object];
+        }
+
+        const {externalBackupName, repoName, collectionAllowlist, ...solrBackupOptions} = backup;
+        return [
+            label,
+            {
+                repoName,
+                config: {externallyManagedSnapshotName: externalBackupName},
+                solrBackupConfig: {
+                    ...solrBackupOptions,
+                    externalBackupName,
+                    collectionAllowlist: collectionAllowlist ?? [],
+                },
+            },
+        ] satisfies [string, object];
+    });
     return {
         repos: snapshotInfo.repos,
         serializeSnapshotCreation: snapshotInfo.serializeSnapshotCreation,
-        snapshots: Object.fromEntries(
-            Object.entries(snapshotInfo.backups).map(([label, backup]) => {
-                if ("createBackupConfig" in backup) {
-                    const {
-                        repoName,
-                        createBackupConfig,
-                    } = backup;
-                    const {
-                        collectionAllowlist,
-                        topology,
-                        ...createBackupOptions
-                    } = createBackupConfig;
-                    const normalizedCollectionAllowlist = collectionAllowlist ?? [];
-                    return [
-                        label,
-                        {
-                            repoName,
-                            config: {
-                                createSnapshotConfig: {
-                                    ...createBackupOptions,
-                                    solrCollections: normalizedCollectionAllowlist,
-                                    ...(topology ? {solrTopology: topology} : {}),
-                                },
-                            },
-                            solrBackupConfig: {
-                                collectionAllowlist: normalizedCollectionAllowlist,
-                                ...(topology ? {topology} : {}),
-                            },
-                        },
-                    ];
-                }
-
-                const {
-                    externalBackupName,
-                    repoName,
-                    collectionAllowlist,
-                    ...solrBackupOptions
-                } = backup;
-                return [
-                    label,
-                    {
-                        repoName,
-                        config: {
-                            externallyManagedSnapshotName: externalBackupName,
-                        },
-                        solrBackupConfig: {
-                            ...solrBackupOptions,
-                            externalBackupName,
-                            collectionAllowlist: collectionAllowlist ?? [],
-                        },
-                    },
-                ];
-            })
-        ),
+        snapshots: Object.fromEntries<(typeof snapshots)[number][1]>(snapshots),
     };
 }
 
 function normalizeSourceClusters(
     sourceClusters: InputConfig["sourceClusters"]
-): NormalizedUserConfig["sourceClusters"] {
+) {
     return Object.fromEntries(
         Object.entries(sourceClusters).map(([sourceName, sourceCluster]) => [
             sourceName,
@@ -797,7 +703,7 @@ function normalizeSourceClusters(
                 ...sourceCluster,
                 snapshotInfo: normalizeSnapshotInfo(sourceCluster.snapshotInfo),
             },
-        ])
+        ] satisfies [string, object])
     );
 }
 
@@ -812,16 +718,16 @@ function normalizeUserConfigForValidation(userConfig: InputConfig): InputConfig 
                 normalizeKafkaClusterConfig(cluster)
             ])
         ),
-    } as InputConfig;
+    };
 }
 
-export function normalizeUserConfig(userConfig: InputConfig): NormalizedUserConfig {
+export function normalizeUserConfig(userConfig: InputConfig) {
     const validationNormalized = normalizeUserConfigForValidation(userConfig);
-    return expandBackfillPolicies({
+    return {
         ...validationNormalized,
         kafkaClusterConfiguration: validationNormalized.kafkaClusterConfiguration ?? {},
         sourceClusters: normalizeSourceClusters(validationNormalized.sourceClusters),
-    });
+    };
 }
 
 /** Resolve kafkaClusterConfiguration, auto-injecting autoCreate entries only when no explicit kafka config was provided. */
@@ -946,7 +852,7 @@ function needsSolrExternalPrepare(
     snapshotDef: NormalizedSnapshotDefinition
 ): snapshotDef is NormalizedSnapshotDefinition & { solrBackupConfig: SolrExternalBackupNormalizedConfig } {
     return isSolrSourceVersion(sourceCluster.version)
-        && snapshotDef.solrBackupConfig !== undefined
+        && "solrBackupConfig" in snapshotDef
         && "externalBackupName" in snapshotDef.solrBackupConfig
         && isExternalSnapshot(snapshotDef.config);
 }
@@ -966,7 +872,7 @@ function solrCreateSnapshotConfigForBackup(snapshotDef: NormalizedSnapshotDefini
 }
 
 function solrCollectionAllowlistForSnapshot(snapshotDef: NormalizedSnapshotDefinition): string[] {
-    return snapshotDef.solrBackupConfig?.collectionAllowlist ?? [];
+    return "solrBackupConfig" in snapshotDef ? snapshotDef.solrBackupConfig.collectionAllowlist : [];
 }
 
 function applySolrCollectionAllowlist<T extends {indexAllowlist?: string[]} | undefined>(
@@ -993,7 +899,7 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
         super(OVERALL_MIGRATION_CONFIG, ARGO_MIGRATION_CONFIG_PRE_ENRICH);
     }
 
-    validateInput(data: unknown): NormalizedUserConfig {
+    validateInput(data: unknown): ValidatedUserConfig {
         // First pass: zod schema validation (including refinements)
         const parsed = super.validateInput(data);
         const validationNormalized = normalizeUserConfigForValidation(parsed);
@@ -1005,20 +911,26 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
         // Third pass: check for extra keys
         validateNoExtraKeys(data, OVERALL_MIGRATION_CONFIG);
 
-        return normalizeUserConfig(parsed);
+        return {
+            ...expandBackfillPolicies(normalizeUserConfig(parsed)),
+            // Retain original input so every round applies the same validation, defaults, and
+            // normalization. Re-parsing normalized options can change checksum field order.
+            ...(parsed.snapshotMigrationConfigs.some(migration => migration.backfill) ? {
+                backfillMaterializationConfig: JSON.stringify({
+                    userConfig: data, deploymentDefaults: this.deploymentDefaults,
+                }),
+            } : {}),
+        };
     }
 
-    async transform(input: NormalizedUserConfig): Promise<OutputConfig> {
-        // Save the normalized user options before repository preprocessing rewrites emulator endpoints.
-        const materializationConfig = input.snapshotMigrationConfigs.some(migration => migration.backfill)
-            ? JSON.stringify(BACKFILL_MATERIALIZATION_CONFIG.parse({
-                userConfig: input, deploymentDefaults: this.deploymentDefaults,
-            }))
-            : undefined;
+    async transform(input: ValidatedUserConfig): Promise<OutputConfig> {
+        if (input.snapshotMigrationConfigs.some(migration => migration.backfill) && !input.backfillMaterializationConfig) {
+            throw new Error("Repeated backfills must be validated from their original user configuration");
+        }
         const processedInput = await this.preprocessInput(input);
         const output = await this.transformSync(processedInput);
         for (const plan of output.snapshotSequences ?? []) {
-            if (plan.repeat) plan.materializationConfig = materializationConfig;
+            if (plan.repeat) plan.materializationConfig = input.backfillMaterializationConfig;
         }
         return output;
     }
@@ -1121,8 +1033,8 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
 
         const snapshotsWithChecksums = snapshots.map(s => ({
             ...s,
-            createSnapshotConfig: s.createSnapshotConfig.map((item: z.infer<typeof PER_SOURCE_CREATE_SNAPSHOTS_CONFIG>) => {
-                const enrichedDeps = (item.dependsOnProxySetups ?? []).map((dep: {name: string}) => ({
+            createSnapshotConfig: s.createSnapshotConfig.map(item => {
+                const enrichedDeps = item.dependsOnProxySetups.map(dep => ({
                     ...dep,
                     configChecksum: proxyChecksumForSnapshot.get(dep.name) ?? '',
                 }));
@@ -1146,7 +1058,7 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
         const snapshotChecksums = new Map<string, string>();
         for (const s of snapshotsWithChecksums) {
             for (const item of s.createSnapshotConfig) {
-                snapshotChecksums.set([s.sourceConfig.label, item.label].join('-'), item.configChecksum!);
+                snapshotChecksums.set([s.sourceConfig.label, item.label].join('-'), item.configChecksum);
             }
         }
 
@@ -1375,10 +1287,10 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
             proxyNamesBySource.get(source)!.push(proxyName);
         }
 
-        const results: any[] = [];
+        const results: PendingSnapshots[] = [];
         for (const [sourceName, sourceCluster] of Object.entries(userConfig.sourceClusters)) {
             const snapshotInfo = sourceCluster.snapshotInfo;
-            const createConfigs: any[] = [];
+            const createConfigs: PendingSnapshot[] = [];
 
             for (const [snapshotName, snapshotDef] of Object.entries(snapshotInfo?.snapshots || {})) {
                 const snapshotConfig = snapshotDef.config;

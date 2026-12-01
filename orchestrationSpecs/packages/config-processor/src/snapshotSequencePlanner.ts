@@ -4,14 +4,15 @@ import {
 import {z} from "zod";
 
 type WorkflowConfig = z.infer<typeof ARGO_MIGRATION_CONFIG_PRE_ENRICH>;
+type PendingSnapshots = NonNullable<z.input<typeof ARGO_MIGRATION_CONFIG_PRE_ENRICH>["snapshots"]>;
 type SequencePlan = z.infer<typeof SNAPSHOT_SEQUENCE_PLAN>;
 
 /** Build a serial plan referencing the canonical arrays that the initializer enriches with UIDs. */
 export function planSnapshotSequences(
-    snapshots: WorkflowConfig["snapshots"],
+    snapshots: PendingSnapshots,
     migrations: WorkflowConfig["snapshotMigrations"],
     repeatPolicies: ReadonlyMap<string, z.infer<typeof RESOLVED_BACKFILL_REPEAT_POLICY>> = new Map(),
-): {snapshots: WorkflowConfig["snapshots"]; snapshotSequences?: SequencePlan[]} {
+): {snapshots: PendingSnapshots; snapshotSequences?: SequencePlan[]} {
     const plans = new Map<string, SequencePlan>();
     const snapshotOwners = new Map<string, string>();
     const snapshotPredecessors = new Map<string, string>();
