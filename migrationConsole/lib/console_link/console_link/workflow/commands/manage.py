@@ -11,7 +11,7 @@ from kubernetes import client
 
 # Internal imports
 from .autocomplete_workflows import DEFAULT_WORKFLOW_NAME, get_workflow_completions
-from .argo_utils import DEFAULT_ARGO_SERVER_URL
+from .argo_utils import DEFAULT_ARGO_SERVER_URL, workflow_pod_selector
 from .hints import hint_after_manage
 from ..models.utils import ExitCode, load_k8s_config, get_current_namespace
 from ..tui.manage_injections import make_argo_service, make_k8s_pod_scraper, WaiterInterface
@@ -106,7 +106,7 @@ def manage_command(ctx, workflow_name, argo_server, namespace, insecure, token, 
     try:
         app = WorkflowTreeApp(namespace, workflow_name,
                               make_argo_service(argo_server, insecure, token),
-                              make_k8s_pod_scraper(_initialize_k8s_client(ctx)),
+                              make_k8s_pod_scraper(_initialize_k8s_client(ctx), workflow_pod_selector),
                               WaiterInterface.default(workflow_name, namespace),
                               3.0,
                               resource_view=resource_view)

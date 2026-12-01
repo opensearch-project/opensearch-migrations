@@ -30,6 +30,7 @@ from ..tree_utils import (
 )
 from .autocomplete_workflows import DEFAULT_WORKFLOW_NAME, get_workflow_completions
 from .argo_utils import DEFAULT_ARGO_SERVER_URL
+from ..child_workflows import include_child_workflows
 from .hints import hint_after_status
 from console_link.environment import Environment
 from console_link.middleware import snapshot as snapshot_middleware
@@ -202,7 +203,7 @@ class WorkflowDataFetcher:
             response.status_code,
             response.headers.get("content-type"),
         )
-        return response.json()
+        return include_child_workflows(response.json(), argo_server, namespace, headers, insecure)
 
     def list_workflows(self, argo_server: str, namespace: str,
                        insecure: bool, exclude_completed: bool) -> List[Dict[str, Any]]:

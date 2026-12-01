@@ -12,7 +12,7 @@ from kubernetes.client.rest import ApiException
 
 from .autocomplete_k8s_labels import complete_component_value, complete_label_value
 from .autocomplete_workflows import DEFAULT_WORKFLOW_NAME, get_workflow_completions
-from .argo_utils import DEFAULT_ARGO_SERVER_URL
+from .argo_utils import DEFAULT_ARGO_SERVER_URL, workflow_pod_selector
 from .crd_utils import (
     CRD_GROUP,
     CRD_VERSION,
@@ -437,11 +437,22 @@ def _show_underlying_help(follow):
 
 def _run_tailing_mode(namespace, selector, timestamps, passthrough_args):
     """Externalize stern execution."""
+    load_k8s_config()
+    selector = _include_round_pods(namespace, selector)
     cmd = ["stern", "-l", selector, "-n", namespace]
     if timestamps:
         cmd.append("--timestamps")
     cmd.extend(passthrough_args)
     subprocess.run(cmd)
+
+
+def _include_round_pods(namespace, selector):
+    workflow_selector = next(
+        (part for part in selector.split(',') if part.startswith('workflows.argoproj.io/workflow=')), None)
+    if workflow_selector:
+        return selector.replace(
+            workflow_selector, workflow_pod_selector(namespace, workflow_selector.split('=', 1)[1]))
+    return selector
 
 
 def _attribute_log_stream(pod_name, stream):
@@ -454,6 +465,7 @@ def _run_history_mode(ctx, namespace, selector, show_timestamps, passthrough_arg
     pods = []
     try:
         load_k8s_config()
+        selector = _include_round_pods(namespace, selector)
         v1 = client.CoreV1Api()
         pods = v1.list_namespaced_pod(namespace, label_selector=selector)
     except Exception as e:

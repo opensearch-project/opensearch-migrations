@@ -587,13 +587,14 @@ export const SNAPSHOT_SEQUENCE_STEP = z.object({
     migrationIndex: z.number().int().nonnegative(),
 });
 export const RESOLVED_BACKFILL_REPEAT_POLICY = z.object({
-    maxRuns: z.number().int().min(1).max(32),
+    maxRuns: z.number().int().min(1),
     snapshotLagTargetSeconds: z.number().int().positive().optional(),
 });
 export const SNAPSHOT_SEQUENCE_PLAN = z.object({
     name: z.string(),
     steps: z.array(SNAPSHOT_SEQUENCE_STEP).min(1),
     repeat: RESOLVED_BACKFILL_REPEAT_POLICY.optional(),
+    materializationConfig: z.string().optional(),
     replayIndices: z.array(z.number().int().nonnegative()).optional(),
 });
 

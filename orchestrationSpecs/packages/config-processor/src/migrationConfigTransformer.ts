@@ -956,8 +956,16 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
     }
 
     async transform(input: NormalizedUserConfig): Promise<OutputConfig> {
+        // Save the normalized user options before repository preprocessing rewrites emulator endpoints.
+        const materializationConfig = input.snapshotMigrationConfigs.some(migration => migration.backfill)
+            ? JSON.stringify({userConfig: input, deploymentDefaults: this.deploymentDefaults})
+            : undefined;
         const processedInput = await this.preprocessInput(input);
-        return await this.transformSync(processedInput);
+        const output = await this.transformSync(processedInput);
+        for (const plan of output.snapshotSequences ?? []) {
+            if (plan.repeat) plan.materializationConfig = materializationConfig;
+        }
+        return output;
     }
 
     private async preprocessInput(input: NormalizedUserConfig): Promise<NormalizedUserConfig> {
@@ -1145,7 +1153,6 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
             }] as const] : [],
         ));
         const sequencePlan = planSnapshotSequences(snapshotsWithChecksums, migrationsWithChecksums, repeatPolicies);
-
         const replaysWithChecksums = trafficReplays.map((r, replayIndex) => {
             // Resolve the upstream checksum from either the proxy or the s3 loader.
             // (One and only one will exist; super-refine guarantees no name collisions.)
@@ -1338,7 +1345,8 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
                 const semaphore = this.generateSemaphoreConfig(
                     sourceCluster.version,
                     sourceName,
-                    snapshotName,
+                    userConfig.snapshotMigrationConfigs.some(m => m.fromSource === sourceName && m.backfill)
+                        ? "backfill" : snapshotName,
                     snapshotInfo?.serializeSnapshotCreation
                 );
 

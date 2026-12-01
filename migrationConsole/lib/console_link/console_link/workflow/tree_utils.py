@@ -35,6 +35,7 @@ class ArtifactRef:
     """Reference to an artifact output that needs to be fetched from the Argo API."""
     node_id: str
     artifact_name: str
+    workflow_name: Optional[str] = None
 
 
 class WorkflowDisplayer:
@@ -573,7 +574,8 @@ def get_step_status_output(workflow_data: Dict[str, Any], node_id: str) -> Optio
         for artifact in artifacts:
             if artifact.get("name") == "statusOutput":
                 logger.debug(f"Found statusOutput artifact in node {current_node_id}")
-                return ArtifactRef(node_id=current_node_id, artifact_name="statusOutput")
+                return ArtifactRef(node_id=current_node_id, artifact_name="statusOutput",
+                                   workflow_name=node.get('workflowName'))
 
         # Check children
         children = node.get("children", [])

@@ -3,7 +3,7 @@ import {z} from "zod";
 import {FullMigration} from "../src/workflowTemplates/fullMigration";
 import {ResourceManagement} from "../src/workflowTemplates/resourceManagement";
 
-const parameter = z.object({name: z.string(), value: z.string().optional()});
+const parameter = z.object({name: z.string(), value: z.string().optional(), default: z.unknown().optional()});
 const step = z.object({
     name: z.string(),
     template: z.string().optional(),
@@ -13,6 +13,7 @@ const step = z.object({
 });
 const template = z.object({
     name: z.string(),
+    inputs: z.object({parameters: z.array(parameter)}).optional(),
     steps: z.array(z.array(step)).optional(),
     container: z.object({command: z.array(z.string()), args: z.array(z.string())}).optional(),
     resource: z.object({
@@ -40,6 +41,18 @@ function getStep(templateName: string, stepName: string) {
 }
 
 describe("successive snapshot workflow execution", () => {
+    it("passes every required input to the existing round templates", () => {
+        for (const [stepName, templateName] of [
+            ["createSnapshot", "createsinglesnapshot"],
+            ["backfill", "runsinglesnapshotmigration"],
+        ]) {
+            const required = getTemplate(templateName).inputs?.parameters
+                .filter(p => p.default === undefined && p.value === undefined).map(p => p.name) ?? [];
+            const supplied = new Set(getStep("runsnapshotround", stepName).arguments?.parameters.map(p => p.name));
+            expect(required.filter(name => !supplied.has(name))).toEqual([]);
+        }
+    });
+
     it("runs successive rounds outside the parent workflow before replay", () => {
         const sequence = getTemplate("runsnapshotsequence");
         expect(sequence.steps).toBeUndefined();

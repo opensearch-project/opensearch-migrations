@@ -11,6 +11,7 @@ process.argv.splice(2, 1);
         ['findSecrets', async () => require('./findSecrets').main()],
         ['validate', async () => require('./validateConfig').main()],
         ['evaluateBackfillRepeat', async () => require('./evaluateBackfillRepeat').main()],
+        ['materializeBackfillRound', async () => require('./materializeBackfillRound').main()],
 
         ['buildUnifiedSchema', async () => require('@opensearch-migrations/schemas/buildUnifiedSchema').main()],
         ['makeSample', async () => require('@opensearch-migrations/schemas/makeSample').main()],

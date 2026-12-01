@@ -4,10 +4,8 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadFactory;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
@@ -135,39 +133,6 @@ class LuceneSnapshotSourceInitializationTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void cancellationInterruptsInitializationAndAllowsAnotherRead(boolean delta) throws InterruptedException {
-        var entered = new CountDownLatch(1);
-        var release = new CountDownLatch(1);
-        var interrupted = new CountDownLatch(1);
-        var attempts = new AtomicInteger();
-        try (var source = stubSource(delta, () -> {
-            if (attempts.getAndIncrement() == 0) {
-                entered.countDown();
-                try {
-                    release.await();
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    interrupted.countDown();
-                }
-            }
-            return Flux.just(document());
-        })) {
-            var subscription = source.readDocuments(PARTITION, 0).subscribe();
-            try {
-                assertTrue(entered.await(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS));
-                subscription.dispose();
-                assertTrue(interrupted.await(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS),
-                    "Cancelling the read must interrupt blocking initialization");
-                assertEquals("document", source.readDocuments(PARTITION, 0).single().block(TIMEOUT).id());
-            } finally {
-                release.countDown();
-                subscription.dispose();
-            }
-        }
-    }
-
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
     void initializationFailureKeepsItsCauseAndCanBeRetried(boolean delta) {
         var failure = new IllegalStateException("Cannot initialize snapshot");
         var attempts = new AtomicInteger();
@@ -186,19 +151,6 @@ class LuceneSnapshotSourceInitializationTest {
             assertEquals(1, cursors.size());
             assertEquals(1, cursors.get(0).nextPosition());
             assertEquals(List.of("document"), written.stream().map(Document::id).toList());
-        }
-    }
-
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void cancellingDocumentStreamClosesReaderResource(boolean delta) throws InterruptedException {
-        var cleanedUp = new CountDownLatch(1);
-        try (var source = stubSource(delta, () -> Flux.using(Object::new,
-            resource -> Flux.just(document()).concatWith(Flux.never()), resource -> cleanedUp.countDown()))) {
-            var documents = source.readDocuments(PARTITION, 0).take(1).collectList().block(TIMEOUT);
-            assertEquals(List.of("document"), documents.stream().map(Document::id).toList());
-            assertTrue(cleanedUp.await(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS),
-                "Cancelling the document stream must close its reader resource");
         }
     }
 

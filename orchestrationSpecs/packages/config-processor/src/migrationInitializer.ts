@@ -44,9 +44,6 @@ type StatusPatchableResource = {
     status?: Record<string, unknown>;
 };
 
-// Leave room below Kubernetes request and etcd object limits for server-side metadata.
-const MAX_MIGRATION_RUN_BYTES = 1024 * 1024;
-
 const CRD_KIND_TO_PLURAL: Record<string, string> = {
     ApprovalGate: 'approvalgates',
     CaptureProxy: 'captureproxies',
@@ -80,6 +77,19 @@ export class MigrationInitializer {
     ): Promise<void> {
         const bundle = this.generateMigrationBundleFromWorkflowConfig(workflows, userConfig, workflowName, migrationRunOptions);
         await this.writeBundleToFiles(bundle, outputDir);
+    }
+
+    /** Bootstrap one lazy round without resetting gates or copying the migration history. */
+    async generateBackfillRoundOutputFiles(
+        workflows: WorkflowConfig, outputDir: string, workflowName: string, runNumber: number,
+    ): Promise<void> {
+        const bundle = this.generateMigrationBundleFromWorkflowConfig(
+            workflows, null, workflowName, {runNumber},
+        );
+        bundle.customMigrationResources.items = bundle.customMigrationResources.items.filter(
+            item => item.kind !== "MigrationRun",
+        );
+        await this.writeBundleToFiles(bundle, outputDir, true);
     }
 
     /**
@@ -122,7 +132,7 @@ export class MigrationInitializer {
     /**
      * Write bundle to output files
      */
-    private async writeBundleToFiles(bundle: any, outputDir: string): Promise<void> {
+    private async writeBundleToFiles(bundle: any, outputDir: string, preserveExisting = false): Promise<void> {
         await fs.mkdir(outputDir, { recursive: true });
 
         // 1. Write workflow configuration
@@ -171,7 +181,7 @@ export class MigrationInitializer {
         }
 
         // Write the handler script
-        const handlerScript = this.generateHandleK8sResourcesScript(entries, allItems);
+        const handlerScript = this.generateHandleK8sResourcesScript(entries, allItems, preserveExisting);
         await fs.writeFile(path.join(outputDir, 'handleK8sResources.sh'), handlerScript, { mode: 0o755 });
 
         // 3. Write workflow config enrichment script for server-assigned CR UIDs
@@ -189,7 +199,8 @@ export class MigrationInitializer {
 
     private generateHandleK8sResourcesScript(
         entries: { file: string; kind: string; name: string; category: string; hasStatus: boolean }[],
-        allItems: any[]
+        allItems: any[],
+        preserveExisting = false,
     ): string {
         const lines: string[] = [
             '#!/bin/sh',
@@ -202,7 +213,7 @@ export class MigrationInitializer {
 
         // Approval gate label cleanup (delete by label before individual creates)
         const gateEntries = entries.filter(e => e.category === 'approvalgate');
-        if (gateEntries.length > 0) {
+        if (gateEntries.length > 0 && !preserveExisting) {
             const firstGate = allItems.find((item: any) => item.kind === 'ApprovalGate');
             const labelKey = MigrationInitializer.APPROVAL_GATE_LABEL_KEY;
             const labelValue = firstGate?.metadata?.labels?.[labelKey];
@@ -231,7 +242,7 @@ export class MigrationInitializer {
 
             const errFile = `/tmp/k8s-handler-${entry.kind}-${entry.name}.$$`;
 
-            if (entry.category === 'approvalgate') {
+            if (entry.category === 'approvalgate' && !preserveExisting) {
                 lines.push(`# ApprovalGate: ${entry.name}`);
                 lines.push('(');
                 lines.push(`  kubectl create -f "$RESOURCES_DIR/${entry.file}"`);
@@ -240,7 +251,7 @@ export class MigrationInitializer {
                 lines.push(') &');
                 lines.push('pids="$pids $!"');
 
-            } else if (entry.category === 'rootcr') {
+            } else if (entry.category === 'rootcr' || entry.category === 'approvalgate') {
                 lines.push(`# Root CR: ${entry.kind} ${entry.name}`);
                 lines.push('(');
                 lines.push(`  err_file="${errFile}"`);
@@ -262,7 +273,9 @@ export class MigrationInitializer {
             } else if (entry.category === 'configmap') {
                 lines.push(`# ConfigMap: ${entry.name}`);
                 lines.push('(');
-                lines.push(`  kubectl apply -f "$RESOURCES_DIR/${entry.file}"`);
+                lines.push(preserveExisting
+                    ? `  kubectl patch configmap ${entry.name} --type=merge --patch-file "$RESOURCES_DIR/${entry.file}"`
+                    : `  kubectl apply -f "$RESOURCES_DIR/${entry.file}"`);
                 lines.push(`  echo "RESULT ${entry.kind} ${entry.name} APPLIED"`);
                 lines.push(') &');
                 lines.push('pids="$pids $!"');
@@ -484,16 +497,6 @@ export class MigrationInitializer {
                 resolvedConfig: resolvedMigrationResources,
             },
         };
-        // kubectl create serializes the manifest as JSON; validate before any bundle files are written.
-        const migrationRunSizeBytes = Buffer.byteLength(JSON.stringify(migrationRunResource), "utf8");
-        if (workflows.snapshotSequences?.some(sequence => sequence.repeat) &&
-            migrationRunSizeBytes > MAX_MIGRATION_RUN_BYTES) {
-            throw new Error(
-                `Generated MigrationRun '${migrationRun.name}' is ${migrationRunSizeBytes} bytes and exceeds ` +
-                `the 1 MiB (${MAX_MIGRATION_RUN_BYTES} bytes) size budget. Reduce backfill.repeat.maxRuns ` +
-                "or the size of the migration configuration before submitting."
-            );
-        }
         items.push(migrationRunResource);
         const resourcesByKey = new Map(
             resolvedMigrationResources.resources

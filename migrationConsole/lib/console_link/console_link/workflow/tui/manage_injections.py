@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, TypedDict
 
 from console_link.workflow.commands.approve import approve_gate
+from console_link.workflow.child_workflows import has_snapshot_sequences
 from console_link.workflow.services.workflow_service import logger, WorkflowService
 
 
@@ -119,6 +120,8 @@ class ArgoWorkflowInterface:
 def make_argo_service(argo_url: str, insecure: bool, token: str) -> ArgoWorkflowInterface:
     def _get_workflow_data_internal(service, name, namespace) -> tuple[str, dict]:
         res = service.get_workflow_status(name, namespace, argo_url, token, insecure)
+        if has_snapshot_sequences(res.get('workflow', {})):
+            return res, res['workflow']
         headers = {"Authorization": f"Bearer {token}"} if token else {}
         url = f"{argo_url}/api/v1/workflows/{namespace}/{name}"
 
@@ -229,10 +232,11 @@ class PodScraperInterface:
     read_pod_log: Callable[[str, str, str, int], str]
 
 
-def make_k8s_pod_scraper(k8s_client) -> PodScraperInterface:
+def make_k8s_pod_scraper(k8s_client, workflow_selector=None) -> PodScraperInterface:
     def fetch_metadata(wf_name, ns, use_cache):
         """High-performance fetch of pod metadata for a specific workflow."""
-        query_params = [('labelSelector', f"workflows.argoproj.io/workflow={wf_name}")]
+        selector = workflow_selector(ns, wf_name) if workflow_selector else f"workflows.argoproj.io/workflow={wf_name}"
+        query_params = [('labelSelector', selector)]
 
         # Hybrid Consistency: resourceVersion=0 hits the API cache (fast).
         # Omitting it forces a strongly consistent read from etcd (safe/slow).

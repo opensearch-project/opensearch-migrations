@@ -3109,8 +3109,7 @@ exports[`test schemas matches expected argo schema matches expected 1`] = `
                   "properties": {
                     "maxRuns": {
                       "type": "integer",
-                      "minimum": 1,
-                      "maximum": 32
+                      "minimum": 1
                     },
                     "snapshotLagTargetSeconds": {
                       "type": "integer",
@@ -3121,6 +3120,9 @@ exports[`test schemas matches expected argo schema matches expected 1`] = `
                   "required": [
                     "maxRuns"
                   ]
+                },
+                "materializationConfig": {
+                  "type": "string"
                 },
                 "replayIndices": {
                   "type": "array",
@@ -4638,7 +4640,7 @@ exports[`test schemas matches expected argo user matches expected 1`] = `
               "minLength": 1
             },
             "minItems": 2,
-            "description": "Ordered snapshot labels for successive backfills. The first snapshot is fully backfilled. Each later snapshot is created only after the preceding backfill and approval finish, then all deletes finish before additions begin. Include every perSnapshotConfig label exactly once, with one document migration per snapshot, using the same repository and index allowlist. Keep both snapshots until their delta completes. The source and target must be exclusive to this sequence."
+            "description": "Ordered snapshot labels for successive backfills. The first snapshot is fully backfilled. Each later snapshot is created only after the preceding backfill and approval finish, then applies its updates and deletes in one RFS run. Include every perSnapshotConfig label exactly once, with one document migration per snapshot, using the same repository and index allowlist. Keep both snapshots until their delta completes. The source and target must be exclusive to this sequence."
           },
           "backfill": {
             "type": "object",
@@ -6072,7 +6074,6 @@ exports[`test schemas matches expected argo user matches expected 1`] = `
                   "maxRuns": {
                     "type": "integer",
                     "minimum": 1,
-                    "maximum": 32,
                     "description": "Maximum number of snapshot/backfill rounds, including the initial full backfill. Later rounds apply deltas. Increase this budget to continue a completed policy without redoing prior rounds."
                   },
                   "until": {
@@ -11327,6 +11328,6 @@ exports[`test schemas matches expected argo user matches expected 1`] = `
   "$id": "https://opensearch.org/schemas/workflowMigration.schema.json",
   "title": "OpenSearch Migration Workflow Configuration",
   "x-orchestration-specs-strimzi-schema-mode": "full",
-  "x-orchestration-specs-strimzi-schema-detail": "packages/schemas/tests/fixtures/strimzi/minimal-openapi.json"
+  "x-orchestration-specs-strimzi-schema-detail": "tests/fixtures/strimzi/minimal-openapi.json"
 }"
 `;

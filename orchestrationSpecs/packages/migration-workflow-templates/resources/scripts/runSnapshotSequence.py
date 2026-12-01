@@ -1,15 +1,27 @@
-"""Run each approved snapshot round in its own Argo workflow, in plan order."""
+"""Materialize and run one snapshot round at a time, checkpointing before pruning its workflow."""
+import copy
 import hashlib
 import json
 import os
 from pathlib import Path
-import sys
+import signal
 import subprocess
+import sys
+import tempfile
 import time
+
+
+class ParentStopped(RuntimeError):
+    pass
 
 
 def kubectl(*args, input_data=None):
     return subprocess.check_output(["kubectl", *args], text=True, input=input_data).strip()
+
+
+def get_resource(kind, name):
+    result = kubectl("get", kind, name, "--ignore-not-found", "-o", "json")
+    return json.loads(result) if result else None
 
 
 def parameters(values):
@@ -17,97 +29,190 @@ def parameters(values):
             for name, value in values.items()]
 
 
-def step(name, template, args):
-    return [{"name": name, "templateRef": {"name": "full-migration", "template": template},
-             "arguments": {"parameters": parameters(args)}}]
+def check_parent(parent):
+    current = get_resource("workflow", parent["metadata"]["name"])
+    if (not current or current["metadata"]["uid"] != parent["metadata"]["uid"]
+            or current["metadata"].get("deletionTimestamp") or current["spec"].get("shutdown")):
+        raise ParentStopped("The parent workflow has stopped or been replaced")
 
 
-def round_manifest(parent, config, round_step, migration, run, common, global_args):
+def round_manifest(parent, plan, config, round_step, migration, run, common, global_args):
     metadata = parent["metadata"]
     owner = {"apiVersion": parent["apiVersion"], "kind": "Workflow",
-             "name": metadata["name"], "uid": metadata["uid"]}
-    # UIDs distinguish resubmissions. A replacement supervisor pod reattaches to the same child.
-    identity = f'{owner["uid"]}/{migration["resourceName"]}'
+             "name": metadata["name"], "uid": metadata["uid"], "blockOwnerDeletion": True}
+    identity = f'{owner["uid"]}/{migration["resourceUid"]}'
     name = f'snapshot-round-{hashlib.sha256(identity.encode()).hexdigest()[:24]}-{run}'
-    steps = []
+    snapshots = []
     if "snapshotCreation" in round_step:
         reference = round_step["snapshotCreation"]
         source = config["snapshots"][reference["sourceIndex"]]
-        snapshot = source["createSnapshotConfig"][reference["snapshotIndex"]]
-        steps.append(step("createSnapshot", "createsinglesnapshot", dict(
-            common, sourceConfig=source["sourceConfig"], snapshotItemConfig=snapshot,
-            resourceName=f'{source["sourceConfig"]["label"]}-{snapshot["label"]}',
-            configChecksum=snapshot["configChecksum"], groupName_view=snapshot["label"])))
-    steps.append(step("backfill", "runsinglesnapshotmigration", dict(
-        common, snapshotMigrationConfig=migration, resourceName=migration["resourceName"],
-        resourceUid=migration["resourceUid"], configChecksum=migration["configChecksum"],
-        groupName_view=migration["label"])))
+        snapshots.append({"sourceConfig": source["sourceConfig"],
+                          "snapshotItemConfig": source["createSnapshotConfig"][reference["snapshotIndex"]]})
     parent_spec = {**parent.get("status", {}).get("storedWorkflowSpec", {}), **parent["spec"]}
-    settings = {key: parent_spec[key] for key in (
+    settings = copy.deepcopy({key: parent_spec[key] for key in (
         "serviceAccountName", "podMetadata", "imagePullSecrets", "podSpecPatch", "affinity",
         "nodeSelector", "tolerations", "volumes", "securityContext", "artifactRepositoryRef",
-    ) if key in parent_spec}
+    ) if key in parent_spec})
     settings.setdefault("serviceAccountName", "argo-workflow-executor")
-    labels = {"migrations.opensearch.org/parent-workflow": owner["name"]}
+    pod_labels = settings.setdefault("podMetadata", {}).setdefault("labels", {})
+    pod_labels["migrations.opensearch.org/workflow"] = owner["name"]
+    labels = {"migrations.opensearch.org/parent-workflow": owner["name"],
+              "migrations.opensearch.org/snapshot-sequence": plan["name"],
+              "migrations.opensearch.org/snapshot-migration": migration["resourceName"]}
     instance_label = "workflows.argoproj.io/controller-instanceid"
     if instance_label in metadata.get("labels", {}):
         labels[instance_label] = metadata["labels"][instance_label]
+    template_name, template = os.environ.get("ROUND_TEMPLATE", "full-migration/runsnapshotround").split("/", 1)
+    arguments = dict(common, snapshotMigrationConfig=migration, snapshotCreationConfig=snapshots)
     return {"apiVersion": owner["apiVersion"], "kind": "Workflow",
-            "metadata": {"name": name, "ownerReferences": [owner],
-                         "labels": labels},
+            "metadata": {"name": name, "ownerReferences": [owner], "labels": labels},
             "spec": {**settings, "entrypoint": "round",
-                     "arguments": {"parameters": parameters(dict(global_args, migrationParentWorkflowName=owner["name"]))},
-                     "templates": [{"name": "round", "steps": steps}]}}
+                     "arguments": {"parameters": parameters(dict(
+                         global_args, migrationParentWorkflowName=owner["name"]))},
+                     "templates": [{"name": "round", "steps": [[{
+                         "name": "migrate", "templateRef": {"name": template_name, "template": template},
+                         "arguments": {"parameters": parameters(arguments)},
+                     }]]}]}}
 
 
-def wait_for_round(manifest):
+def owned_child(manifest):
+    child = get_resource("workflow", manifest["metadata"]["name"])
+    owner_uid = manifest["metadata"]["ownerReferences"][0]["uid"]
+    if child and not any(owner.get("uid") == owner_uid and owner.get("kind") == "Workflow"
+                         for owner in child["metadata"].get("ownerReferences", [])):
+        raise RuntimeError("The round workflow belongs to a different migration")
+    return child
+
+
+def stop_child(manifest):
+    if owned_child(manifest):
+        kubectl("patch", "workflow", manifest["metadata"]["name"], "--type=merge",
+                "-p", '{"spec":{"shutdown":"Terminate"}}')
+
+
+def wait_for_round(parent, manifest):
     name = manifest["metadata"]["name"]
-    owner = manifest["metadata"]["ownerReferences"][0]
-    field = 'jsonpath={.metadata.ownerReferences[0].uid} {.status.phase}'
-    state = kubectl("get", "workflow", name, "--ignore-not-found", "-o", field)
-    if not state:
-        # GET again after CREATE even when the response was lost or another attempt won the race.
+    try:
+        check_parent(parent)
+        if not owned_child(manifest):
+            # Re-read after a lost response or a simultaneous supervisor retry.
+            try:
+                kubectl("create", "-f", "-", input_data=json.dumps(manifest))
+            except subprocess.CalledProcessError:
+                if not owned_child(manifest):
+                    raise
+        print(f"Waiting for {name}", flush=True)
+        while True:
+            check_parent(parent)
+            child = owned_child(manifest)
+            if not child:
+                raise RuntimeError(f"Snapshot round {name} was deleted")
+            phase = child.get("status", {}).get("phase", "Pending")
+            if phase == "Succeeded":
+                return
+            if phase in {"Error", "Failed"}:
+                raise RuntimeError(f"Snapshot round {name} ended with phase {phase}")
+            time.sleep(5)
+    except ParentStopped:
+        stop_child(manifest)
+        raise
+
+
+def checkpoint(baseline, state=None):
+    for attempt in range(5):
+        resource = get_resource("snapshotmigration", baseline["resourceName"])
+        if not resource or resource["metadata"]["uid"] != baseline["resourceUid"]:
+            raise RuntimeError("The sequence baseline was reset")
+        if state is None:
+            return resource.get("status", {}).get("backfillSequence", {"run": 1})
+        patch = [{"op": "test", "path": "/metadata/resourceVersion", "value": resource["metadata"]["resourceVersion"]},
+                 {"op": "add", "path": "/status/backfillSequence", "value": state}]
         try:
-            kubectl("create", "-f", "-", input_data=json.dumps(manifest))
-        except subprocess.CalledProcessError:
-            if not kubectl("get", "workflow", name, "--ignore-not-found", "-o", "name"):
-                raise
-    print(f'Waiting for {name}', flush=True)
-    while True:
-        state = kubectl("get", "workflow", name, "-o", field).split()
-        if not state or state[0] != owner["uid"]:
-            raise RuntimeError(f'Workflow {name} belongs to a different migration')
-        phase = state[1] if len(state) > 1 else "Pending"
-        if phase == "Succeeded":
+            kubectl("patch", "snapshotmigration", baseline["resourceName"], "--subresource=status", "--type=json",
+                    "-p", json.dumps(patch))
             return
-        if phase in {"Error", "Failed"}:
-            raise RuntimeError(f'Snapshot round {name} ended with phase {phase}')
-        time.sleep(5)
+        except subprocess.CalledProcessError:
+            if attempt == 4:
+                raise
+
+
+def materialize(plan, run, parent, global_args):
+    with tempfile.TemporaryDirectory(prefix="backfill-round-") as output:
+        request = {"sequencePlan": plan, "round": run, "workflowName": parent["metadata"]["name"],
+                   "runNumber": int(global_args.get("migrationRunNumber", 0))}
+        command = ["node", str(Path(os.environ.get("CONFIG_PROCESSOR_DIR", "/root/configProcessor")) / "index.js"),
+                   "materializeBackfillRound", "--output-dir", output]
+        result = subprocess.run(command, text=True, input=json.dumps(request))
+        if result.returncode:
+            raise SystemExit(result.returncode)
+        check_parent(parent)
+        subprocess.run(["sh", f"{output}/handleK8sResources.sh"], check=True)
+        config_path = f"{output}/workflowMigration.config.yaml"
+        subprocess.run(["sh", f"{output}/enrichWorkflowConfigWithUids.sh", config_path], check=True)
+        step = json.loads(Path(output, "round.json").read_text())["step"]
+        return json.loads(Path(config_path).read_text()), step
+
+
+def evaluate_repeat(plan, migration, run):
+    env = dict(os.environ, RESOURCE_NAME=migration["resourceName"], RESOURCE_UID=migration["resourceUid"],
+               CONFIG_CHECKSUM=migration["configChecksum"], REPEAT_POLICY=json.dumps(plan["repeat"]),
+               SNAPSHOT_RESOURCE_NAME=migration["snapshotNameResolution"]["dataSnapshotResourceName"],
+               RUN_NUMBER=str(run))
+    result = subprocess.run(["bash", Path(env["WORKFLOW_SCRIPTS_ROOT"]) / "evaluateBackfillRepeat.sh"], env=env)
+    if result.returncode:
+        raise SystemExit(result.returncode)
+    return Path("/tmp/backfill-repeat-action").read_text().strip()
 
 
 def main():
-    parent = json.loads(kubectl("get", "workflow", os.environ["WORKFLOW_NAME"], "-o", "json"))
-    if parent["metadata"]["uid"] != os.environ["WORKFLOW_UID"]:
-        raise RuntimeError("The parent workflow has been replaced")
+    def interrupted(signum, frame):
+        raise ParentStopped("The supervisor was stopped")
+
+    signal.signal(signal.SIGTERM, interrupted)
+    signal.signal(signal.SIGINT, interrupted)
+    parent = get_resource("workflow", os.environ["WORKFLOW_NAME"])
+    if not parent or parent["metadata"]["uid"] != os.environ["WORKFLOW_UID"]:
+        raise ParentStopped("The parent workflow has been replaced")
     args = {p["name"]: p.get("value") for p in parent["spec"]["arguments"]["parameters"]}
     config = json.loads(args["config"])
     plan = next(p for p in config["snapshotSequences"] if p["name"] == os.environ["SEQUENCE_NAME"])
     common = json.loads(os.environ["ROUND_PARAMETERS"])
     global_args = json.loads(os.environ["WORKFLOW_PARAMETERS"])
-    for run, round_step in enumerate(plan["steps"], start=1):
-        migration = config["snapshotMigrations"][round_step["migrationIndex"]]
-        child = round_manifest(parent, config, round_step, migration, run, common, global_args)
-        wait_for_round(child)
-        if "repeat" in plan:
-            env = dict(os.environ, RESOURCE_NAME=migration["resourceName"], RESOURCE_UID=migration["resourceUid"],
-                       CONFIG_CHECKSUM=migration["configChecksum"], REPEAT_POLICY=json.dumps(plan["repeat"]),
-                       SNAPSHOT_RESOURCE_NAME=migration["snapshotNameResolution"]["dataSnapshotResourceName"],
-                       RUN_NUMBER=str(run))
-            decision = subprocess.run(["bash", Path(env["WORKFLOW_SCRIPTS_ROOT"]) / "evaluateBackfillRepeat.sh"], env=env)
-            if decision.returncode:
-                raise SystemExit(decision.returncode)
-            if Path("/tmp/backfill-repeat-action").read_text().strip() == "stop":
-                return
+    baseline = config["snapshotMigrations"][plan["steps"][0]["migrationIndex"]]
+    state = checkpoint(baseline)
+    run = state["run"]
+    while True:
+        check_parent(parent)
+        if "materializationConfig" in plan:
+            round_config, round_step = materialize(plan, run, parent, global_args)
+        else:
+            round_config, round_step = config, plan["steps"][run - 1]
+        migration = round_config["snapshotMigrations"][round_step["migrationIndex"]]
+        completed = (state.get("completed") and state.get("currentMigrationUid") == migration["resourceUid"]
+                     and state.get("currentConfigChecksum") == migration["configChecksum"])
+        state = {"run": run, "currentMigrationName": migration["resourceName"],
+                 "currentMigrationUid": migration["resourceUid"],
+                 "currentConfigChecksum": migration["configChecksum"],
+                 "currentSnapshotName": migration["snapshotNameResolution"].get("dataSnapshotResourceName", ""),
+                 "completed": bool(completed)}
+        checkpoint(baseline, state)
+        child = round_manifest(parent, plan, round_config, round_step, migration, run, common, global_args)
+        if not completed:
+            wait_for_round(parent, child)
+            state["completed"] = True
+            checkpoint(baseline, state)
+        action = evaluate_repeat(plan, migration, run) if "repeat" in plan else (
+            "continue" if run < len(plan["steps"]) else "stop")
+        state["action"] = action
+        checkpoint(baseline, state)
+        # Only completed workflows are pruned. Failed rounds remain available for diagnosis.
+        if owned_child(child):
+            kubectl("delete", "workflow", child["metadata"]["name"], "--cascade=foreground", "--wait=true")
+        if action == "stop":
+            return
+        run += 1
+        state = {"run": run}
+        checkpoint(baseline, state)
 
 
 if __name__ == "__main__":

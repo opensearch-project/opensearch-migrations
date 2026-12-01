@@ -707,8 +707,40 @@ export const FullMigration = WorkflowBuilder.create({
         })
     )
 
+    .addTemplate("runSnapshotRound", t => t
+        .addRequiredInput("snapshotMigrationConfig", typeToken<z.infer<typeof SNAPSHOT_MIGRATION_CONFIG>>())
+        .addRequiredInput("snapshotCreationConfig", typeToken<Array<{
+            sourceConfig: z.infer<typeof DENORMALIZED_CREATE_SNAPSHOTS_CONFIG>["sourceConfig"];
+            snapshotItemConfig: z.infer<typeof PER_SOURCE_CREATE_SNAPSHOTS_CONFIG>;
+        }>>())
+        .addInputsFromRecord(uniqueRunNonceParam)
+        .addInputsFromRecord(ImageParameters)
+        .addSteps(b => b
+            .addStep("createSnapshot", INTERNAL, "createSingleSnapshot", c => c.register({
+                ...selectInputsForRegister(b, c),
+                sourceConfig: expr.get(c.item, "sourceConfig"),
+                snapshotItemConfig: expr.get(c.item, "snapshotItemConfig"),
+                resourceName: expr.concat(
+                    expr.get(expr.deserializeRecord(expr.get(c.item, "sourceConfig")), "label"), expr.literal("-"),
+                    expr.get(expr.deserializeRecord(expr.get(c.item, "snapshotItemConfig")), "label")),
+                configChecksum: expr.get(expr.deserializeRecord(expr.get(c.item, "snapshotItemConfig")), "configChecksum"),
+            }), {loopWith: makeParameterLoop(expr.deserializeRecord(b.inputs.snapshotCreationConfig))})
+            .addStep("backfill", INTERNAL, "runSingleSnapshotMigration", c => {
+                const migration = expr.deserializeRecord(b.inputs.snapshotMigrationConfig);
+                return c.register({
+                    ...selectInputsForRegister(b, c),
+                    resourceName: expr.get(migration, "resourceName"),
+                    resourceUid: expr.get(migration, "resourceUid"),
+                    configChecksum: expr.get(migration, "configChecksum"),
+                    groupName_view: expr.get(migration, "label"),
+                });
+            })
+        )
+    )
+
     .addTemplate("runSnapshotSequence", t => t
         .addRequiredInput("sequencePlan", typeToken<z.infer<typeof SNAPSHOT_SEQUENCE_PLAN>>())
+        .addOptionalInput("roundTemplate", () => "full-migration/runsnapshotround")
         .addInputsFromRecord(uniqueRunNonceParam)
         .addInputsFromRecord(ImageParameters)
         .addContainer(b => b
@@ -720,6 +752,7 @@ export const FullMigration = WorkflowBuilder.create({
                 WORKFLOW_NAME: expr.getWorkflowValue("name"),
                 WORKFLOW_UID: expr.getWorkflowValue("uid"),
                 SEQUENCE_NAME: expr.get(expr.deserializeRecord(b.inputs.sequencePlan), "name"),
+                ROUND_TEMPLATE: b.inputs.roundTemplate,
                 ROUND_PARAMETERS: expr.serialize(expr.makeDict({
                     uniqueRunNonce: b.inputs.uniqueRunNonce,
                     ...Object.fromEntries(Object.keys(ImageParameters).map(name =>

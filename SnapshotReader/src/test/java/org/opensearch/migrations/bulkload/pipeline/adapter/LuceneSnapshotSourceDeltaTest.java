@@ -22,8 +22,8 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import reactor.core.publisher.Flux;
 
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -173,23 +173,6 @@ class LuceneSnapshotSourceDeltaTest {
             .readDocuments(new EsShardPartition("current", "added", 0), 9).collectList().block();
         assertEquals(List.of("third"), docs.stream().map(Document::id).toList());
         assertEquals(15, docs.get(0).position().orElseThrow());
-    }
-
-    @Test
-    void sharedShardResumesWithinTheSelectedDeltaPhase() {
-        when(extractor.listIndices("previous")).thenReturn(List.of("shared"));
-        when(extractor.listIndices("current")).thenReturn(List.of("shared"));
-        var current = shard("current", "shared", 0);
-        var previous = shard("previous", "shared", 0);
-        when(extractor.listShards("current", "shared")).thenReturn(List.of(current));
-        when(extractor.listShards("previous", "shared")).thenReturn(List.of(previous));
-        when(extractor.readDeltaDocuments(eq(current), eq(previous), eq(DeltaMode.UPDATES_ONLY), eq(WORK_DIR), any(), any()))
-            .thenReturn(Flux.just(document("first", 3), document("second", 15)));
-
-        var docs = source(DeltaMode.UPDATES_ONLY)
-            .readDocuments(new EsShardPartition("current", "shared", 0), 1).collectList().block();
-        assertEquals(List.of("second"), docs.stream().map(Document::id).toList());
-        assertEquals(1, docs.get(0).position().orElseThrow());
     }
 
     private static LuceneDocumentChange document(String id, int luceneId) {

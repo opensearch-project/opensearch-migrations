@@ -93,6 +93,26 @@ class DocumentMigrationPipelineBatchingTest {
     }
 
     @Test
+    void sourceLessDeletesAreBatchedByMetadataBytes() {
+        var partition = new EsShardPartition("snapshot", "index", 0);
+        var source = Mockito.mock(DocumentSource.class);
+        var sink = Mockito.mock(DocumentSink.class);
+        Mockito.when(source.readDocuments(partition, 0)).thenReturn(Flux.range(0, 10000)
+            .map(i -> new Document("doc-" + i, null, Document.Operation.DELETE,
+                Map.of(Document.HINT_ROUTING, "route"), Map.of())));
+        Mockito.when(sink.writeBatch(Mockito.eq("index"), Mockito.anyList())).thenAnswer(invocation -> {
+            List<Document> batch = invocation.getArgument(1);
+            Assertions.assertTrue(batch.size() <= 10, "A deletion-only shard must not accumulate in a single request");
+            return Mono.just(new BatchResult(batch.size(), 0));
+        });
+        var progress = new DocumentMigrationPipeline(source, sink, Integer.MAX_VALUE, 1024)
+            .migratePartition(partition, "index", 0).collectList().block(Duration.ofSeconds(10));
+
+        Assertions.assertTrue(progress.size() > 1000);
+        Assertions.assertEquals(10000, progress.get(progress.size() - 1).nextPosition());
+    }
+
+    @Test
     void carriesPreparedSizeAnnotationsFromBatchingToTheSink() {
         var partition = new EsShardPartition("snapshot", "index", 0);
         var documents = List.of(

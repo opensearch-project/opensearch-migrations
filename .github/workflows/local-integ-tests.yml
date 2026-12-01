@@ -10,6 +10,11 @@ on:
   pull_request:
   merge_group:
   workflow_dispatch:
+    inputs:
+      thousand-backfill-rounds:
+        description: Run the explicit 1000-round child-workflow scale test
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -70,6 +75,26 @@ jobs:
       target-version: ${{ matrix.target }}
       test-ids: ${{ matrix.test-ids }}
       save-registry-cache: ${{ matrix.save-registry-cache == true }}
+
+  snapshot-backfill-workflows:
+    name: Snapshot backfill workflow compatibility and scale
+    uses: ./.github/workflows/k8s-local-test.yml
+    with:
+      source-version: ES_7.10
+      target-version: OS_3.1
+      test-ids: '0093,0094'
+      artifact-suffix: backfill-workflows
+
+  thousand-backfill-rounds:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.thousand-backfill-rounds }}
+    name: Snapshot backfill 1000-round scale
+    uses: ./.github/workflows/k8s-local-test.yml
+    with:
+      source-version: ES_7.10
+      target-version: OS_3.1
+      test-ids: '0095'
+      artifact-suffix: backfill-1000
+      timeout-minutes: 360
 
   docker-compose-e2e-test:
     # Ported from vars/dockerComposeE2ETest.groovy
@@ -134,6 +159,8 @@ jobs:
   all-local-integ-checks-pass:
     needs:
       - k8s-local-test
+      - snapshot-backfill-workflows
+      - thousand-backfill-rounds
       - docker-compose-e2e-test
     if: always()
     runs-on: ubuntu-24.04

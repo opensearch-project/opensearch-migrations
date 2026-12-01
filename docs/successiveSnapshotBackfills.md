@@ -37,10 +37,10 @@ Set `failedDocumentStream` to an S3 bucket or explicitly select `{type: disabled
 
 ## Repeat policy
 
-- `maxRuns` accepts 1–32 and counts the initial full backfill. Without `until`,
-  the workflow completes exactly that many rounds. The initializer checks that
-  the plan for every possible round fits in a 1 MiB `MigrationRun`. Reduce the
-  budget or configuration size if the plan exceeds that limit.
+- `maxRuns` accepts positive integers up to JavaScript's safe integer limit
+  (9,007,199,254,740,991) and counts the initial full backfill. Without `until`,
+  the workflow completes exactly that many rounds. Only the current round is
+  materialized, so increasing the budget does not expand the submitted plan.
 - `until.snapshotLag` accepts positive durations such as `30s`, `2m`, `1h`, and
   `1d`. The monitor measures lag from snapshot start to observed backfill
   completion, including its polling delay. Approval waits do not affect lag.
@@ -91,8 +91,15 @@ and re-added. RFS rejects a change in an index's primary shard count. Moving a
 document ID between shards via custom routing also requires a fresh full backfill.
 
 A round must complete without document errors and pass its approval gate before
-the next snapshot begins. A durable completion checksum lets a restart resume
-from the last approved round. Append new labels to extend a sequence. To change
+the next snapshot begins. Each round runs in a separate child workflow; the
+parent records its position before removing the completed child. Workflow status
+and the live child count stay bounded as rounds accumulate. Snapshot and migration
+resources retain their history, and storage usage grows with retained snapshots.
+
+The usual workflow status and approval commands include the active child.
+Stopping the parent stops its child. Resubmission resumes the current round with
+the same snapshot; resetting stops the sequence before removing its resources.
+Append new labels to extend an explicit sequence. To change
 a delta's baseline, reset dependent rounds and rebuild the target from the baseline.
 
 - Preserve document IDs and complete stored `_source` in both snapshots.

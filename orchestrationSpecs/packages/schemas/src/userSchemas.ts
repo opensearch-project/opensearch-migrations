@@ -1922,7 +1922,7 @@ export function snapshotLagDurationSeconds(duration: string): number {
 }
 
 export const BACKFILL_REPEAT_POLICY = z.object({
-    maxRuns: z.number().int().min(1).max(32)
+    maxRuns: z.number().int().min(1)
         .describe("Maximum number of snapshot/backfill rounds, including the initial full backfill. " +
             "Later rounds apply deltas. Increase this budget to continue a completed policy without redoing prior rounds."),
     until: z.object({
@@ -1982,8 +1982,8 @@ export const NORMALIZED_PARAMETERIZED_MIGRATION_CONFIG = z.object({
         .describe("Label of the target cluster to migrate to. Must match a key in targetClusters."),
     snapshotSequence: z.array(z.string().min(1)).min(2).optional()
         .describe("Ordered snapshot labels for successive backfills. The first snapshot is fully backfilled. " +
-            "Each later snapshot is created only after the preceding backfill and approval finish, then all " +
-            "deletes finish before additions begin. Include every perSnapshotConfig label exactly once, " +
+            "Each later snapshot is created only after the preceding backfill and approval finish, then applies " +
+            "its updates and deletes in one RFS run. Include every perSnapshotConfig label exactly once, " +
             "with one document migration per snapshot, using the same repository and index allowlist. " +
             "Keep both snapshots until their delta completes. The source and target must be exclusive to this sequence."),
     backfill: REPEATED_BACKFILL_CONFIG.optional()

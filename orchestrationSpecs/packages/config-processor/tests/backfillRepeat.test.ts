@@ -1,6 +1,9 @@
 import {MigrationConfigTransformer} from "../src/migrationConfigTransformer";
 import {MigrationInitializer} from "../src/migrationInitializer";
 import {evaluateBackfillRepeat, evaluateBackfillRepeatRequest} from "../src/evaluateBackfillRepeat";
+import {materializeBackfillRound} from "../src/materializeBackfillRound";
+import {buildResolvedMigrationResources} from "../src/resolvedMigrationResources";
+import {USER_CREATE_SNAPSHOT_OPTIONS, USER_METADATA_OPTIONS, USER_RFS_OPTIONS} from "@opensearch-migrations/schemas";
 import * as fs from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
@@ -32,15 +35,24 @@ function policyConfig(maxRuns = 3, snapshotLag?: string) {
     };
 }
 
+async function rounds(config: unknown) {
+    const initial = await new MigrationConfigTransformer().processFromObject(config);
+    return Promise.all([1, 2, 3].map(round =>
+        materializeBackfillRound({sequencePlan: initial.snapshotSequences![0], round})));
+}
+
 describe("declarative repeated backfills", () => {
-    it("generates the snapshots and one migration per round from one set of options", async () => {
+    it("submits the baseline and materializes each successor from one set of options", async () => {
         const example = await fs.readFile(join(__dirname, "../../../examples/successive-snapshots.yaml"), "utf8");
         const output = await new MigrationConfigTransformer().processFromObject(parse(example));
         expect(output.snapshots[0].createSnapshotConfig.map(snapshot => snapshot.label))
-            .toEqual(["backfill-1", "backfill-2", "backfill-3"]);
+            .toEqual(["backfill-1"]);
         const plan = output.snapshotSequences![0];
         expect(plan.repeat).toEqual({maxRuns: 3, snapshotLagTargetSeconds: 120});
-        expect(plan.steps.map(step => !!output.snapshotMigrations[step.migrationIndex].delta))
+        const materialized = await rounds(parse(example));
+        expect(materialized[0].config.snapshotMigrations).toEqual(output.snapshotMigrations);
+        expect(materialized[0].config.snapshots).toEqual(output.snapshots);
+        expect(materialized.map(round => !!round.config.snapshotMigrations[0].delta))
             .toEqual([false, true, true]);
     });
 
@@ -56,7 +68,7 @@ describe("declarative repeated backfills", () => {
     it("resolves the shared failed-document destination for every round", async () => {
         const config = policyConfig();
         const migration = config.snapshotMigrationConfigs[0];
-        const output = await new MigrationConfigTransformer().processFromObject({
+        const materialized = await rounds({
             ...config,
             snapshotMigrationConfigs: [{
                 ...migration,
@@ -73,8 +85,8 @@ describe("declarative repeated backfills", () => {
                 },
             }],
         });
-        expect(output.snapshotMigrations).toHaveLength(3);
-        for (const migration of output.snapshotMigrations) {
+        for (const {config} of materialized) {
+            const migration = config.snapshotMigrations[0];
             expect(migration.documentBackfillConfig).toMatchObject({
                 disableFailedDocumentStream: false,
                 failedDocumentStreamS3Bucket: "migration-failures",
@@ -103,7 +115,7 @@ describe("declarative repeated backfills", () => {
             staticCollectionRouting: [{sourceIndex: "orders", collection: "orders-search"}],
             regexCollectionRouting: [{sourceIndex: "(.+)-archive", collection: "$1-search"}],
         };
-        const output = await new MigrationConfigTransformer().processFromObject({
+        const materialized = await rounds({
             ...config,
             targetClusters: {target: {
                 endpoint: "https://123456789012.aoss.us-east-1.on.aws",
@@ -115,8 +127,8 @@ describe("declarative repeated backfills", () => {
                 backfill: {...config.snapshotMigrationConfigs[0].backfill, ...routing},
             }],
         });
-        expect(output.snapshotMigrations).toHaveLength(3);
-        for (const migration of output.snapshotMigrations) {
+        for (const {config} of materialized) {
+            const migration = config.snapshotMigrations[0];
             expect(JSON.parse(migration.documentBackfillConfig!.collectionRouting!)).toEqual(routing);
             if (migration.metadataMigrationConfig) {
                 expect(JSON.parse(migration.metadataMigrationConfig.collectionRouting!)).toEqual(routing);
@@ -189,7 +201,7 @@ describe("declarative repeated backfills", () => {
         ));
     });
 
-    it.each([0, -1, 1.5, 33])("rejects invalid run budgets: %s", async maxRuns => {
+    it.each([0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1])("rejects invalid run budgets: %s", async maxRuns => {
         await expect(new MigrationConfigTransformer().processFromObject(policyConfig(maxRuns))).rejects.toThrow();
     });
 
@@ -234,16 +246,11 @@ describe("declarative repeated backfills", () => {
 
 describe("repeated backfill initialization", () => {
     const runOptions = {runNumber: 1, timestamp: new Date("2026-09-29T12:00:00Z")};
-    const parallelKeys = [
-        "snapshot-modern-source-backfill-1",
-        "snapshot-modern-source-backfill-2",
-        "snapshot-modern-source-backfill-3",
-    ];
 
     it.each([
         {version: "ES 7.10", maxRuns: 3, serialize: undefined, keys: ["snapshot-legacy-source"]},
-        {version: "OS 2.19", maxRuns: 4, serialize: undefined, keys: [...parallelKeys, "snapshot-modern-source-backfill-4"]},
-        {version: "ES 7.10", maxRuns: 3, serialize: false, keys: parallelKeys},
+        {version: "OS 2.19", maxRuns: 1000, serialize: undefined, keys: ["snapshot-modern-source-backfill"]},
+        {version: "ES 7.10", maxRuns: 3, serialize: false, keys: ["snapshot-modern-source-backfill"]},
         {version: "OS 2.19", maxRuns: 4, serialize: true, keys: ["snapshot-legacy-source"]},
     ])("initializes $maxRuns runs for $version (serialize=$serialize)", async ({version, maxRuns, serialize, keys}) => {
         const config = policyConfig(maxRuns);
@@ -279,19 +286,165 @@ describe("repeated backfill initialization", () => {
         }
     });
 
-    it("rejects oversized transformed plans before writing manifests or apply scripts", async () => {
-        const workflows = await new MigrationConfigTransformer().processFromObject(policyConfig(32));
-        workflows.snapshotMigrations[0].documentBackfillConfig!.jvmArgs = "x".repeat(1024 * 1024);
-        const parentDir = await fs.mkdtemp(join(tmpdir(), "backfill-size-limit-"));
-        try {
-            await expect(new MigrationInitializer().generateOutputFiles(
-                workflows, join(parentDir, "bundle"), null, "policy-test", runOptions,
-            )).rejects.toThrow(/MigrationRun.*1 MiB.*[Rr]educe.*backfill\.repeat\.maxRuns/);
-            expect(await fs.readdir(parentDir)).toEqual([]);
-        } finally {
-            await fs.rm(parentDir, {recursive: true, force: true});
+    it("keeps submission size and resource count independent of the repeat budget", async () => {
+        const initializer = new MigrationInitializer();
+        const small = await initializer.generateMigrationBundle(policyConfig(2), "policy-test", runOptions);
+        for (const maxRuns of [1000, Number.MAX_SAFE_INTEGER]) {
+            const large = await initializer.generateMigrationBundle(policyConfig(maxRuns), "policy-test", runOptions);
+            // The only growth is the decimal representation of the budget in the policy and its saved input.
+            const normalizeBudget = (value: unknown) => JSON.stringify(value)
+                .replace(/maxRuns\\?":\d+/g, match => match.replace(/\d+$/, "2"));
+            expect(normalizeBudget(large)).toEqual(JSON.stringify(small));
+            expect(large.customMigrationResources.items).toHaveLength(small.customMigrationResources.items.length);
         }
-    }, 15000);
+    });
+
+    it("bootstraps only the current round and preserves existing resources and approval gates on retry", async () => {
+        const initial = await new MigrationConfigTransformer().processFromObject(policyConfig(1000));
+        const {config} = await materializeBackfillRound({sequencePlan: initial.snapshotSequences![0], round: 1000});
+        const outputDir = await fs.mkdtemp(join(tmpdir(), "backfill-round-"));
+        try {
+            await new MigrationInitializer().generateBackfillRoundOutputFiles(config, outputDir, "policy-test", 1);
+            const resourceDir = join(outputDir, "resources");
+            const manifests = await Promise.all((await fs.readdir(resourceDir)).map(async name =>
+                parse(await fs.readFile(join(resourceDir, name), "utf8"))));
+            expect(manifests.some(resource => resource.kind === "MigrationRun")).toBe(false);
+            expect(manifests.filter(resource => resource.kind === "DataSnapshot").map(resource => resource.metadata.name))
+                .toEqual(["source-backfill-1000"]);
+            expect(manifests.filter(resource => resource.kind === "SnapshotMigration")).toHaveLength(1);
+            const handler = await fs.readFile(join(outputDir, "handleK8sResources.sh"), "utf8");
+            expect(handler).not.toContain("kubectl delete");
+            expect(handler).toContain("AlreadyExists");
+        } finally {
+            await fs.rm(outputDir, {recursive: true, force: true});
+        }
+    });
+});
+
+describe("lazy round compatibility", () => {
+    it("forwards every option through the same transformer and CR projection as an explicit sequence", async () => {
+        const telemetry = {
+            otelTraceExportEnabled: true, otelTraceCollectorEndpoint: "http://trace:4317",
+            otelMetricsExportEnabled: true, otelMetricsCollectorEndpoint: "http://metrics:4317",
+        };
+        const java = {jvmArgs: "-Xmx1g", loggingConfigurationOverrideConfigMap: "custom-logs"};
+        const resources = {requests: {cpu: "1", memory: "2Gi"}, limits: {cpu: "2", memory: "4Gi"}};
+        const snapshot = {
+            ...telemetry, ...java, snapshotPrefix: "successive", indexAllowlist: ["orders"],
+            maxSnapshotRateMbPerNode: 15, compressionEnabled: true, includeGlobalState: false,
+            skipRepositoryVerification: true,
+        };
+        const metadata = {
+            ...telemetry, ...java, resources, logLevels: {root: "debug"},
+            skipEvaluateApproval: false, skipMigrateApproval: false,
+            componentTemplateAllowlist: ["components"], indexAllowlist: ["orders"],
+            indexTemplateAllowlist: ["templates"], allowLooseVersionMatching: false,
+            clusterAwarenessAttributes: 2, output: "JSON",
+            transformerConfigBase64: "", transformerConfig: "", transformerConfigFile: "", metadataTransforms: [],
+            enableSourcelessMigrations: false, useRecoverySource: false,
+        };
+        const documents = {
+            ...telemetry, ...java, resources, logLevels: {root: "debug", bulkRequestTrace: "off", failedRequests: "error"},
+            podReplicas: 3, minPodReplicas: 1, skipApproval: false, useTargetClusterForWorkCoordination: true,
+            indexAllowlist: ["orders"], allowLooseVersionMatching: false,
+            docTransformerConfigBase64: "", docTransformerConfig: "", docTransformerConfigFile: "", documentTransforms: [],
+            documentsPerBulkRequest: 500, documentsSizePerBulkRequest: 10000, bulkRequestTraceMaxBytes: 2000,
+            maxDocumentSizeBytes: 3000, initialLeaseDuration: "PT2H", maxLeaseDuration: "P2D",
+            bulkResponseTimeout: "PT400S", maxConnections: 3, maxShardSizeBytes: 1024,
+            serverGeneratedIds: "NEVER", emitDocType: "OFF", allowedDocExceptionTypes: ["version_conflict_engine_exception"],
+            coordinatorRetryMaxRetries: 4, coordinatorRetryInitialDelayMs: 200, coordinatorRetryMaxDelayMs: 4000,
+            enableSourcelessMigrations: false, useRecoverySource: false, positionGapStopword: "the",
+            failedDocumentStream: {type: "s3", bucket: "failures", prefix: "rounds/", maxBufferBytes: 10000},
+        };
+        // A schema option added without a representative value fails here, instead of silently losing coverage.
+        for (const [shape, values] of [
+            [USER_CREATE_SNAPSHOT_OPTIONS.shape, snapshot],
+            [USER_METADATA_OPTIONS.shape, metadata],
+            [USER_RFS_OPTIONS.in.shape, documents],
+        ] as const) {
+            expect(Object.keys(values).sort()).toEqual(Object.keys(shape).sort());
+        }
+        const base = policyConfig();
+        const options = {metadataMigrationConfig: metadata, documentBackfillConfig: documents};
+        const repeated = {
+            ...base, skipApprovals: false,
+            snapshotMigrationConfigs: [{
+                ...base.snapshotMigrationConfigs[0],
+                backfill: {...base.snapshotMigrationConfigs[0].backfill,
+                    snapshot: {repoName: "repo", createSnapshotConfig: snapshot}, ...options},
+            }],
+        };
+        const labels = ["backfill-1", "backfill-2", "backfill-3"];
+        const explicit = await new MigrationConfigTransformer().processFromObject({
+            ...repeated,
+            sourceClusters: {source: {...base.sourceClusters.source, snapshotInfo: {
+                ...base.sourceClusters.source.snapshotInfo,
+                snapshots: Object.fromEntries(labels.map(label =>
+                    [label, {repoName: "repo", config: {createSnapshotConfig: snapshot}}])),
+            }}},
+            snapshotMigrationConfigs: [{
+                fromSource: "source", toTarget: "target", snapshotSequence: labels,
+                perSnapshotConfig: Object.fromEntries(labels.map(label => [label, [options]])),
+            }],
+        });
+        const materialized = await rounds(repeated);
+        for (const [index, {config}] of materialized.entries()) {
+            const expected = {...config,
+                snapshots: [{...explicit.snapshots[0], createSnapshotConfig: [explicit.snapshots[0].createSnapshotConfig[index]]}],
+                snapshotMigrations: [explicit.snapshotMigrations[index]],
+            };
+            expect(config).toEqual(expected);
+            expect(buildResolvedMigrationResources(config, "compatibility"))
+                .toEqual(buildResolvedMigrationResources(expected, "compatibility"));
+        }
+    });
+
+    it("retains proxy prerequisites while bootstrapping no unrelated infrastructure", async () => {
+        const materialized = await rounds({
+            ...policyConfig(),
+            traffic: {proxies: {capture: {source: "source", proxyConfig: {listenPort: 9200}}}},
+        });
+        for (const {config} of materialized) {
+            expect(config.proxies).toEqual([]);
+            expect(config.kafkaClusters).toBeUndefined();
+            expect(config.snapshots[0].createSnapshotConfig[0].dependsOnProxySetups)
+                .toEqual([expect.objectContaining({name: "capture", configChecksum: expect.any(String)})]);
+        }
+    });
+
+    it.each([
+        {repoPathUri: "s3://snapshots/repeat", endpoint: "localstack://127.0.0.1:4566"},
+        {repoPathUri: "gs://snapshots/repeat", endpoint: "http://gcs:4443"},
+        {repoPathUri: "azure://storageaccount/snapshots", endpoint: "http://azure:10000"},
+    ])("retains repository, auth, file sources and deployment defaults for $repoPathUri", async repo => {
+        const config = policyConfig();
+        const backfill = config.snapshotMigrationConfigs[0].backfill;
+        const initial = await new MigrationConfigTransformer({defaultS3Region: "us-west-2"}).processFromObject({
+            ...config,
+            sourceClusters: {source: {...config.sourceClusters.source,
+                authConfig: {basic: {secretName: "source-auth"}}, snapshotInfo: {repos: {repo}},
+            }},
+            snapshotMigrationConfigs: [{...config.snapshotMigrationConfigs[0], backfill: {...backfill,
+                documentBackfillConfig: {...backfill.documentBackfillConfig,
+                    failedDocumentStream: {type: "s3", bucket: "failures"},
+                },
+                metadataMigrationConfig: {metadataTransforms: [{
+                    entryPoint: {javascriptFile: {configMap: "metadata-transform", path: "transform.js"}},
+                }]},
+            }}],
+        });
+        const {config: later} = await materializeBackfillRound({sequencePlan: initial.snapshotSequences![0], round: 2});
+        const first = initial.snapshotMigrations[0];
+        const next = later.snapshotMigrations[0];
+        expect(next.sourceAuth).toEqual(first.sourceAuth);
+        expect(next.documentBackfillConfig).toEqual(first.documentBackfillConfig);
+        expect(next.documentBackfillConfig?.failedDocumentStreamS3Region).toBe("us-west-2");
+        expect(next.metadataMigrationConfig).toEqual(first.metadataMigrationConfig);
+        expect(next.metadataMigrationConfig?.fileSourceVolumes).toHaveLength(1);
+        expect(next.snapshotConfig.repoConfig).toEqual(first.snapshotConfig.repoConfig);
+        expect(later.snapshots[0].createSnapshotConfig[0].repo)
+            .toEqual(initial.snapshots[0].createSnapshotConfig[0].repo);
+    });
 });
 
 const started = Date.parse("2026-09-29T12:00:00Z");

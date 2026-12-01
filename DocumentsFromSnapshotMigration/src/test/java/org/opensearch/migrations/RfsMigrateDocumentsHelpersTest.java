@@ -655,7 +655,7 @@ class RfsMigrateDocumentsHelpersTest {
     @Test
     void validateArgs_rejectsPreviousSnapshotWithoutDeltaMode() {
         var args = validEsArgs();
-        args.experimental.previousSnapshotName = "prev";
+        args.previousSnapshotName = "prev";
         // delta mode intentionally left null
         var thrown = assertThrows(ParameterException.class,
             () -> RfsMigrateDocuments.validateArgs(args));
@@ -665,7 +665,7 @@ class RfsMigrateDocumentsHelpersTest {
     @Test
     void validateArgs_rejectsDeltaModeWithoutPreviousSnapshot() {
         var args = validEsArgs();
-        args.experimental.deltaMode = DeltaMode.values()[0];
+        args.deltaMode = DeltaMode.values()[0];
         // previousSnapshotName intentionally left null
         var thrown = assertThrows(ParameterException.class,
             () -> RfsMigrateDocuments.validateArgs(args));
@@ -677,26 +677,26 @@ class RfsMigrateDocumentsHelpersTest {
     void deltaOptionsAcceptTheWorkflowInlineJsonAndCliFlags() {
         var args = validEsArgs();
         JsonCommandLineParser.newBuilder().addObject(args).build().parse(new String[] {
-            "---INLINE-JSON", "{\"previousSnapshotName\":\"baseline\", \"deltaMode\":\"DELETES_ONLY\"}"
+            "---INLINE-JSON", "{\"previousSnapshotName\":\"baseline\", \"deltaMode\":\"UPDATES_AND_DELETES\"}"
         });
-        assertThat(args.experimental.previousSnapshotName, equalTo("baseline"));
-        assertThat(args.experimental.deltaMode, equalTo(DeltaMode.DELETES_ONLY));
+        assertThat(args.previousSnapshotName, equalTo("baseline"));
+        assertThat(args.deltaMode, equalTo(DeltaMode.UPDATES_AND_DELETES));
         assertDoesNotThrow(() -> RfsMigrateDocuments.validateArgs(args));
 
         var cli = validEsArgs();
         JsonCommandLineParser.newBuilder().addObject(cli).build().parse(new String[] {
             "--target-host", "http://localhost:9200",
-            "--previous-snapshot-name", "baseline", "--delta-mode", "UPDATES_ONLY"
+            "--previous-snapshot-name", "baseline", "--delta-mode", "UPDATES_AND_DELETES"
         });
-        assertThat(cli.experimental.previousSnapshotName, equalTo("baseline"));
-        assertThat(cli.experimental.deltaMode, equalTo(DeltaMode.UPDATES_ONLY));
+        assertThat(cli.previousSnapshotName, equalTo("baseline"));
+        assertThat(cli.deltaMode, equalTo(DeltaMode.UPDATES_AND_DELETES));
     }
 
     @Test
     void deltaValidationRejectsGeneratedIdsAndSourceReconstruction() {
         var args = validEsArgs();
-        args.experimental.previousSnapshotName = "baseline";
-        args.experimental.deltaMode = DeltaMode.UPDATES_ONLY;
+        args.previousSnapshotName = "baseline";
+        args.deltaMode = DeltaMode.UPDATES_ONLY;
         args.serverGeneratedIds = RfsMigrateDocuments.ServerGeneratedIdMode.ALWAYS;
         assertThrows(ParameterException.class, () -> RfsMigrateDocuments.validateArgs(args));
         args.serverGeneratedIds = RfsMigrateDocuments.ServerGeneratedIdMode.NEVER;

@@ -59,4 +59,15 @@ describe('sample migration configs', () => {
             throw error instanceof InputValidationError ? new Error(formatInputValidationError(error)) : error;
         }
     });
+
+    it.each(samples.filter(s => !(s.data.snapshotMigrationConfigs ?? []).some(
+        (migration: {backfill?: unknown; snapshotSequence?: unknown}) => migration.backfill || migration.snapshotSequence,
+    )).map(s => [s.file, s.data]))('%s retains the independent workflow path', async (_file, data) => {
+        const output = await new MigrationConfigTransformer().processFromObject(data);
+        expect(output).not.toHaveProperty('snapshotSequences');
+        expect(output.snapshotMigrations.every(migration => migration.sequenceName === undefined)).toBe(true);
+        expect(output.snapshots.every(source => source.createSnapshotConfig.every(
+            snapshot => snapshot.sequenceName === undefined,
+        ))).toBe(true);
+    });
 });
