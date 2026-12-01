@@ -300,6 +300,7 @@ function getRfsDeploymentManifest
                     labels: {
                         [COMPONENT_LABEL]: COMPONENTS.RFS_WORKER,
                         "workflows.argoproj.io/workflow": makeStringTypeProxy(args.workflowName),
+                        "migrations.opensearch.org/workflow": makeStringTypeProxy(args.workflowName),
                         "migrations.opensearch.org/source": makeStringTypeProxy(args.sourceK8sLabel),
                         "migrations.opensearch.org/target": makeStringTypeProxy(args.targetK8sLabel),
                         "migrations.opensearch.org/snapshot": makeStringTypeProxy(args.snapshotK8sLabel),

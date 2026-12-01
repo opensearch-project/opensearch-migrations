@@ -78,6 +78,7 @@ spec:
             ${WORKFLOW_UID_LABEL}: "${WORKFLOW_UID}"
             ${SESSION_LABEL}: "${SESSION_NAME}"
             workflows.argoproj.io/workflow: "${WORKFLOW_NAME}"
+            migrations.opensearch.org/workflow: "${WORKFLOW_NAME}"
             migrations.opensearch.org/from-snapshot-migration: "${FROM_SNAPSHOT_MIGRATION_LABEL}"
             ${RESOURCE_UID_LABEL}: "${SM_UID}"
             ${COMPONENT_LABEL}: "${MONITOR_COMPONENT}"

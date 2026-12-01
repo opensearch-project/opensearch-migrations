@@ -13,7 +13,6 @@ import org.opensearch.migrations.bulkload.lucene.LuceneLeafReader;
 import org.opensearch.migrations.bulkload.lucene.LuceneLeafReaderContext;
 import org.opensearch.migrations.bulkload.tracing.IRfsContexts;
 
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import reactor.core.publisher.Flux;
@@ -43,20 +42,6 @@ class DeltaLuceneReaderIdentityTest {
             changes.stream().map(change -> change.getOperation()).toList());
         verify(context).recordDeltaDeletions(2);
         verify(context).recordDeltaAdditions(2);
-    }
-
-    @Test
-    void unchangedIndexShardAndSegmentStillUseTheOrdinaryDelta() throws Exception {
-        var previous = shard("same-uuid", 0, "unchanged");
-        var current = shard("same-uuid", 0, "unchanged");
-        var context = mock(IRfsContexts.IDeltaStreamContext.class);
-
-        var delta = DeltaLuceneReader.readDeltaDocsByLeavesFromStartingPosition(
-            previous, current, 0, context, DeltaMode.UPDATES_AND_DELETES, Set.of());
-
-        assertEquals(List.of(), Flux.concat(delta.deletions, delta.additions).collectList().block());
-        verify(context).recordDeltaDeletions(0);
-        verify(context).recordDeltaAdditions(0);
     }
 
     private static DeltaLuceneReader.ShardReader shard(String uuid, int shardNumber, String... ids) throws Exception {

@@ -24,6 +24,7 @@ import reactor.test.StepVerifier;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class DeltaLuceneReaderTest {
@@ -34,6 +35,8 @@ class DeltaLuceneReaderTest {
         var leaf = leaf("_0", "immutable-id", "one", "two");
         var result = delta(leaf, leaf);
         StepVerifier.create(Flux.concat(result.deletions, result.additions)).verifyComplete();
+        verify(context).recordDeltaDeletions(0);
+        verify(context).recordDeltaAdditions(0);
     }
 
     @Test

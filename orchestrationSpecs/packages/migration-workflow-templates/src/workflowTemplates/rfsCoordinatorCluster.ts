@@ -109,6 +109,7 @@ function createRfsCoordinatorStatefulSetManifest(
     const labels = {
         [COMPONENT_LABEL]: COMPONENTS.RFS_COORDINATOR,
         "workflows.argoproj.io/workflow": makeStringTypeProxy(migrationWorkflowName()),
+        "migrations.opensearch.org/workflow": makeStringTypeProxy(migrationWorkflowName()),
         "migrations.opensearch.org/source": makeStringTypeProxy(podLabelInputs.sourceK8sLabel),
         "migrations.opensearch.org/target": makeStringTypeProxy(podLabelInputs.targetK8sLabel),
         "migrations.opensearch.org/snapshot": makeStringTypeProxy(podLabelInputs.snapshotK8sLabel),

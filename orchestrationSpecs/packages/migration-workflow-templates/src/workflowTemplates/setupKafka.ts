@@ -186,6 +186,7 @@ function makeDeployKafkaNodePool(args: {
                                     metadata: expr.makeDict({
                                         labels: expr.makeDict({
                                             [MIGRATION_RESOURCE_UID_LABEL]: args.ownerUid,
+                                            "migrations.opensearch.org/workflow": expr.getWorkflowValue("name"),
                                         }),
                                     }),
                                 }),
@@ -296,6 +297,7 @@ function makeDeployKafkaClusterKraftManifest(args: {
                         metadata: {
                             labels: {
                                 [MIGRATION_RESOURCE_UID_LABEL]: makeStringTypeProxy(args.ownerUid),
+                                "migrations.opensearch.org/workflow": makeStringTypeProxy(expr.getWorkflowValue("name")),
                             },
                         },
                     },

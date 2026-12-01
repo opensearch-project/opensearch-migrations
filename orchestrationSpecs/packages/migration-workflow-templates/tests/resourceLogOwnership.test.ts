@@ -72,8 +72,10 @@ describe("migration resource log ownership", () => {
 
         expect(countOccurrences(nodePool, RESOURCE_UID_LABEL)).toBe(2);
         expect(nodePool).toContain("inputs.parameters.ownerUid");
+        expect(nodePool).toContain('"migrations.opensearch.org/workflow", workflow.name');
         expect(countOccurrences(kafka, RESOURCE_UID_LABEL)).toBe(2);
         expect(kafka).toContain("inputs.parameters.ownerUid");
+        expect(kafka).toContain("migrations.opensearch.org/workflow: {{=toJSON(workflow.name)}}");
     });
 
     it.each([
@@ -103,6 +105,7 @@ describe("migration resource log ownership", () => {
             )).toBe(3);
             expect(countOccurrences(script, '${COMPONENT_LABEL}: "${MONITOR_COMPONENT}"')).toBe(3);
             expect(countOccurrences(script, 'migrations.opensearch.org/task: "${MONITOR_TASK}"')).toBe(3);
+            expect(script).toContain('            migrations.opensearch.org/workflow: "${WORKFLOW_NAME}"');
         },
     );
 });

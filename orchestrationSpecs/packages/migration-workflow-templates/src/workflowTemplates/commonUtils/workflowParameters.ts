@@ -83,6 +83,7 @@ export function migrationWorkflowName() {
 }
 
 export function workflowIdentityEnvVars() {
+    // WORKFLOW_NAME groups logs under the root; PARENT_* identifies the executing workflow whose lifetime monitors follow.
     return {
         WORKFLOW_NAME: migrationWorkflowName(),
         WORKFLOW_UID: expr.getWorkflowValue("uid"),

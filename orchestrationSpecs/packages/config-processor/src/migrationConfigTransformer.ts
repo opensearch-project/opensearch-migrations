@@ -145,6 +145,16 @@ export const BACKFILL_MATERIALIZATION_CONFIG = z.custom<z.infer<typeof MATERIALI
 }, "The saved backfill configuration must contain fully normalized migration options");
 type NormalizedSourceCluster = NormalizedUserConfig["sourceClusters"][string];
 type ClusterAuthConfig = z.infer<typeof SOURCE_CLUSTER_CONFIG>["authConfig"];
+type ClusterConnectionConfig = Pick<NormalizedSourceCluster, "endpoint" | "allowInsecure" | "authConfig">
+    & Partial<Pick<NormalizedSourceCluster, "solrContextPath">>
+    & {label: string};
+type PreparedUserConfig = Omit<NormalizedUserConfig, "sourceClusters"> & {
+    sourceClusters: Record<string, Omit<NormalizedSourceCluster, "snapshotInfo"> & {
+        snapshotInfo?: Omit<NormalizedSnapshotInfo, "repos"> & {
+            repos?: Record<string, z.infer<typeof DENORMALIZED_REPO_CONFIG>>;
+        };
+    }>;
+};
 
 /** Kafka version deployed by auto-created clusters. Not user-configurable. */
 const KAFKA_VERSION = "4.2.2";
@@ -189,7 +199,7 @@ async function rewriteRepoEndpointIfLocalStack(
 
 async function rewriteRepoRecordEndpointIfLocalStack(
     snapshotRepos: z.infer<typeof SOURCE_CLUSTER_REPOS_RECORD>
-): Promise<z.infer<typeof SOURCE_CLUSTER_REPOS_RECORD>>
+): Promise<Record<string, z.infer<typeof DENORMALIZED_REPO_CONFIG>>>
 {
     const entries = Object.entries(snapshotRepos);
     const rewrittenEntries = await Promise.all(
@@ -1037,25 +1047,24 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
         return output;
     }
 
-    private async preprocessInput(input: NormalizedUserConfig): Promise<NormalizedUserConfig> {
-        const processedSourceClusters = {...input.sourceClusters};
+    private async preprocessInput(input: NormalizedUserConfig): Promise<PreparedUserConfig> {
+        const processedSourceClusters: PreparedUserConfig["sourceClusters"] = {};
 
         for (const [name, cluster] of Object.entries(input.sourceClusters)) {
-            if (cluster.snapshotInfo !== undefined && cluster.snapshotInfo.repos !== undefined) {
-                processedSourceClusters[name] = {
-                    ...cluster,
-                    snapshotInfo: {
-                        ...cluster.snapshotInfo,
-                        repos: await rewriteRepoRecordEndpointIfLocalStack(cluster.snapshotInfo.repos)
-                    }
-                };
-            }
+            processedSourceClusters[name] = {
+                ...cluster,
+                snapshotInfo: cluster.snapshotInfo === undefined ? undefined : {
+                    ...cluster.snapshotInfo,
+                    repos: cluster.snapshotInfo.repos === undefined ? undefined :
+                        await rewriteRepoRecordEndpointIfLocalStack(cluster.snapshotInfo.repos),
+                },
+            };
         }
 
         return { ...input, sourceClusters: processedSourceClusters };
     }
 
-    private async transformSync(userConfig: NormalizedUserConfig): Promise<OutputConfig> {
+    private async transformSync(userConfig: PreparedUserConfig): Promise<OutputConfig> {
         const kafkaClusters = this.buildKafkaClusters(userConfig);
         const proxies = this.buildProxies(userConfig, userConfig.skipApprovals ?? false);
         const s3TrafficLoaders = this.buildS3TrafficLoaders(userConfig);
@@ -1142,9 +1151,7 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
                     configChecksum: proxyChecksumForSnapshot.get(dep.name) ?? '',
                 }));
                 const sourceConnectionIdentity =
-                    MigrationConfigTransformer.sourceClusterConnectionIdentity(
-                        s.sourceConfig as Record<string, unknown>
-                    );
+                    MigrationConfigTransformer.sourceClusterConnectionIdentity(s.sourceConfig);
                 const repoIdentity = MigrationConfigTransformer.repoIdentity(item.repo as Record<string, unknown>);
                 return {
                     ...item,
@@ -1383,7 +1390,7 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
     }
 
     /** Build snapshot creation configs grouped by source cluster. */
-    private buildSnapshots(userConfig: NormalizedUserConfig) {
+    private buildSnapshots(userConfig: PreparedUserConfig) {
         // Build a map of source → proxy names for dependsOnProxySetups
         const proxyNamesBySource = new Map<string, string[]>();
         for (const [proxyName, proxy] of Object.entries(userConfig.traffic?.proxies || {})) {
@@ -1483,7 +1490,7 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
     }
 
     /** Build snapshot migration configs from snapshotMigrationConfigs + perSnapshotConfig. */
-    private async buildSnapshotMigrations(userConfig: NormalizedUserConfig) {
+    private async buildSnapshotMigrations(userConfig: PreparedUserConfig) {
         const results: PendingSnapshotMigration[] = [];
 
         for (const mc of userConfig.snapshotMigrationConfigs) {
@@ -1586,8 +1593,8 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
                         documentBackfillConfig: mc.snapshotSequence && documentBackfillConfig
                             ? {...documentBackfillConfig, serverGeneratedIds: "NEVER"}
                             : documentBackfillConfig,
-                        sourceConnectionIdentity: SOURCE_CLUSTER_CONNECTION_IDENTITY.parse(sourceConnectionIdentity),
-                        targetConnectionIdentity: TARGET_CLUSTER_CONNECTION_IDENTITY.parse(targetConnectionIdentity),
+                        sourceConnectionIdentity,
+                        targetConnectionIdentity,
                         sourceVersion: sourceCluster.version || "",
                         sourceLabel: fromSource,
                         ...(sourceCluster.endpoint ? {sourceEndpoint: sourceCluster.endpoint} : {}),
@@ -1596,7 +1603,7 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
                         targetConfig: { ...targetCluster, label: toTarget },
                         snapshotConfig: {
                             label: snapshotName,
-                            repoConfig: DENORMALIZED_REPO_CONFIG.parse({...repoConfig, repoName: snapshotDef.repoName}),
+                            repoConfig,
                         },
                         ...(mc.snapshotSequence ? {sequenceName: crdName(fromSource, toTarget)} : {}),
                     };
@@ -1743,7 +1750,7 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
         return MigrationConfigTransformer.configChecksum(picked, ...upstreamChecksums);
     }
 
-    static authIdentity(authConfig?: ClusterAuthConfig): Record<string, string> {
+    static authIdentity(authConfig?: ClusterAuthConfig) {
         const emptyAuthIdentity = {
             authType: "none",
             authBasicSecretName: "",
@@ -1778,8 +1785,10 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
         };
     }
 
-    static targetClusterConnectionIdentity(clusterConfig: Record<string, unknown>): Record<string, unknown> {
-        const authIdentity = MigrationConfigTransformer.authIdentity(clusterConfig.authConfig as ClusterAuthConfig);
+    static targetClusterConnectionIdentity(
+        clusterConfig: ClusterConnectionConfig,
+    ): z.infer<typeof TARGET_CLUSTER_CONNECTION_IDENTITY> {
+        const authIdentity = MigrationConfigTransformer.authIdentity(clusterConfig.authConfig);
         return {
             label: clusterConfig.label,
             endpoint: clusterConfig.endpoint ?? "",
@@ -1789,7 +1798,9 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
         };
     }
 
-    static sourceClusterConnectionIdentity(clusterConfig: Record<string, unknown>): Record<string, unknown> {
+    static sourceClusterConnectionIdentity(
+        clusterConfig: ClusterConnectionConfig & Pick<NormalizedSourceCluster, "version">,
+    ): z.infer<typeof SOURCE_CLUSTER_CONNECTION_IDENTITY> {
         const {label, ...identityWithoutVersion} =
             MigrationConfigTransformer.targetClusterConnectionIdentity(clusterConfig);
         return {

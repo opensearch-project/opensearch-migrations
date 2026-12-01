@@ -118,16 +118,8 @@ public class DeltaLuceneReader {
         IRfsContexts.IDeltaStreamContext deltaContext
     ) {
         return readDeltaDocsByLeavesFromStartingPosition(
-            previousReader, currentReader, startDocId, deltaContext, Set.of());
-    }
-
-    public static DeltaResult readDeltaDocsByLeavesFromStartingPosition(
-        LuceneDirectoryReader previousReader, LuceneDirectoryReader currentReader, int startDocId,
-        IRfsContexts.IDeltaStreamContext deltaContext, Set<String> sharedLegacySegments
-    ) {
-        return readDeltaDocsByLeavesFromStartingPosition(
             new ShardReader("", 0, previousReader), new ShardReader("", 0, currentReader),
-            startDocId, deltaContext, DeltaMode.UPDATES_AND_DELETES, sharedLegacySegments);
+            startDocId, deltaContext, DeltaMode.UPDATES_AND_DELETES, Set.of());
     }
 
     public static DeltaResult readDeltaDocsByLeavesFromStartingPosition(

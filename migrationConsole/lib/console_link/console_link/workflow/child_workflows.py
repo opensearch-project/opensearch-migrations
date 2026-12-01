@@ -112,12 +112,12 @@ def include_child_workflows(workflow, argo_server, namespace, headers, insecure)
         return workflow
     url = f'{argo_server}/api/v1/workflows/{namespace}'
     response = requests.get(
-        url, headers=headers, verify=not insecure,
+        url, headers=headers, verify=not insecure, timeout=5,
         params={'listOptions.labelSelector': f"{PARENT_WORKFLOW_LABEL}={workflow['metadata']['name']}"})
     response.raise_for_status()
     children = []
     for child in owned_children(workflow, response.json().get('items') or []):
-        response = requests.get(f"{url}/{child['metadata']['name']}", headers=headers, verify=not insecure)
+        response = requests.get(f"{url}/{child['metadata']['name']}", headers=headers, verify=not insecure, timeout=5)
         # A completed round can be pruned between LIST and GET.
         if response.status_code == 404:
             continue

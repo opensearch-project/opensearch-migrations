@@ -574,6 +574,11 @@ public class RfsMigrateDocuments {
     private static void validateSourceArgs(Args args) {
         // Solr backup path
         if (args.sourceVersion != null && args.sourceVersion.getFlavor() == Flavor.SOLR) {
+            if (args.deltaMode != null || args.previousSnapshotName != null) {
+                throw new ParameterException(
+                    "--delta-mode and --previous-snapshot-name are not supported for Solr backup migration."
+                );
+            }
             if (args.repoUri == null) {
                 throw new ParameterException(
                     "For Solr backup migration, provide --repo-uri with a file:// or s3:// scheme."

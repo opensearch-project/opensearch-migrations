@@ -23,6 +23,7 @@ import com.beust.jcommander.ParameterException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import reactor.core.publisher.Mono;
 
@@ -715,6 +716,20 @@ class RfsMigrateDocumentsHelpersTest {
         var thrown = assertThrows(ParameterException.class,
             () -> RfsMigrateDocuments.validateArgs(args));
         assertThat(thrown.getMessage(), org.hamcrest.Matchers.containsString("--coordinator-host"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"baseline, ", ", UPDATES_AND_DELETES", "baseline, UPDATES_ONLY"})
+    void validateArgs_solr_rejectsDeltaOptions(String previousSnapshot, DeltaMode deltaMode) {
+        var args = validEsArgs();
+        args.sourceVersion = Version.fromString("SOLR_8.11");
+        args.coordinatorArgs.host = "http://localhost:9200";
+        args.previousSnapshotName = previousSnapshot;
+        args.deltaMode = deltaMode;
+
+        var thrown = assertThrows(ParameterException.class,
+            () -> RfsMigrateDocuments.validateArgs(args));
+        assertThat(thrown.getMessage(), org.hamcrest.Matchers.containsString("not supported for Solr"));
     }
 
     @Test
