@@ -1,5 +1,4 @@
 """Exercise child snapshot workflows through the installed templates and workflow CLI."""
-import base64
 import copy
 import json
 import logging
@@ -23,18 +22,6 @@ BASELINE = "source1-target1-backfill-1-migration-0"
 
 class _ChildWorkflowTest(_SnapshotBackfill):
     SNAPSHOTS = ("initial",)
-
-    @staticmethod
-    def _command(*args, stdin=None, timeout=180):
-        result = subprocess.run(args, input=stdin, text=True, capture_output=True, timeout=timeout)
-        if result.returncode:
-            logger.error("Command %s failed:\n%s\n%s", args, result.stdout, result.stderr)
-        assert result.returncode == 0, (args, result.stdout, result.stderr)
-        return result.stdout
-
-    @classmethod
-    def _cli(cls, *args, stdin=None, timeout=180):
-        return cls._command("workflow", *args, stdin=stdin, timeout=timeout)
 
     @staticmethod
     def _wait(check, description, timeout=900):
@@ -92,14 +79,6 @@ class _ChildWorkflowTest(_SnapshotBackfill):
             self.workflow_name = PARENT
         else:
             MATestBase.workflow_start(self)
-
-    def _config(self):
-        # Reuse the real backfill fixture's repo, credentials, image and resource settings.
-        saved = self.workflow_template, self.parameters
-        _SnapshotBackfill.prepare_workflow_parameters(self, self.keep_workflows)
-        config = json.loads(base64.b64decode(self.parameters["migrationConfigBase64"]))
-        self.workflow_template, self.parameters = saved
-        return config
 
     def workflow_finish(self):
         if not self.imported_clusters:

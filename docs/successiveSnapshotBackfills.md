@@ -9,27 +9,11 @@ The [complete example](../orchestrationSpecs/examples/successive-snapshots.yaml)
 allows up to three rounds, stopping when snapshot lag is at most two minutes.
 Configure its endpoints, snapshot repository, failed-document bucket,
 authentication, and index selection for your deployment, then use the
-usual workflow configuration and start commands.
+workflow configuration and start commands:
 
-```yaml
-snapshotMigrationConfigs:
-  - fromSource: source
-    toTarget: target
-    backfill:
-      snapshot:
-        repoName: migration
-        createSnapshotConfig:
-          indexAllowlist: [orders]
-      metadataMigrationConfig: {}
-      documentBackfillConfig:
-        indexAllowlist: [orders]
-        failedDocumentStream:
-          type: s3
-          bucket: migration-failures
-      repeat:
-        maxRuns: 3
-        until:
-          snapshotLag: 2m
+```bash
+workflow configure edit --stdin < successive-snapshots.yaml
+workflow submit
 ```
 
 `repoName` refers to `sourceClusters.source.snapshotInfo.repos.migration`.

@@ -74,8 +74,7 @@ class Test0090SuccessiveSnapshotBackfills(MATestBase):
             result["authConfig"] = {"basic": {"secretName": config["basic_auth"]["k8s_secret_name"]}}
         return result
 
-    def prepare_workflow_parameters(self, keep_workflows: bool = False):
-        self.keep_workflows = keep_workflows
+    def _config(self):
         deployment = self.argo_service.get_configmap_data("migrations-default-s3-config")
         repo = {"repoPathUri": f"{deployment['BUCKET_URI']}/{self.repo_name}"}
         for source_key, target_key in (
@@ -99,7 +98,7 @@ class Test0090SuccessiveSnapshotBackfills(MATestBase):
                 "limits": {"cpu": "1000m", "memory": "2Gi", "ephemeral-storage": "5Gi"},
             },
         }
-        config = {
+        return {
             "skipApprovals": True,
             "sourceClusters": {"source1": source},
             "targetClusters": {"target1": self._cluster_config(self.target_cluster.config, source=False)},
@@ -120,10 +119,13 @@ class Test0090SuccessiveSnapshotBackfills(MATestBase):
                 },
             }],
         }
+
+    def prepare_workflow_parameters(self, keep_workflows: bool = False):
+        self.keep_workflows = keep_workflows
         images = self.argo_service.get_configmap_data("migration-image-config")
         self.workflow_template = "full-migration-with-workflow-cli"
         self.parameters = {
-            "migrationConfigBase64": convert_to_b64(config),
+            "migrationConfigBase64": convert_to_b64(self._config()),
             "imageMigrationConsoleLocation": images["migrationConsoleImage"],
             "imageMigrationConsolePullPolicy": images["migrationConsolePullPolicy"],
             "keepMigrationWorkflow": "true",
@@ -175,19 +177,20 @@ class Test0090SuccessiveSnapshotBackfills(MATestBase):
         return versions
 
     @staticmethod
-    def _workflow_cli(*args: str):
-        result = subprocess.run(["workflow", *args], capture_output=True, text=True, timeout=60)
+    def _command(*args, stdin=None, timeout=180):
+        result = subprocess.run(args, input=stdin, capture_output=True, text=True, timeout=timeout)
+        if result.returncode:
+            logger.error("Command %s failed:\n%s\n%s", args, result.stdout, result.stderr)
         assert result.returncode == 0, (args, result.stdout, result.stderr)
         return result.stdout
 
-    @staticmethod
-    def _resource(kind: str, name: str) -> dict:
-        result = subprocess.run(
-            ["kubectl", "get", kind, name, "-o", "json"],
-            capture_output=True, text=True, timeout=60,
-        )
-        assert result.returncode == 0, result.stderr
-        return json.loads(result.stdout)
+    @classmethod
+    def _cli(cls, *args, stdin=None, timeout=180):
+        return cls._command("workflow", *args, stdin=stdin, timeout=timeout)
+
+    @classmethod
+    def _resource(cls, kind: str, name: str) -> dict:
+        return json.loads(cls._command("kubectl", "get", kind, name, "-o", "json", timeout=60))
 
     def _assert_repeat_decision(self, run: int, reason: str):
         resource = self._resource("snapshotmigration", f"source1-target1-backfill-{run}-migration-0")
@@ -207,7 +210,7 @@ class Test0090SuccessiveSnapshotBackfills(MATestBase):
             watcher.check()
             status = self.argo_service.get_workflow_status(self.workflow_name).value
             assert status.get("phase") not in ("Failed", "Error", "Succeeded"), status
-            gates = json.loads(self._workflow_cli("approve", "step", "--list", "--output", "json"))
+            gates = json.loads(self._cli("approve", "step", "--list", "--output", "json"))
             if any(g["name"] == self._gate_name(snapshot) and g["status"] == "waiting" for g in gates):
                 return
             time.sleep(5)
@@ -259,7 +262,7 @@ class Test0090SuccessiveSnapshotBackfills(MATestBase):
             else:
                 assert versions == self.versions_before_noop, "An unchanged snapshot rewrote target documents"
             logger.info("Verified successive snapshot round %s", snapshot)
-            self._workflow_cli("approve", "step", self._gate_name(snapshot))
+            self._cli("approve", "step", self._gate_name(snapshot))
         self.argo_service.wait_for_ending_phase(self.workflow_name, timeout_seconds=900)
         self._assert_repeat_decision(self.MAX_RUNS, "runLimitReached")
 
@@ -281,7 +284,7 @@ class Test0091BackfillStopsAtLagTarget(Test0090SuccessiveSnapshotBackfills):
     def workflow_perform_migrations(self, timeout_seconds: int = 3600):
         self._wait_for_gate("initial", timeout_seconds)
         self._verify_current_round()
-        self._workflow_cli("approve", "step", self._gate_name("initial"))
+        self._cli("approve", "step", self._gate_name("initial"))
         self.argo_service.wait_for_ending_phase(self.workflow_name, timeout_seconds=900)
         self._assert_repeat_decision(1, "lagTargetMet")
         snapshots = execute_api_call(self.source_cluster, f"/_snapshot/{self.repo_name}/_all").json()["snapshots"]
@@ -300,7 +303,7 @@ class Test0092BackfillReportsUnmetLagTarget(Test0090SuccessiveSnapshotBackfills)
         for snapshot in self.SNAPSHOTS:
             self._wait_for_gate(snapshot, timeout_seconds)
             self._verify_current_round()
-            self._workflow_cli("approve", "step", self._gate_name(snapshot))
+            self._cli("approve", "step", self._gate_name(snapshot))
         self.argo_service.wait_for_ending_phase(self.workflow_name, timeout_seconds=900)
         self._assert_repeat_decision(2, "lagTargetNotMet")
         snapshots = execute_api_call(self.source_cluster, f"/_snapshot/{self.repo_name}/_all").json()["snapshots"]
