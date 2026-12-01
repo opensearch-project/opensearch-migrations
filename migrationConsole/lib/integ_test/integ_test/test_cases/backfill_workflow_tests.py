@@ -381,6 +381,10 @@ patch("snapshotmigration", name, {"status": {
         assert self._marker()["run"] == self.MAX_RUNS
         assert self._marker()["action"] == "stop"
         assert not self._children()
+        if not self.keep_workflows:
+            # The fixture requires an empty namespace before each case; these snapshots are synthetic.
+            self._command("kubectl", "delete", "snapshotmigrations,datasnapshots", "--all",
+                          "--ignore-not-found")
 
     def cleanup(self):
         if getattr(self, "original_template", None):
