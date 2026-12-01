@@ -230,10 +230,9 @@ public class DeltaLuceneReader {
     }
 
     private static String segmentKey(LuceneLeafReader reader, String snapshot, Set<String> sharedLegacySegments) {
-        var name = reader.getSegmentName();
-        return name + ":" + reader.getSegmentId()
-            .map(id -> "id:" + id)
-            .orElseGet(() -> sharedLegacySegments.contains(name) ? "shared" : snapshot);
+        var id = reader.getSegmentId();
+        if (id != null) return reader.getSegmentName() + ":id:" + id;
+        return reader.getSegmentName() + ":" + (sharedLegacySegments.contains(reader.getSegmentName()) ? "shared" : snapshot);
     }
 
     private static TreeMap<SegmentIdentity, LuceneLeafReader> indexSegments(ShardReader shard, String snapshot, Set<String> sharedLegacySegments) {
