@@ -23,7 +23,8 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: "npm run build && npm exec vite -- --host 127.0.0.1 --port 4183",
+    // Serve only the compiled bundle. Unmocked requests cannot reach the Vite development proxy.
+    command: "npm run build && python3 -m http.server --bind 127.0.0.1 --directory dist 4183",
     port: 4183,
     reuseExistingServer: false,
   },

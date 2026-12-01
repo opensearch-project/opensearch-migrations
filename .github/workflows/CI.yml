@@ -318,8 +318,26 @@ jobs:
       - name: Type-check the workflow WebUI
         if: matrix.npm-project == './migrationConsole/web'
         run: npm run typecheck
+      - name: Lint the workflow WebUI
+        if: matrix.npm-project == './migrationConsole/web'
+        run: npm run lint
       - name: Run NPM tests
         run: npm run test
+      - name: Install Chromium for the workflow WebUI
+        if: matrix.npm-project == './migrationConsole/web'
+        run: npx playwright install --with-deps --only-shell chromium
+      - name: Run the workflow WebUI browser smoke tests
+        id: web-smoke
+        if: matrix.npm-project == './migrationConsole/web'
+        run: npm run test:smoke
+      - name: Upload failed WebUI browser test results
+        if: failure() && steps.web-smoke.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: workflow-web-smoke-results
+          path: migrationConsole/web/test-results/
+          retention-days: 7
+          if-no-files-found: ignore
       - name: Run orchestration CRD integration tests
         if: matrix.npm-project == './orchestrationSpecs'
         run: npm run test:integ:crds

@@ -24,6 +24,7 @@
     "test:watch": "vitest",
     "pretest:e2e": "npm run ensure:api",
     "test:e2e": "playwright test",
+    "test:smoke": "playwright test --project=desktop --grep @smoke",
     "pretypecheck": "npm run ensure:api",
     "typecheck": "tsc --build"
   },

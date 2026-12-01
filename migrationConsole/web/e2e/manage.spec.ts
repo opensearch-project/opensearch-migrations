@@ -531,7 +531,7 @@ async function mockManageApi(page: Page) {
 }
 
 
-test("keeps the deployment binding and staging draft when a localhost port is reused", async ({ page }) => {
+test("keeps the deployment binding and staging draft when a localhost port is reused", { tag: "@smoke" }, async ({ page }) => {
   test.setTimeout(45_000);
   const api = await mockManageApi(page);
   api.makeCaptureSource();
@@ -578,7 +578,7 @@ test("keeps the deployment binding and staging draft when a localhost port is re
   await expect(endpoint).toHaveValue("https://partially-typed-staging");
 });
 
-test("a Save sent before reconnect carries the old deployment ID", async ({ page }) => {
+test("a Save sent before reconnect carries the old deployment ID", { tag: "@smoke" }, async ({ page }) => {
   const api = await mockManageApi(page);
   api.makeCaptureSource();
   await page.goto("/");

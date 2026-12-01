@@ -109,6 +109,25 @@ workflow manage --web \
 
 The image's staged application does not need `--web-static-dir`.
 
+### Run the WebUI pull-request checks
+
+From `migrationConsole/web`, with the frontend and console-link dependencies
+installed, run:
+
+```sh
+npm run typecheck
+npm run lint
+npm test
+npx playwright install --with-deps --only-shell chromium
+npm run test:smoke
+```
+
+The smoke tests open the compiled application in Chromium with fixture API
+responses. They exercise reconnecting a tab to a different deployment and saving
+before the tab detects the switch. Use `npm run test:e2e` for the full browser
+suite. A failed CI smoke run attaches `workflow-web-smoke-results`; open a
+downloaded retry trace with `npx playwright show-trace path/to/trace.zip`.
+
 ## Module map
 
 Where behavior lives in `src/`. Architecture background:
