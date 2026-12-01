@@ -2140,51 +2140,45 @@ function validateCollectionRouting(
             });
         }
     }
-    const entries = Object.entries(mc.perSnapshotConfig ?? {}).flatMap(([snapName, migrations]) =>
-        migrations.map((migration, j) => ({
-            migration,
-            entryPath: ['snapshotMigrationConfigs', i, 'perSnapshotConfig', snapName, j],
-            entryName: `perSnapshotConfig['${snapName}'][${j}]`,
-        })));
-    if (mc.backfill) {
-        entries.push({
-            migration: mc.backfill,
-            entryPath: ['snapshotMigrationConfigs', i, 'backfill'],
-            entryName: "backfill",
-        });
-    }
-    for (const {migration, entryPath, entryName} of entries) {
-        const staticRoutes = migration.staticCollectionRouting;
-        const regexRoutes = migration.regexCollectionRouting;
-        const hasRoutingField = staticRoutes !== undefined || regexRoutes !== undefined;
-        const routeCount = (staticRoutes?.length ?? 0) + (regexRoutes?.length ?? 0);
-        if (routed && routeCount === 0) {
-            ctx.addIssue({
-                code: z.ZodIssueCode.custom,
-                message: `Target '${mc.toTarget}' is collectionRouted, so ${entryName} needs at least one ` +
-                    `staticCollectionRouting or regexCollectionRouting entry.`,
-                path: [...entryPath, 'staticCollectionRouting']
-            });
-        } else if (!routed && hasRoutingField) {
-            ctx.addIssue({
-                code: z.ZodIssueCode.custom,
-                message: `${entryName} sets collection routing, but target '${mc.toTarget}' is not collectionRouted.`,
-                path: [...entryPath, staticRoutes !== undefined ? 'staticCollectionRouting' : 'regexCollectionRouting']
-            });
-        }
-        const seen = new Set<string>();
-        (staticRoutes ?? []).forEach((route, k) => {
-            if (seen.has(route.sourceIndex)) {
+    const perSnapshotConfig: z.infer<typeof PER_SNAPSHOT_MIGRATION_CONFIG_RECORD> =
+        mc.backfill ? {backfill: [mc.backfill]} : mc.perSnapshotConfig ?? {};
+    for (const [snapName, migrations] of Object.entries(perSnapshotConfig)) {
+        migrations.forEach((migration, j) => {
+            const entryPath = mc.backfill ? ['snapshotMigrationConfigs', i, 'backfill']
+                : ['snapshotMigrationConfigs', i, 'perSnapshotConfig', snapName, j];
+            const entryName = mc.backfill ? "backfill" : `perSnapshotConfig['${snapName}'][${j}]`;
+            const staticRoutes = migration.staticCollectionRouting;
+            const regexRoutes = migration.regexCollectionRouting;
+            const hasRoutingField = staticRoutes !== undefined || regexRoutes !== undefined;
+            const routeCount = (staticRoutes?.length ?? 0) + (regexRoutes?.length ?? 0);
+            if (routed && routeCount === 0) {
                 ctx.addIssue({
                     code: z.ZodIssueCode.custom,
-                    message: `staticCollectionRouting lists source index '${route.sourceIndex}' more than once.`,
-                    path: [...entryPath, 'staticCollectionRouting', k, 'sourceIndex']
+                    message: `Target '${mc.toTarget}' is collectionRouted, so ${entryName} needs at least one ` +
+                        `staticCollectionRouting or regexCollectionRouting entry.`,
+                    path: [...entryPath, 'staticCollectionRouting']
+                });
+            } else if (!routed && hasRoutingField) {
+                ctx.addIssue({
+                    code: z.ZodIssueCode.custom,
+                    message: `${entryName} sets collection routing, but target '${mc.toTarget}' is not collectionRouted.`,
+                    path: [...entryPath, staticRoutes !== undefined ? 'staticCollectionRouting' : 'regexCollectionRouting']
                 });
             }
-            seen.add(route.sourceIndex);
+            const seen = new Set<string>();
+            (staticRoutes ?? []).forEach((route, k) => {
+                if (seen.has(route.sourceIndex)) {
+                    ctx.addIssue({
+                        code: z.ZodIssueCode.custom,
+                        message: `staticCollectionRouting lists source index '${route.sourceIndex}' more than once.`,
+                        path: [...entryPath, 'staticCollectionRouting', k, 'sourceIndex']
+                    });
+                }
+                seen.add(route.sourceIndex);
+            });
+            (regexRoutes ?? []).forEach((route, k) =>
+                validateRegexRoute(route, [...entryPath, 'regexCollectionRouting', k], ctx));
         });
-        (regexRoutes ?? []).forEach((route, k) =>
-            validateRegexRoute(route, [...entryPath, 'regexCollectionRouting', k], ctx));
     }
 }
 

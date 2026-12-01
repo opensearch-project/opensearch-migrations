@@ -485,7 +485,7 @@ export class MigrationInitializer {
             ));
         }
 
-        const migrationRunResource = {
+        items.push({
             apiVersion: CRD_API_VERSION,
             kind: 'MigrationRun',
             metadata: {
@@ -501,8 +501,7 @@ export class MigrationInitializer {
                 timestamp: migrationRun.timestamp.toISOString(),
                 resolvedConfig: resolvedMigrationResources,
             },
-        };
-        items.push(migrationRunResource);
+        });
         const resourcesByKey = new Map(
             resolvedMigrationResources.resources
                 .map(resource => [`${resource.kind}:${resource.name}`, resource])

@@ -11,11 +11,8 @@ function sequenceConfig() {
                 snapshotInfo: {
                     repos: {repo: {repoPathUri: "s3://snapshots/sequence", awsRegion: "us-east-1"}},
                     // Deliberately different from sequence order.
-                    snapshots: {
-                        third: {repoName: "repo", config: {createSnapshotConfig: {}}},
-                        first: {repoName: "repo", config: {createSnapshotConfig: {}}},
-                        second: {repoName: "repo", config: {createSnapshotConfig: {}}},
-                    },
+                    snapshots: Object.fromEntries(["third", "first", "second"].map(name =>
+                        [name, {repoName: "repo", config: {createSnapshotConfig: {}}}])),
                 },
             },
         },
@@ -24,17 +21,11 @@ function sequenceConfig() {
             fromSource: "source",
             toTarget: "target",
             snapshotSequence: ["first", "second", "third"],
-            perSnapshotConfig: {
-                first: [{metadataMigrationConfig: {}, documentBackfillConfig: {
+            perSnapshotConfig: Object.fromEntries(["first", "second", "third"].map(name => [name, [{
+                metadataMigrationConfig: {}, documentBackfillConfig: {
                     skipApproval: false, failedDocumentStream: {type: "disabled"},
-                }}],
-                second: [{metadataMigrationConfig: {}, documentBackfillConfig: {
-                    skipApproval: false, failedDocumentStream: {type: "disabled"},
-                }}],
-                third: [{metadataMigrationConfig: {}, documentBackfillConfig: {
-                    skipApproval: false, failedDocumentStream: {type: "disabled"},
-                }}],
-            },
+                },
+            }]])),
         }],
     };
 }

@@ -65,38 +65,6 @@ describe("declarative repeated backfills", () => {
         expect(more.snapshots[0].createSnapshotConfig[0]).toEqual(once.snapshots[0].createSnapshotConfig[0]);
     });
 
-    it("resolves the shared failed-document destination for every round", async () => {
-        const config = policyConfig();
-        const migration = config.snapshotMigrationConfigs[0];
-        const materialized = await rounds({
-            ...config,
-            snapshotMigrationConfigs: [{
-                ...migration,
-                backfill: {
-                    ...migration.backfill,
-                    documentBackfillConfig: {
-                        ...migration.backfill.documentBackfillConfig,
-                        failedDocumentStream: {
-                            type: "s3",
-                            bucket: "migration-failures",
-                            prefix: "repeated-backfill/",
-                        },
-                    },
-                },
-            }],
-        });
-        for (const {config} of materialized) {
-            const migration = config.snapshotMigrations[0];
-            expect(migration.documentBackfillConfig).toMatchObject({
-                disableFailedDocumentStream: false,
-                failedDocumentStreamS3Bucket: "migration-failures",
-                failedDocumentStreamS3Prefix: "repeated-backfill/",
-                failedDocumentStreamS3Region: "us-east-1",
-            });
-            expect(migration.documentBackfillConfig).not.toHaveProperty("failedDocumentStream");
-        }
-    });
-
     it.each([undefined, {}])("requires an explicit failed-document choice for repeated backfills: %p", async options => {
         const config = policyConfig();
         const migration = config.snapshotMigrationConfigs[0];
@@ -107,33 +75,6 @@ describe("declarative repeated backfills", () => {
                 backfill: {...migration.backfill, documentBackfillConfig: options},
             }],
         })).rejects.toThrow(/documentBackfillConfig/);
-    });
-
-    it("preserves shared collection routing through every generated metadata and document phase", async () => {
-        const config = policyConfig();
-        const routing = {
-            staticCollectionRouting: [{sourceIndex: "orders", collection: "orders-search"}],
-            regexCollectionRouting: [{sourceIndex: "(.+)-archive", collection: "$1-search"}],
-        };
-        const materialized = await rounds({
-            ...config,
-            targetClusters: {target: {
-                endpoint: "https://123456789012.aoss.us-east-1.on.aws",
-                collectionRouted: true,
-                authConfig: {sigv4: {region: "us-east-1", service: "aoss"}},
-            }},
-            snapshotMigrationConfigs: [{
-                ...config.snapshotMigrationConfigs[0],
-                backfill: {...config.snapshotMigrationConfigs[0].backfill, ...routing},
-            }],
-        });
-        for (const {config} of materialized) {
-            const migration = config.snapshotMigrations[0];
-            expect(JSON.parse(migration.documentBackfillConfig!.collectionRouting!)).toEqual(routing);
-            if (migration.metadataMigrationConfig) {
-                expect(JSON.parse(migration.metadataMigrationConfig.collectionRouting!)).toEqual(routing);
-            }
-        }
     });
 
     it("validates collection routing on the reusable backfill configuration", async () => {
@@ -268,24 +209,6 @@ describe("repeated backfill initialization", () => {
             .toEqual(Object.fromEntries(keys.map(key => [key, "1"])));
     });
 
-    it("writes generated semaphore keys when only the transformed configuration is supplied", async () => {
-        const workflows = await new MigrationConfigTransformer().processFromObject(policyConfig(4));
-        const outputDir = await fs.mkdtemp(join(tmpdir(), "backfill-initializer-"));
-        try {
-            await new MigrationInitializer().generateOutputFiles(
-                workflows, outputDir, null, "policy-test", runOptions,
-            );
-            const resourceDir = join(outputDir, "resources");
-            const file = (await fs.readdir(resourceDir))
-                .find(name => name.endsWith("-configmap-concurrency-config.yaml"));
-            expect(file).toBeDefined();
-            const configMap = parse(await fs.readFile(join(resourceDir, file!), "utf8"));
-            expect(configMap.data).toEqual({"snapshot-legacy-source": "1"});
-        } finally {
-            await fs.rm(outputDir, {recursive: true, force: true});
-        }
-    });
-
     it("keeps submission size and resource count independent of the repeat budget", async () => {
         const initializer = new MigrationInitializer();
         const small = await initializer.generateMigrationBundle(policyConfig(2), "policy-test", runOptions);
@@ -312,6 +235,8 @@ describe("repeated backfill initialization", () => {
             expect(manifests.filter(resource => resource.kind === "DataSnapshot").map(resource => resource.metadata.name))
                 .toEqual(["source-backfill-1000"]);
             expect(manifests.filter(resource => resource.kind === "SnapshotMigration")).toHaveLength(1);
+            expect(manifests.find(resource => resource.kind === "ConfigMap").data)
+                .toEqual({"snapshot-legacy-source": "1"});
             const handler = await fs.readFile(join(outputDir, "handleK8sResources.sh"), "utf8");
             expect(handler).not.toContain("kubectl delete");
             expect(handler).toContain("AlreadyExists");
@@ -374,9 +299,17 @@ describe("lazy round compatibility", () => {
             expect(Object.keys(values).sort()).toEqual(Object.keys(shape).sort());
         }
         const base = policyConfig();
-        const options = {metadataMigrationConfig: metadata, documentBackfillConfig: documents};
+        const routing = {
+            staticCollectionRouting: [{sourceIndex: "orders", collection: "orders-search"}],
+            regexCollectionRouting: [{sourceIndex: "(.+)-archive", collection: "$1-search"}],
+        };
+        const options = {metadataMigrationConfig: metadata, documentBackfillConfig: documents, ...routing};
         const repeated = {
             ...base, skipApprovals: false,
+            targetClusters: {target: {
+                endpoint: "https://123456789012.aoss.us-east-1.on.aws", collectionRouted: true,
+                authConfig: {sigv4: {region: "us-east-1", service: "aoss"}},
+            }},
             snapshotMigrationConfigs: [{
                 ...base.snapshotMigrationConfigs[0],
                 backfill: {...base.snapshotMigrationConfigs[0].backfill,
@@ -405,6 +338,14 @@ describe("lazy round compatibility", () => {
             expect(config).toEqual(expected);
             expect(buildResolvedMigrationResources(config, "compatibility"))
                 .toEqual(buildResolvedMigrationResources(expected, "compatibility"));
+            const migration = config.snapshotMigrations[0];
+            expect(migration.documentBackfillConfig).toMatchObject({
+                disableFailedDocumentStream: false, failedDocumentStreamS3Bucket: "failures",
+                failedDocumentStreamS3Prefix: "rounds/", failedDocumentStreamS3Region: "us-east-1",
+            });
+            expect(migration.documentBackfillConfig).not.toHaveProperty("failedDocumentStream");
+            expect(JSON.parse(migration.documentBackfillConfig!.collectionRouting!)).toEqual(routing);
+            expect(JSON.parse(migration.metadataMigrationConfig!.collectionRouting!)).toEqual(routing);
         }
     });
 

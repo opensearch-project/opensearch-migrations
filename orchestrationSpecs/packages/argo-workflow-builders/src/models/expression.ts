@@ -670,12 +670,12 @@ class ExprBuilder {
     }
 
     add<
-        L extends BaseExpression<number, CL>,
-        R extends BaseExpression<number, CR>,
+        L extends BaseExpression<boolean, CL>,
+        R extends BaseExpression<boolean, CR>,
         CL extends ExpressionType = ExprC<L>,
         CR extends ExpressionType = ExprC<R>,
     >(l: L, r: R) {
-        return new InfixExpression<number, CL, CR>("+", l, r, typeToken<number>());
+        return new InfixExpression("+", l, r);
     }
 
     subtract<

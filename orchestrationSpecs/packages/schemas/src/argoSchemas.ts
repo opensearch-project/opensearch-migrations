@@ -431,15 +431,11 @@ export const SNAPSHOT_REPO_CONFIG = z.object({
     repoConfig: DENORMALIZED_REPO_CONFIG
 });
 
-export const SNAPSHOT_DELTA_CONFIG = z.object({
-    previousSnapshotNameResolution: SNAPSHOT_NAME_RESOLUTION,
-});
-
 export const SNAPSHOT_MIGRATION_CONFIG = z.object({
     label: z.string(), // from the record of the user config
     migrationLabel: z.string(),
     snapshotNameResolution: SNAPSHOT_NAME_RESOLUTION,
-    delta: SNAPSHOT_DELTA_CONFIG.optional(),
+    delta: z.object({previousSnapshotNameResolution: SNAPSHOT_NAME_RESOLUTION}).optional(),
     sequenceName: z.string().optional(),
     previousMigrationResourceName: z.string().optional(),
     snapshotConfigChecksum: z.string(),
@@ -576,23 +572,20 @@ function makeResourceUidOptional<
     });
 }
 
-// References index the canonical config arrays, whose objects are enriched with CR UIDs
-// before submission. The plan never copies those objects or invents resource identities.
-export const SNAPSHOT_CREATION_REFERENCE = z.object({
-    sourceIndex: z.number().int().nonnegative(),
-    snapshotIndex: z.number().int().nonnegative(),
-});
-export const SNAPSHOT_SEQUENCE_STEP = z.object({
-    snapshotCreation: SNAPSHOT_CREATION_REFERENCE.optional(),
-    migrationIndex: z.number().int().nonnegative(),
-});
 export const RESOLVED_BACKFILL_REPEAT_POLICY = z.object({
     maxRuns: z.number().int().min(1),
     snapshotLagTargetSeconds: z.number().int().positive().optional(),
 });
 export const SNAPSHOT_SEQUENCE_PLAN = z.object({
     name: z.string(),
-    steps: z.array(SNAPSHOT_SEQUENCE_STEP).min(1),
+    // Index the canonical config arrays, which the initializer enriches with CR UIDs.
+    steps: z.array(z.object({
+        snapshotCreation: z.object({
+            sourceIndex: z.number().int().nonnegative(),
+            snapshotIndex: z.number().int().nonnegative(),
+        }).optional(),
+        migrationIndex: z.number().int().nonnegative(),
+    })).min(1),
     repeat: RESOLVED_BACKFILL_REPEAT_POLICY.optional(),
     materializationConfig: z.string().optional(),
     replayIndices: z.array(z.number().int().nonnegative()).optional(),
