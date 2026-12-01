@@ -11,7 +11,7 @@ from console_link.models.cluster import HttpMethod
 
 from ..common_utils import execute_api_call
 from .cdc_base import make_proxy_cluster, wait_for_proxy_ready, wait_for_replayer_consuming
-from .continuous_backfill_tests import Test0090SuccessiveSnapshotBackfills as _SnapshotBackfill
+from .continuous_backfill_tests import _SnapshotBackfill
 from .ma_argo_test_base import MATestBase
 
 logger = logging.getLogger(__name__)
@@ -87,10 +87,17 @@ class _ChildWorkflowTest(_SnapshotBackfill):
             self._wait(self._finished, "completed migration")
 
     def cleanup(self):
-        if not self.keep_workflows:
-            self._command("kubectl", "delete", "workflow", PARENT, "--ignore-not-found")
+        super().cleanup()
         if self.setup_template:
             self._command("kubectl", "delete", "workflowtemplate", self.setup_template, "--ignore-not-found")
+
+
+class Test0090SuccessiveSnapshotBackfills(_ChildWorkflowTest):
+    SNAPSHOTS = _SnapshotBackfill.SNAPSHOTS
+
+    def workflow_perform_migrations(self, timeout_seconds=3600):
+        self._submit(self._config())
+        self._run_snapshot_rounds(PARENT, timeout_seconds)
 
 
 class Test0093SuccessiveBackfillFeatureInterplay(_ChildWorkflowTest):
@@ -184,6 +191,8 @@ class Test0093SuccessiveBackfillFeatureInterplay(_ChildWorkflowTest):
         self._cli("approve", "step", f"documentbackfill.{BASELINE}")
         self._wait(self._finished, "early stop")
         self._assert_repeat_decision(1, "lagTargetMet")
+        snapshots = execute_api_call(self.source_cluster, f"/_snapshot/{self.repo_name}/_all").json()["snapshots"]
+        assert len(snapshots) == 1, snapshots
         assert self._marker()["action"] == "stop"
         assert not self._children()
         wait_for_replayer_consuming(self.argo_service.namespace, workflow_name=PARENT)

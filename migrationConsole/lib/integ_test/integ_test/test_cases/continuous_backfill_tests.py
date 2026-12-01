@@ -1,4 +1,4 @@
-"""Successive snapshot backfills through the production workflow on EKS."""
+"""Real-data fixtures for successive snapshot backfills."""
 import json
 import logging
 import subprocess
@@ -14,7 +14,7 @@ from .ma_argo_test_base import MATestBase, MATestUserArguments
 logger = logging.getLogger(__name__)
 
 
-class Test0090SuccessiveSnapshotBackfills(MATestBase):
+class _SnapshotBackfill(MATestBase):
     """Baseline, document changes, segment merges, and a no-op delta in one workflow.
 
     Approval gates make source mutations deterministic: the next snapshot must not
@@ -59,7 +59,7 @@ class Test0090SuccessiveSnapshotBackfills(MATestBase):
 
     def import_existing_clusters(self):
         super().import_existing_clusters()
-        assert self.imported_clusters, "Test0090 requires --reuse_clusters and provisioned EKS test clusters"
+        assert self.imported_clusters, "This test requires --reuse_clusters and provisioned EKS test clusters"
 
     @staticmethod
     def _cluster_config(config: dict, source: bool) -> dict:
@@ -203,12 +203,13 @@ class Test0090SuccessiveSnapshotBackfills(MATestBase):
         assert snapshot["status"]["snapshotName"] == f"source1_backfill-{run}_{snapshot['metadata']['uid']}"
         logger.info("Verified backfill repeat decision: %s", json.dumps(decision, sort_keys=True))
 
-    def _wait_for_gate(self, snapshot: str, timeout_seconds: int):
+    def _wait_for_gate(self, snapshot: str, timeout_seconds: int, workflow_name=None):
+        workflow_name = workflow_name or self.workflow_name
         deadline = time.monotonic() + timeout_seconds
-        watcher = self.argo_service.parked_gate_watcher_for(self.workflow_name)
+        watcher = self.argo_service.parked_gate_watcher_for(workflow_name)
         while time.monotonic() < deadline:
             watcher.check()
-            status = self.argo_service.get_workflow_status(self.workflow_name).value
+            status = self.argo_service.get_workflow_status(workflow_name).value
             assert status.get("phase") not in ("Failed", "Error", "Succeeded"), status
             gates = json.loads(self._cli("approve", "step", "--list", "--output", "json"))
             if any(g["name"] == self._gate_name(snapshot) and g["status"] == "waiting" for g in gates):
@@ -216,9 +217,9 @@ class Test0090SuccessiveSnapshotBackfills(MATestBase):
             time.sleep(5)
         raise TimeoutError(f"Backfill for {snapshot} did not reach its approval gate")
 
-    def workflow_perform_migrations(self, timeout_seconds: int = 3600):
+    def _run_snapshot_rounds(self, workflow_name: str, timeout_seconds: int):
         for round_number, snapshot in enumerate(self.SNAPSHOTS):
-            self._wait_for_gate(snapshot, timeout_seconds)
+            self._wait_for_gate(snapshot, timeout_seconds, workflow_name)
             versions = self._verify_current_round()
             snapshots = execute_api_call(self.source_cluster, f"/_snapshot/{self.repo_name}/_all").json()
             assert len(snapshots["snapshots"]) == round_number + 1, snapshots
@@ -263,7 +264,7 @@ class Test0090SuccessiveSnapshotBackfills(MATestBase):
                 assert versions == self.versions_before_noop, "An unchanged snapshot rewrote target documents"
             logger.info("Verified successive snapshot round %s", snapshot)
             self._cli("approve", "step", self._gate_name(snapshot))
-        self.argo_service.wait_for_ending_phase(self.workflow_name, timeout_seconds=900)
+        self.argo_service.wait_for_ending_phase(workflow_name, timeout_seconds=900)
         self._assert_repeat_decision(self.MAX_RUNS, "runLimitReached")
 
     def verify_clusters(self):
@@ -271,28 +272,11 @@ class Test0090SuccessiveSnapshotBackfills(MATestBase):
 
     def cleanup(self):
         if not self.keep_workflows:
-            self.argo_service.delete_workflow(workflow_name="migration-workflow")
+            self._command("kubectl", "delete", "workflow", "migration-workflow",
+                          "--namespace", self.argo_service.namespace, "--ignore-not-found")
 
 
-class Test0091BackfillStopsAtLagTarget(Test0090SuccessiveSnapshotBackfills):
-    """A reachable lag target stops before creating unused planned snapshots."""
-
-    SNAPSHOTS = ("initial",)
-    MAX_RUNS = 3
-    SNAPSHOT_LAG = "1d"
-
-    def workflow_perform_migrations(self, timeout_seconds: int = 3600):
-        self._wait_for_gate("initial", timeout_seconds)
-        self._verify_current_round()
-        self._cli("approve", "step", self._gate_name("initial"))
-        self.argo_service.wait_for_ending_phase(self.workflow_name, timeout_seconds=900)
-        self._assert_repeat_decision(1, "lagTargetMet")
-        snapshots = execute_api_call(self.source_cluster, f"/_snapshot/{self.repo_name}/_all").json()["snapshots"]
-        assert len(snapshots) == 1, snapshots
-        logger.info("Verified lag target stopped the policy after one of three allowed backfills")
-
-
-class Test0092BackfillReportsUnmetLagTarget(Test0090SuccessiveSnapshotBackfills):
+class Test0092BackfillReportsUnmetLagTarget(_SnapshotBackfill):
     """Hitting the run budget must not report that an unmet lag target succeeded."""
 
     SNAPSHOTS = ("initial", "updated")

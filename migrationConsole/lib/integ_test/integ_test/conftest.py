@@ -21,7 +21,8 @@
 #   0080-0089  Load tests (k6 traffic driven through the capture proxy). These need the
 #              standalone k6LoadTest chart, which the test runner installs when one of
 #              these IDs is selected. Explicit-selection only.
-#   0090-0092  Successive snapshot backfills on EKS. Explicit-selection only.
+#   0090       Successive snapshot data correctness on kind or EKS.
+#   0092       Unmet backfill lag target on EKS. Explicit-selection only.
 #   0093-0094  Child workflow recovery and bounded repeat growth on kind.
 #   0095       1000-round no-op variant. Explicit nightly/manual selection only.
 #
