@@ -1,6 +1,7 @@
 import asyncio
 import json
 import threading
+from dataclasses import replace
 from datetime import datetime, timezone
 from unittest.mock import Mock
 from fastapi.testclient import TestClient as _FastApiTestClient
@@ -89,7 +90,8 @@ DEPLOYMENT = DeploymentV1(id="prod-installation", cluster="production", namespac
 
 
 def create_app(**kwargs):
-    return create_web_app(deployment=DEPLOYMENT, **kwargs)
+    settings = kwargs.pop("settings", WebAppSettings())
+    return create_web_app(settings=replace(settings, deployment=DEPLOYMENT), **kwargs)
 
 
 def TestClient(app, **kwargs):

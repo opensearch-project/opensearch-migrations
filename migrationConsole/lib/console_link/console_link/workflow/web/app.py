@@ -108,6 +108,7 @@ class WebAppSettings:
     external_logs_url: Optional[str] = None
     config_schema_path: Optional[Path] = None
     allowed_hosts: Tuple[str, ...] = LOOPBACK_HOSTS
+    deployment: Optional[DeploymentV1] = None
 
 
 @dataclass(frozen=True)
@@ -131,7 +132,7 @@ def _timeout_response(_request: Request, error: Exception) -> JSONResponse:
 
 def _retries_exhausted_response(
     request: Request,
-    error: Exception,
+    error: urllib3.exceptions.MaxRetryError,
 ) -> JSONResponse:
     if is_timeout(error):
         return _timeout_response(request, error)
@@ -152,10 +153,10 @@ def create_app(
     logs: Optional[Any] = None,
     runtime_services: Optional[WebRuntimeServices] = None,
     settings: Optional[WebAppSettings] = None,
-    deployment: Optional[DeploymentV1] = None,
 ) -> FastAPI:
     resolved_settings = settings or WebAppSettings()
     resolved_runtime_services = runtime_services or WebRuntimeServices()
+    deployment = resolved_settings.deployment
     workflow_name = resolved_settings.workflow_name
     external_logs_url = resolved_settings.external_logs_url
     runtime_status = resolved_runtime_services.runtime_status
@@ -181,7 +182,7 @@ def create_app(
             if logs is not None and hasattr(logs, "shutdown"):
                 logs.shutdown()
 
-    async def check_deployment(
+    def check_deployment(
         request: Request,
         expected: Annotated[Optional[str], Header(
             alias="X-Workflow-Deployment",

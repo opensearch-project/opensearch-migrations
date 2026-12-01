@@ -88,7 +88,7 @@ describe("cluster curl dock", () => {
             ...sourceCluster, id: "legacy", method, path: "/custom", autoRefresh: true,
           }],
         });
-        window.history.replaceState(null, "", url);
+        globalThis.history.replaceState(null, "", url);
         hydrateRuntimeDashboardFromHash();
         renderDock(null, true);
         expect(screen.getByRole("status")).toHaveTextContent(`${method} /custom`);
@@ -103,7 +103,7 @@ describe("cluster curl dock", () => {
         server.events.removeListener("request:start", run);
         focusManager.setFocused(undefined);
         vi.useRealTimers();
-        window.history.replaceState(null, "", "/");
+        globalThis.history.replaceState(null, "", "/");
       }
     },
   );

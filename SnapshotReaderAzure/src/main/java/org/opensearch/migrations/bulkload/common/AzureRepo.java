@@ -27,6 +27,7 @@ import static org.opensearch.migrations.bulkload.common.RepositoryAccessCheckRes
 
 @Slf4j
 public class AzureRepo implements SourceRepo {
+    private static final String REPOSITORY_TYPE = "azure";
     private static final String READ_OBJECT_STAGE = "read-object";
     private static final String READ_OBJECT_LABEL = "Read repository object";
 
@@ -295,7 +296,7 @@ public class AzureRepo implements SourceRepo {
             ));
             return new RepositoryAccessCheckResult(
                 RepositoryAccessCheckResult.Status.FAILED,
-                "azure",
+                REPOSITORY_TYPE,
                 azureRepoUri.uri,
                 "Unable to list the configured Azure repository prefix.",
                 List.copyOf(stages)
@@ -317,7 +318,7 @@ public class AzureRepo implements SourceRepo {
             ));
             return new RepositoryAccessCheckResult(
                 RepositoryAccessCheckResult.Status.PARTIALLY_VERIFIED,
-                "azure",
+                REPOSITORY_TYPE,
                 azureRepoUri.uri,
                 "The Azure repository prefix is accessible, but object read access could not yet be verified.",
                 List.copyOf(stages)
@@ -333,7 +334,7 @@ public class AzureRepo implements SourceRepo {
             ));
             return new RepositoryAccessCheckResult(
                 RepositoryAccessCheckResult.Status.VALID,
-                "azure",
+                REPOSITORY_TYPE,
                 azureRepoUri.uri,
                 "The Azure repository prefix can be listed and its objects can be read.",
                 List.copyOf(stages)
@@ -342,7 +343,7 @@ public class AzureRepo implements SourceRepo {
             stages.add(failed(READ_OBJECT_STAGE, READ_OBJECT_LABEL, failureMessage(e)));
             return new RepositoryAccessCheckResult(
                 RepositoryAccessCheckResult.Status.FAILED,
-                "azure",
+                REPOSITORY_TYPE,
                 azureRepoUri.uri,
                 "The Azure repository prefix is accessible, but an object could not be read.",
                 List.copyOf(stages)

@@ -1102,7 +1102,7 @@ export function ConfigEditor({
   const rowAncestors = useMemo(() => {
     const stack: EditRow[] = [];
     return rows.map((row) => {
-      while (stack.length && stack[stack.length - 1].depth >= row.depth) stack.pop();
+      while (stack.length && stack.at(-1)!.depth >= row.depth) stack.pop();
       const ancestors = [...stack];
       stack.push(row);
       return ancestors;
@@ -1337,7 +1337,7 @@ export function ConfigEditor({
   const revert = async () => {
     if (draftBaseStale && !remote.data) return false;
     if ((hasLocalEdits || readBrowserDraft(queryClient)?.dirty || titleRenaming)
-      && !window.confirm("Discard your unsaved changes and reload the saved configuration?")) return false;
+      && !globalThis.confirm("Discard your unsaved changes and reload the saved configuration?")) return false;
     setActionPending(true);
     try {
       await waitForPendingCommit();
@@ -1893,8 +1893,8 @@ export function ConfigEditor({
             Reload the saved version before saving or submitting.
             {remote.data ? (
               <ul aria-label="Changes saved elsewhere" className="saved-field-changes">
-                {remoteChanges.length ? remoteChanges.map((change, index) =>
-                  <li key={index}>{change}</li>) : <li>No field values changed.</li>}
+                {remoteChanges.length ? remoteChanges.map(({ path, label }) =>
+                  <li key={path}>{label}</li>) : <li>No field values changed.</li>}
               </ul>
             ) : remote.isError ? (
               <button type="button" onClick={() => void remote.refetch()}>Retry loading changes</button>

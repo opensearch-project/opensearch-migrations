@@ -22,6 +22,7 @@ from ..timeouts import (
 logger = logging.getLogger(__name__)
 PROCESS_GROUP_TERMINATE_GRACE_SECONDS = 2
 SAMPLE_CONFIG_PATH_ENV = "MIGRATION_SAMPLE_CONFIG_PATH"
+WORKFLOW_SUBMIT_LABEL = "Workflow submit script"
 MINIMUM_NODEJS_VERSION = (22, 14, 0)
 
 
@@ -394,11 +395,11 @@ class ScriptRunner:
 
             result = _run_process(
                 [str(script_path), temp_file_path] + submit_args,
-                **self._submission_run_options(check=True, label="Workflow submit script"),
+                **self._submission_run_options(check=True, label=WORKFLOW_SUBMIT_LABEL),
             )
             return self._submission_result(result)
         except subprocess.CalledProcessError as e:
-            raise RuntimeError(_format_subprocess_failure("Workflow submit script", e)) from e
+            raise RuntimeError(_format_subprocess_failure(WORKFLOW_SUBMIT_LABEL, e)) from e
 
         finally:
             # Clean up temporary file
@@ -511,14 +512,14 @@ class ScriptRunner:
                 ],
                 **self._submission_run_options(
                     check=True,
-                    label="Workflow submit script",
+                    label=WORKFLOW_SUBMIT_LABEL,
                 ),
             )
             return self._submission_result(result)
         except subprocess.CalledProcessError as error:
             raise RuntimeError(
                 _format_subprocess_failure(
-                    "Workflow submit script",
+                    WORKFLOW_SUBMIT_LABEL,
                     error,
                 )
             ) from error

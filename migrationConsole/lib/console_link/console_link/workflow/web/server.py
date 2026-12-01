@@ -180,7 +180,6 @@ def run_server(
             config_service,
         )
         app = create_app(
-            deployment=deployment_identity(k8s, namespace),
             static_dir=static_dir,
             coordinator=coordinator,
             external_resources=ExternalResourceService(config_service),
@@ -217,6 +216,7 @@ def run_server(
                 ),
             ),
             settings=WebAppSettings(
+                deployment=deployment_identity(k8s, namespace),
                 workflow_name=workflow_name,
                 external_logs_url=cloudwatch_log_group_url(
                     os.environ.get("WORKFLOW_CLOUDWATCH_REGION"),

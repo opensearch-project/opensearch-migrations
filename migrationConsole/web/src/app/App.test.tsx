@@ -398,7 +398,8 @@ function addSourceDefinitionCollection(
     collectionName,
   ];
   const groupId = `definition-group:${collectionTargetId}`;
-  (snapshotInfo.children ??= []).push({
+  snapshotInfo.children ??= [];
+  snapshotInfo.children.push({
     id: collectionTargetId,
     path: collectionPath,
     label: groupLabel,
@@ -4649,7 +4650,7 @@ test("guards browser back navigation before leaving workflow manage", async () =
   renderApp();
   await screen.findByRole("tree", { name: "Workflow resources" });
 
-  fireEvent.popState(window);
+  act(() => { globalThis.dispatchEvent(new PopStateEvent("popstate")); });
 
   await waitFor(() => expect(confirm).toHaveBeenCalledWith(
     "Leave Workflow Manage? Active operations will continue in the cluster.",
@@ -5344,7 +5345,7 @@ test.each(["before", "during"])("keeps typing begun %s a remote fetch and compar
   expect(screen.getByRole("button", { name: "Save configuration" })).toBeDisabled();
 
   const reload = screen.getByRole("button", { name: "Reload saved version" });
-  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+  const confirm = vi.spyOn(globalThis, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
   await userEvent.click(reload);
   expect(confirm).toHaveBeenCalledOnce();
   expect(screen.getByDisplayValue("https://partsource.example")).toBeInTheDocument();

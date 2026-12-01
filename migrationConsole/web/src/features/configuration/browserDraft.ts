@@ -51,10 +51,19 @@ function parseYaml(rawYaml: string): unknown {
   return parse(rawYaml) as unknown;
 }
 
+function savedFieldLabel(path: string[]): string {
+  const [group, name, ...fields] = path;
+  const cluster = { sourceClusters: "Source cluster", targetClusters: "Target cluster" };
+  const labels = name && (group === "sourceClusters" || group === "targetClusters")
+    ? [`${cluster[group]} ‘${name}’`, ...fields.map(humanizeFieldLabel)]
+    : path.map(humanizeFieldLabel);
+  return labels.join(" → ") || "Configuration";
+}
+
 // Compare the authored YAML. The form projection also contains generated defaults
 // and omits fields when a saved document needs raw repair.
-export function savedFieldChanges(baseYaml: string, remoteYaml: string): string[] {
-  const changes: string[] = [];
+export function savedFieldChanges(baseYaml: string, remoteYaml: string) {
+  const changes: { path: string; label: string }[] = [];
   function compare(before: unknown, after: unknown, path: string[]) {
     if (Object.is(before, after)) return;
     if (before && after && typeof before === "object" && typeof after === "object"
@@ -66,25 +75,21 @@ export function savedFieldChanges(baseYaml: string, remoteYaml: string): string[
       }
       return;
     }
-    const [group, name, ...fields] = path;
-    const cluster = { sourceClusters: "Source cluster", targetClusters: "Target cluster" };
-    const labels = name && (group === "sourceClusters" || group === "targetClusters")
-      ? [`${cluster[group]} ‘${name}’`, ...fields.map(humanizeFieldLabel)]
-      : path.map(humanizeFieldLabel);
-    const field = labels.join(" → ") || "Configuration";
+    const field = savedFieldLabel(path);
+    const key = JSON.stringify(path);
     if (before === undefined || after === undefined) {
       const value = before === undefined ? after : before;
       const detail = value !== null && typeof value === "object" ? "" : ` (${previousValueLabel(value)})`;
-      changes.push(`${field} ${before === undefined ? "added" : "removed"}${detail}`);
+      changes.push({ path: key, label: `${field} ${before === undefined ? "added" : "removed"}${detail}` });
     } else {
-      changes.push(`${field} changed from ${previousValueLabel(before)} to ${previousValueLabel(after)}`);
+      changes.push({ path: key, label: `${field} changed from ${previousValueLabel(before)} to ${previousValueLabel(after)}` });
     }
   }
   try {
     compare(parseYaml(baseYaml), parseYaml(remoteYaml), []);
     return changes;
   } catch {
-    return ["The saved YAML could not be compared field by field."];
+    return [{ path: "[]", label: "The saved YAML could not be compared field by field." }];
   }
 }
 

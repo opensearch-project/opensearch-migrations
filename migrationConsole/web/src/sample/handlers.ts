@@ -46,7 +46,7 @@ export function sampleHandlers(storage: Storage) {
         persistedRevision: document.persistedRevision,
         valid: validation.valid,
         validationMessages: validation.errors,
-        changes: changes().map((label) => ({ resourceLabel: "Configuration", label, path: label, kind: "field" })),
+        changes: changes().map(({ path, label }) => ({ resourceLabel: "Configuration", label, path, kind: "field" })),
       });
     }),
     http.post("*/api/v1/config/preflight", () => HttpResponse.json<AdmissionPreflight>({

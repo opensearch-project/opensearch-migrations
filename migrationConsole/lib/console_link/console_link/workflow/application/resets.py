@@ -167,27 +167,30 @@ class ResetService:
             self._order = self._order[:self._plan_limit]
         return public
 
+    def _validate_target(self, target: ResetTarget) -> None:
+        try:
+            version = self._version_loader(target.plural, target.name)
+        except ResetPlanStale:
+            raise
+        except Exception as error:
+            if is_timeout(error):
+                raise
+            raise ResetPlanStale(
+                f"{target.path} is no longer available; create a new plan."
+            ) from error
+        if (
+            str(version.get("uid") or "") != target.uid
+            or str(version.get("resourceVersion") or "")
+            != target.resource_version
+        ):
+            raise ResetPlanStale(
+                f"{target.path} changed after this reset plan was shown."
+            )
+
     def validate(self, token: str) -> ResetPlan:
         stored = self._stored(token)
         for target in stored.public.targets:
-            try:
-                version = self._version_loader(target.plural, target.name)
-            except ResetPlanStale:
-                raise
-            except Exception as error:
-                if is_timeout(error):
-                    raise
-                raise ResetPlanStale(
-                    f"{target.path} is no longer available; create a new plan."
-                ) from error
-            if (
-                str(version.get("uid") or "") != target.uid
-                or str(version.get("resourceVersion") or "")
-                != target.resource_version
-            ):
-                raise ResetPlanStale(
-                    f"{target.path} changed after this reset plan was shown."
-                )
+            self._validate_target(target)
         messages: list[str] = []
         exact = self._exact_resolver(
             [target.path for target in stored.public.targets],

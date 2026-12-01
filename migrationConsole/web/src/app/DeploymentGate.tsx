@@ -12,7 +12,7 @@ function label(target: Deployment) {
   return `${target.cluster} / ${target.namespace}`;
 }
 
-export function DeploymentGate({ children }: { children: ReactNode }) {
+export function DeploymentGate({ children }: { readonly children: ReactNode }) {
   const client = useQueryClient();
   const [expected, setExpected] = useState(rememberedDeployment);
   const [started, setStarted] = useState(false);
@@ -48,16 +48,16 @@ export function DeploymentGate({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const check = () => { void client.invalidateQueries({ queryKey: ["system-health"] }); };
-    window.addEventListener(DEPLOYMENT_CHECK, check);
-    return () => window.removeEventListener(DEPLOYMENT_CHECK, check);
+    globalThis.addEventListener(DEPLOYMENT_CHECK, check);
+    return () => globalThis.removeEventListener(DEPLOYMENT_CHECK, check);
   }, [client]);
 
   const checkpoint = useCallback(() => {
     if (started) parkDraft(readBrowserDraft(client));
   }, [started, client]);
   useEffect(() => {
-    window.addEventListener("pagehide", checkpoint);
-    return () => window.removeEventListener("pagehide", checkpoint);
+    globalThis.addEventListener("pagehide", checkpoint);
+    return () => globalThis.removeEventListener("pagehide", checkpoint);
   }, [checkpoint]);
 
   function switchDeployment(next: Deployment) {
@@ -71,16 +71,19 @@ export function DeploymentGate({ children }: { children: ReactNode }) {
 
   return (
     <>
-      {started && expected ? (
+      {started && expected && (
         <div className="deployment-session" hidden={mismatch}>
           <header className="deployment-target" title={expected.id}>{label(expected)}</header>
           <div className="deployment-view">{children}</div>
         </div>
-      ) : !mismatch ? (
-        <main className="shell-loading" role="status">
-          {health.isError ? "Waiting for a verified deployment. Reconnecting…" : "Connecting to the deployment…"}
+      )}
+      {!(started && expected) && !mismatch && (
+        <main className="shell-loading">
+          <output>
+            {health.isError ? "Waiting for a verified deployment. Reconnecting…" : "Connecting to the deployment…"}
+          </output>
         </main>
-      ) : null}
+      )}
       {mismatch && expected && target ? (
         <dialog aria-labelledby="deployment-change-title" className="confirmation-dialog deployment-change"
           onCancel={(event) => event.preventDefault()} ref={dialog}>

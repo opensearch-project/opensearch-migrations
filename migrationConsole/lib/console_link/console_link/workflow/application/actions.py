@@ -211,6 +211,18 @@ class ApprovalService:
             )
         return gate
 
+    def _load_review_gate(self, gate_name: str) -> Mapping[str, Any]:
+        try:
+            return self._gate_loader(gate_name)
+        except ApprovalUnavailable:
+            raise
+        except Exception as error:
+            if is_timeout(error):
+                raise
+            raise ApprovalUnavailable(
+                f"ApprovalGate {gate_name} is no longer available."
+            ) from error
+
     def review(
         self,
         target_id: str,
@@ -231,16 +243,7 @@ class ApprovalService:
             raise ApprovalUnavailable(
                 "The approval target does not identify an ApprovalGate."
             )
-        try:
-            gate = self._gate_loader(str(gate_name))
-        except ApprovalUnavailable:
-            raise
-        except Exception as error:
-            if is_timeout(error):
-                raise
-            raise ApprovalUnavailable(
-                f"ApprovalGate {gate_name} is no longer available."
-            ) from error
+        gate = self._load_review_gate(str(gate_name))
         metadata = gate.get("metadata") or {}
         gate_revision = str(metadata.get("resourceVersion") or "")
         if not gate_revision:

@@ -33,7 +33,7 @@ it("names removed and added settings without counting YAML formatting or key ord
   expect(savedFieldChanges(
     "targetClusters: {production: {allowInsecure: false, endpoint: old}}",
     "targetClusters:\n  production:\n    endpoint: old\n    version: OS 2.19\n",
-  )).toEqual([
+  ).map((change) => change.label)).toEqual([
     "Target cluster ‘production’ → Allow Insecure removed (false)",
     "Target cluster ‘production’ → Version added (OS 2.19)",
   ]);

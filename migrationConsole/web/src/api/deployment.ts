@@ -60,7 +60,7 @@ export async function deploymentFetch(request: Request) {
   const response = await globalThis.fetch(request, { cache: "no-store" });
   if (response.status === 409 && response.headers.has(DEPLOYMENT_HEADER)) {
     paused = true;
-    window.dispatchEvent(new Event(DEPLOYMENT_CHECK));
+    globalThis.dispatchEvent(new Event(DEPLOYMENT_CHECK));
   }
   return response;
 }

@@ -52,13 +52,13 @@ export function connectEventSource(
       attempts = 0;
       options.onStateChange?.("live");
       if (everOpened) {
-        if (url === "/api/v1/manage/events") window.dispatchEvent(new Event(DEPLOYMENT_CHECK));
+        if (url === "/api/v1/manage/events") globalThis.dispatchEvent(new Event(DEPLOYMENT_CHECK));
         options.onRecovered?.();
       }
       everOpened = true;
     };
     next.onerror = () => {
-      if (url === "/api/v1/manage/events") window.dispatchEvent(new Event(DEPLOYMENT_CHECK));
+      if (url === "/api/v1/manage/events") globalThis.dispatchEvent(new Event(DEPLOYMENT_CHECK));
       options.onStateChange?.("reconnecting");
       if (next.readyState === EVENT_SOURCE_CLOSED) {
         next.close();

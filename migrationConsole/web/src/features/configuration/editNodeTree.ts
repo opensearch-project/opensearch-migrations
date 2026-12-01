@@ -464,51 +464,36 @@ export function findParent(nodes: EditNode[], nodeId: string): EditNode | null {
   return null;
 }
 
+function yamlChild(node: ParsedNode | null, part: string) {
+  if (isMap(node)) {
+    const pair = node.items.find(({ key }) => isScalar(key) && String(key.value) === part);
+    if (!pair) return null;
+    return {
+      node: pair.value,
+      start: pair.key?.range?.[0] ?? pair.value?.range?.[0],
+      end: pair.value?.range?.[1] ?? pair.key?.range?.[1],
+    };
+  }
+  if (!isSeq(node)) return null;
+  const index = Number(part);
+  const item = Number.isInteger(index) ? node.items[index] : null;
+  return item ? { node: item, start: item.range?.[0], end: item.range?.[1] } : null;
+}
+
 export function yamlRangeForPath(
   rawYaml: string,
   path: string[] | undefined,
 ): { start: number; end: number } | null {
   if (!path?.length) return null;
-  const document = parseDocument(rawYaml);
-  let node: ParsedNode | null = document.contents;
-  for (let index = 0; index < path.length; index += 1) {
-    const part = path[index];
-    const last = index === path.length - 1;
-    if (isMap(node)) {
-      const pair = node.items.find((item) => (
-        isScalar(item.key) && String(item.key.value) === part
-      ));
-      if (!pair) return null;
-      if (last) {
-        const keyRange = pair.key?.range;
-        const valueRange = pair.value?.range;
-        const start = keyRange?.[0] ?? valueRange?.[0];
-        const end = valueRange?.[1] ?? keyRange?.[1];
-        return typeof start === "number" && typeof end === "number"
-          ? { start, end }
-          : null;
-      }
-      node = pair.value;
-      continue;
-    }
-    if (isSeq(node)) {
-      const itemIndex = Number(part);
-      if (
-        !Number.isInteger(itemIndex)
-        || !node.items[itemIndex]
-      ) return null;
-      node = node.items[itemIndex];
-      if (last) {
-        const range = node.range;
-        return range
-          ? { start: range[0], end: range[1] }
-          : null;
-      }
-      continue;
-    }
-    return null;
+  let node = parseDocument(rawYaml).contents;
+  let child: ReturnType<typeof yamlChild> = null;
+  for (const part of path) {
+    child = yamlChild(node, part);
+    if (!child) return null;
+    node = child.node;
   }
-  return null;
+  if (child?.start === undefined || child.end === undefined) return null;
+  return { start: child.start, end: child.end };
 }
 
 
@@ -640,9 +625,7 @@ export function runAddCommand(
   const requiresName = node.command?.requiresName !== false;
   if (requiresName && !name) return Promise.resolve(false);
   const nextIndex = nextCollectionIndex(parent ?? node);
-  const addedKey = parent?.valueKind === "array"
-    ? String(nextIndex)
-    : requiresName ? name : String(nextIndex);
+  const addedKey = requiresName && parent?.valueKind !== "array" ? name : String(nextIndex);
   const addedPath = [
     ...node.path,
     addedKey,
