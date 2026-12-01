@@ -8,7 +8,7 @@ import {
   type FormEvent,
 } from "react";
 import { createPortal } from "react-dom";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -37,23 +37,25 @@ import {
   type EditOperation,
 } from "@opensearch-migrations/config-edit-core";
 import {
-  getConfigurationDocument,
-  getConfigurationSchema,
-  saveConfigurationDocument,
   type ManageSnapshot,
 } from "../../api/client";
 import { ModalDialog } from "../../components/ModalDialog";
 import { useEscapeCancel } from "../../hooks/useEscapeCancel";
 import { SubmitConfigDialog } from "../submission/SubmitConfigDialog";
 import {
-  BROWSER_CONFIG_DRAFT_QUERY_KEY,
-  acknowledgeSavedBrowserConfigDraft,
-  applyBrowserEditOperation,
-  createBrowserConfigDraft,
-  replaceBrowserConfigYaml,
-  revertedBrowserConfigDraft,
   type BrowserConfigDraft,
 } from "./browserDraft";
+import {
+  applyDraftOperations,
+  commitDraftOperation,
+  discardBrowserDraft,
+  persistBrowserDraft,
+  readBrowserDraft,
+  replaceDraftYamlText,
+  revertBrowserDraft,
+  useBrowserDraft,
+  waitForPendingDraftCommit,
+} from "./draftSession";
 import {
   readEditorDisplayPreferences,
   writeEditorDisplayPreferences,
@@ -222,21 +224,7 @@ export function ConfigEditor({
   navigationSnapshot = null,
 }: Readonly<ConfigEditorProps>) {
   const queryClient = useQueryClient();
-  const draftQuery = useQuery({
-    queryKey: BROWSER_CONFIG_DRAFT_QUERY_KEY,
-    queryFn: async () => {
-      const [document, schema] = await Promise.all([
-        getConfigurationDocument(),
-        getConfigurationSchema(),
-      ]);
-      return createBrowserConfigDraft(
-        document,
-        undefined,
-        schema.unifiedSchema,
-      );
-    },
-    staleTime: Infinity,
-  });
+  const draftQuery = useBrowserDraft();
   const [selectedId, setSelectedId] = useState<string | null>(
     initialTargetId ?? null,
   );
@@ -322,7 +310,6 @@ export function ConfigEditor({
     rowIds: Set<string>;
   } | null>(null);
   const pendingScrollTop = useRef<number | null>(null);
-  const pendingCommit = useRef<Promise<boolean> | null>(null);
   const rawYamlTextarea = useRef<HTMLTextAreaElement>(null);
   const pendingRowAnchor = useRef<{
     nodeId: string;
@@ -1257,16 +1244,7 @@ export function ConfigEditor({
   ) => {
     setProblem("");
     try {
-      const current = queryClient.getQueryData<BrowserConfigDraft>(
-        BROWSER_CONFIG_DRAFT_QUERY_KEY,
-      );
-      if (!current) return false;
-      const updated = operations.reduce(
-        (working, operation) =>
-          applyBrowserEditOperation(working, operation),
-        current,
-      );
-      queryClient.setQueryData(BROWSER_CONFIG_DRAFT_QUERY_KEY, updated);
+      if (!applyDraftOperations(queryClient, operations)) return false;
       setNotice(operationNotice ?? "");
       return Promise.resolve(true);
     } catch (error) {
@@ -1284,49 +1262,18 @@ export function ConfigEditor({
     });
   };
 
-  const commit = (operation: EditOperation) => {
-    const previous = pendingCommit.current;
-    const operationPromise = (async () => {
-      if (previous && !await previous) return false;
-      const current = queryClient.getQueryData<BrowserConfigDraft>(
-        BROWSER_CONFIG_DRAFT_QUERY_KEY,
-      );
-      if (!current) return false;
-      setProblem("");
-      try {
-        queryClient.setQueryData(
-          BROWSER_CONFIG_DRAFT_QUERY_KEY,
-          applyBrowserEditOperation(current, operation),
-        );
-        return true;
-      } catch (error) {
-        setProblem(error instanceof Error ? error.message : String(error));
-        return false;
-      }
-    })();
-    pendingCommit.current = operationPromise;
-    void operationPromise.finally(() => {
-      if (pendingCommit.current === operationPromise) {
-        pendingCommit.current = null;
-      }
-    });
-    return operationPromise;
-  };
+  const commit = (operation: EditOperation) =>
+    commitDraftOperation(queryClient, operation, setProblem);
 
-  const waitForPendingCommit = async () => {
-    const pending = pendingCommit.current;
-    return pending ?? true;
-  };
+  const waitForPendingCommit = () => waitForPendingDraftCommit();
 
   const checkRawYaml = (): BrowserConfigDraft | null => {
-    const current = queryClient.getQueryData<BrowserConfigDraft>(
-      BROWSER_CONFIG_DRAFT_QUERY_KEY,
-    );
+    const current = readBrowserDraft(queryClient);
     if (!current) return null;
     if (!rawYamlDirty) return current;
     try {
-      const next = replaceBrowserConfigYaml(current, rawYamlText);
-      queryClient.setQueryData(BROWSER_CONFIG_DRAFT_QUERY_KEY, next);
+      const next = replaceDraftYamlText(queryClient, rawYamlText);
+      if (!next) return null;
       setRawYamlDirty(false);
       setProblem("");
       return next;
@@ -1334,32 +1281,6 @@ export function ConfigEditor({
       setProblem(error instanceof Error ? error.message : String(error));
       return null;
     }
-  };
-
-  const persistBrowserDraft = async (
-    current: BrowserConfigDraft,
-  ): Promise<BrowserConfigDraft> => {
-    const document = current.dirty
-      ? await saveConfigurationDocument(
-        current.persistedRevision,
-        current.rawDocument,
-      )
-      : {
-        modelVersion: "1" as const,
-        persistedRevision: current.persistedRevision,
-        rawYaml: current.savedRawDocument,
-      };
-    await waitForPendingCommit();
-    const latest = queryClient.getQueryData<BrowserConfigDraft>(
-      BROWSER_CONFIG_DRAFT_QUERY_KEY,
-    ) ?? current;
-    const saved = acknowledgeSavedBrowserConfigDraft(
-      document,
-      current,
-      latest,
-    );
-    queryClient.setQueryData(BROWSER_CONFIG_DRAFT_QUERY_KEY, saved);
-    return saved;
   };
 
   const save = async () => {
@@ -1374,12 +1295,10 @@ export function ConfigEditor({
       if (!await waitForPendingCommit()) return;
       const current = rawYamlDirty
         ? checkRawYaml()
-        : queryClient.getQueryData<BrowserConfigDraft>(
-          BROWSER_CONFIG_DRAFT_QUERY_KEY,
-        );
+        : readBrowserDraft(queryClient);
       if (!current?.dirty) return;
       try {
-        const saved = await persistBrowserDraft(current);
+        const saved = await persistBrowserDraft(queryClient, current);
         if (!saved.dirty) {
           setLocallyEditedIds(new Set());
           setNotice(
@@ -1397,57 +1316,29 @@ export function ConfigEditor({
   };
 
   const revert = async () => {
-    const current = queryClient.getQueryData<BrowserConfigDraft>(
-      BROWSER_CONFIG_DRAFT_QUERY_KEY,
-    );
-    if (!current) return false;
-    if (current.baseStale) {
-      setActionPending(true);
-      try {
-        const [document, schema] = await Promise.all([
-          getConfigurationDocument(),
-          getConfigurationSchema(),
-        ]);
-        queryClient.setQueryData(
-          BROWSER_CONFIG_DRAFT_QUERY_KEY,
-          createBrowserConfigDraft(
-            document,
-            undefined,
-            schema.unifiedSchema,
-          ),
-        );
-        setLocallyEditedIds(new Set());
-        setRawYamlText(document.rawYaml);
-        setRawYamlDirty(false);
-        setProblem("");
-        onDraftReverted();
-        return true;
-      } catch (error) {
-        setProblem(error instanceof Error ? error.message : String(error));
-        return false;
-      } finally {
-        setActionPending(false);
-      }
+    setActionPending(true);
+    try {
+      const next = await revertBrowserDraft(queryClient);
+      if (!next) return false;
+      setLocallyEditedIds(new Set());
+      setRawYamlText(next.rawDocument);
+      setRawYamlDirty(false);
+      setProblem("");
+      onDraftReverted();
+      return true;
+    } catch (error) {
+      setProblem(error instanceof Error ? error.message : String(error));
+      return false;
+    } finally {
+      setActionPending(false);
     }
-    queryClient.setQueryData(
-      BROWSER_CONFIG_DRAFT_QUERY_KEY,
-      revertedBrowserConfigDraft(current),
-    );
-    setLocallyEditedIds(new Set());
-    setRawYamlText(current.savedRawDocument);
-    setRawYamlDirty(false);
-    setProblem("");
-    onDraftReverted();
-    return true;
   };
 
   const openSubmitReview = async () => {
     if (!await waitForPendingCommit()) return;
     const current = rawYamlDirty
       ? checkRawYaml()
-      : queryClient.getQueryData<BrowserConfigDraft>(
-        BROWSER_CONFIG_DRAFT_QUERY_KEY,
-      );
+      : readBrowserDraft(queryClient);
     if (!current) return;
     if (current.baseStale) {
       setProblem(
@@ -1457,11 +1348,10 @@ export function ConfigEditor({
     }
     setActionPending(true);
     try {
-      const saved = await persistBrowserDraft(current);
+      const saved = await persistBrowserDraft(queryClient, current);
       setLocallyEditedIds(new Set());
       setRawYamlDirty(false);
       setSubmitPersistedRevision(saved.persistedRevision);
-      queryClient.setQueryData(BROWSER_CONFIG_DRAFT_QUERY_KEY, saved);
     } catch (error) {
       setProblem(error instanceof Error ? error.message : String(error));
       return;
@@ -1472,9 +1362,7 @@ export function ConfigEditor({
   };
 
   const requestRemoval = useCallback((node: EditNode) => {
-    const current = queryClient.getQueryData<BrowserConfigDraft>(
-      BROWSER_CONFIG_DRAFT_QUERY_KEY,
-    );
+    const current = readBrowserDraft(queryClient);
     if (!current) return;
     setPendingRemoval({
       node,
@@ -1620,9 +1508,7 @@ export function ConfigEditor({
       if (!await waitForPendingCommit()) return;
       const current = rawYamlDirty
         ? checkRawYaml()
-        : queryClient.getQueryData<BrowserConfigDraft>(
-          BROWSER_CONFIG_DRAFT_QUERY_KEY,
-        );
+        : readBrowserDraft(queryClient);
       if (!current) return;
       try {
         if (saveChanges) {
@@ -1631,16 +1517,14 @@ export function ConfigEditor({
               "The saved configuration changed elsewhere. Revert to load it before saving.",
             );
           }
-          await persistBrowserDraft(current);
+          await persistBrowserDraft(queryClient, current);
         }
       } catch (error) {
         setExitPromptOpen(false);
         setProblem(error instanceof Error ? error.message : String(error));
         return;
       }
-      queryClient.removeQueries({
-        queryKey: BROWSER_CONFIG_DRAFT_QUERY_KEY,
-      });
+      discardBrowserDraft(queryClient);
       setLocallyEditedIds(new Set());
       setExitPromptOpen(false);
       onClose();
@@ -1651,9 +1535,7 @@ export function ConfigEditor({
 
   const close = async () => {
     if (!await waitForPendingCommit()) return;
-    const current = queryClient.getQueryData<BrowserConfigDraft>(
-      BROWSER_CONFIG_DRAFT_QUERY_KEY,
-    );
+    const current = readBrowserDraft(queryClient);
     if (!current) {
       // The draft never loaded (pending or failed), so there is nothing to
       // save or discard; leave editing rather than stranding the user.

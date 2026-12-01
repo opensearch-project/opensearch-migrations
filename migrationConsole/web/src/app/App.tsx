@@ -29,8 +29,6 @@ import {
   approveTarget,
   getApprovalGates,
   getApprovalReview,
-  getConfigurationDocument,
-  getConfigurationSchema,
   getHealth,
   getManageState,
   getOperations,
@@ -59,11 +57,10 @@ import {
   settledRenameResourceId,
 } from "../features/configuration/editProjection";
 import {
-  BROWSER_CONFIG_DRAFT_QUERY_KEY,
-  createBrowserConfigDraft,
-  markBrowserConfigDraftStale,
-  type BrowserConfigDraft,
-} from "../features/configuration/browserDraft";
+  acknowledgeExternalConfigurationSave,
+  readBrowserDraft,
+  useBrowserDraft,
+} from "../features/configuration/draftSession";
 import {
   navigationConnectivityTargets,
   StandaloneConnectivityLogs,
@@ -362,22 +359,7 @@ function ManageApp() {
     || submitSignals.failedResourceCount > 0;
   const resubmissionOnly = !pendingConfiguration && submissionAvailable;
   const submitSignalText = submissionSignalText(submitSignals);
-  const browserConfigDraft = useQuery({
-    queryKey: BROWSER_CONFIG_DRAFT_QUERY_KEY,
-    queryFn: async () => {
-      const [document, schema] = await Promise.all([
-        getConfigurationDocument(),
-        getConfigurationSchema(),
-      ]);
-      return createBrowserConfigDraft(
-        document,
-        undefined,
-        schema.unifiedSchema,
-      );
-    },
-    enabled: true,
-    staleTime: Infinity,
-  });
+  const browserConfigDraft = useBrowserDraft();
   const provisionalRuntimeConnectivityTargets = useMemo(
     () => navigationConnectivityTargets(
       Object.values(state.data?.nodes ?? {}),
@@ -405,52 +387,11 @@ function ManageApp() {
 
   useEffect(() => {
     if (!savedConfigurationRevision) return;
-    const current = queryClient.getQueryData<BrowserConfigDraft>(
-      BROWSER_CONFIG_DRAFT_QUERY_KEY,
+    return acknowledgeExternalConfigurationSave(
+      queryClient,
+      savedConfigurationRevision,
+      Boolean(editContext),
     );
-    if (!editContext) {
-      if (current?.persistedRevision !== savedConfigurationRevision) {
-        queryClient.removeQueries({
-          queryKey: BROWSER_CONFIG_DRAFT_QUERY_KEY,
-        });
-      }
-      return;
-    }
-    if (!current || current.persistedRevision === savedConfigurationRevision) {
-      return;
-    }
-    if (current.dirty) {
-      queryClient.setQueryData(
-        BROWSER_CONFIG_DRAFT_QUERY_KEY,
-        markBrowserConfigDraftStale(current, savedConfigurationRevision),
-      );
-      return;
-    }
-    let cancelled = false;
-    void Promise.all([
-      getConfigurationDocument(),
-      getConfigurationSchema(),
-    ])
-      .then(([document, schema]) => {
-        if (
-          cancelled
-          || document.persistedRevision !== savedConfigurationRevision
-        ) {
-          return;
-        }
-        queryClient.setQueryData(
-          BROWSER_CONFIG_DRAFT_QUERY_KEY,
-          createBrowserConfigDraft(
-            document,
-            undefined,
-            schema.unifiedSchema,
-          ),
-        );
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
   }, [
     editContext,
     queryClient,
@@ -1403,9 +1344,7 @@ function ManageApp() {
               // Refetching rebuilds a clean draft from the server, so never
               // let a manual refresh overwrite unsaved edits. Remote saves
               // still surface as a stale-base warning via the SSE path.
-              const cachedDraft = queryClient.getQueryData<BrowserConfigDraft>(
-                BROWSER_CONFIG_DRAFT_QUERY_KEY,
-              );
+              const cachedDraft = readBrowserDraft(queryClient);
               if (
                 (editContext || submissionAvailable)
                 && !cachedDraft?.dirty
