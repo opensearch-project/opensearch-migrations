@@ -327,7 +327,7 @@ patch("snapshotmigration", name, {"status": {
                      "metadata": {"name": self.scale_control}, "spec": {"templates": [noop]}})
         sequence = next(t for t in template["spec"]["templates"] if t["name"] == "runsnapshotsequence")
         next(p for p in sequence["inputs"]["parameters"] if p["name"] == "roundTemplate")[
-            "default"] = f"{self.scale_control}/noop"
+            "value"] = f"{self.scale_control}/noop"
         template["metadata"] = {"name": "full-migration"}
         template.pop("status", None)
         self._apply(template)
