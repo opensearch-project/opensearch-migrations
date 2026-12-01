@@ -302,7 +302,8 @@ public class SnapshotExtractor {
     }
 
     private static Set<ShardFileInfo> compatibleFiles(ShardEntry previous, ShardEntry current) {
-        if (!previous.indexId().equals(current.indexId()) || previous.shardId() != current.shardId()) return null;
+        if (previous == null || current == null || !previous.indexId().equals(current.indexId())
+            || previous.shardId() != current.shardId()) return null;
         var files = new HashMap<String, ShardFileInfo>();
         for (var shard : List.of(previous, current)) {
             for (var file : shard.metadata().getFiles()) {
@@ -327,42 +328,46 @@ public class SnapshotExtractor {
         return new DeltaLuceneReader.ShardReader(uuid, shard.shardId(), reader);
     }
 
+    private DeltaReaders openDeltaReaders(
+        ShardEntry currentShard, ShardEntry previousShard, Path workDir,
+        Consumer<SnapshotDocumentCounts> snapshotCounts
+    ) throws IOException {
+        var opened = new ArrayList<DeltaLuceneReader.ShardReader>();
+        var directory = Files.createTempDirectory(Files.createDirectories(workDir), "delta-");
+        var resource = new DeltaReaders(directory, opened, new ArrayList<>());
+        try {
+            // Share immutable files only when every logical filename identifies the same repository blob.
+            var sharedFiles = compatibleFiles(previousShard, currentShard);
+            if (previousShard != null) {
+                resource.sourceShards().add(previousShard);
+                opened.add(openDeltaReader(previousShard, directory.resolve("previous"),
+                    sharedFiles == null ? new HashSet<>(previousShard.metadata().getFiles()) : sharedFiles));
+            }
+            if (currentShard != null) {
+                resource.sourceShards().add(currentShard);
+                opened.add(openDeltaReader(currentShard, directory.resolve(sharedFiles == null ? "current" : "previous"),
+                    sharedFiles == null ? new HashSet<>(currentShard.metadata().getFiles()) : null));
+                if (snapshotCounts != null) {
+                    snapshotCounts.accept(LuceneReader.countSnapshotDocuments(
+                        opened.get(opened.size() - 1).reader(), nestedPathField(currentShard)));
+                }
+            }
+            return resource;
+        } catch (Exception | Error e) {
+            try {
+                closeDeltaReaders(resource);
+            } catch (RuntimeException cleanupFailure) {
+                e.addSuppressed(cleanupFailure);
+            }
+            throw e;
+        }
+    }
+
     private Flux<LuceneDocumentChange> readDeltaPair(
         ShardEntry currentShard, ShardEntry previousShard, DeltaMode deltaMode, Path workDir,
         Supplier<IRfsContexts.IDeltaStreamContext> deltaContextFactory, Consumer<SnapshotDocumentCounts> snapshotCounts
     ) {
-        return Flux.using(() -> {
-            var opened = new ArrayList<DeltaLuceneReader.ShardReader>();
-            var directory = Files.createTempDirectory(Files.createDirectories(workDir), "delta-");
-            var resource = new DeltaReaders(directory, opened, new ArrayList<>());
-            try {
-                // Share immutable files only when every logical filename identifies the same repository blob.
-                var sharedFiles = previousShard != null && currentShard != null
-                    ? compatibleFiles(previousShard, currentShard) : null;
-                if (previousShard != null) {
-                    resource.sourceShards().add(previousShard);
-                    opened.add(openDeltaReader(previousShard, directory.resolve("previous"),
-                        sharedFiles == null ? new HashSet<>(previousShard.metadata().getFiles()) : sharedFiles));
-                }
-                if (currentShard != null) {
-                    resource.sourceShards().add(currentShard);
-                    opened.add(openDeltaReader(currentShard, directory.resolve(sharedFiles == null ? "current" : "previous"),
-                        sharedFiles == null ? new HashSet<>(currentShard.metadata().getFiles()) : null));
-                    if (snapshotCounts != null) {
-                        snapshotCounts.accept(LuceneReader.countSnapshotDocuments(
-                            opened.get(opened.size() - 1).reader(), nestedPathField(currentShard)));
-                    }
-                }
-                return resource;
-            } catch (Exception | Error e) {
-                try {
-                    closeDeltaReaders(resource);
-                } catch (RuntimeException cleanupFailure) {
-                    e.addSuppressed(cleanupFailure);
-                }
-                throw e;
-            }
-        }, resource -> {
+        return Flux.using(() -> openDeltaReaders(currentShard, previousShard, workDir, snapshotCounts), resource -> {
             var opened = resource.shards();
             var previous = previousShard == null ? null : opened.get(0);
             var current = currentShard == null ? null : opened.get(opened.size() - 1);
@@ -376,6 +381,7 @@ public class SnapshotExtractor {
         }, this::closeDeltaReaders);
     }
 
+    @SuppressWarnings({"java:S100", "java:S1186", "java:S1172"})
     private record DeltaReaders(
         Path directory, List<DeltaLuceneReader.ShardReader> shards, List<ShardEntry> sourceShards
     ) {}

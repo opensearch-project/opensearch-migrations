@@ -302,7 +302,7 @@ public class LuceneSnapshotSource implements DocumentSource {
             snapshotCounts.put(partition, new SnapshotDocumentCounts(0, 0, 0));
             return deltaMode == DeltaMode.UPDATES_ONLY ? Flux.empty()
                 : readRegularDocuments(previousEntry, partition, startingPosition)
-                    .map(doc -> new Document(doc.id(), null, Document.Operation.DELETE,
+                    .map(doc -> new Document(doc.id(), doc.source(), Document.Operation.DELETE,
                         doc.hints(), doc.sourceMetadata()));
         }
         log.info("Reading delta documents from {} (mode={}, offset={})", partition, deltaMode, startingPosition);

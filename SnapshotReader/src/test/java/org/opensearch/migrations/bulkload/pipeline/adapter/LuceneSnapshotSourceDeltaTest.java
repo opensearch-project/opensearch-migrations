@@ -25,7 +25,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import reactor.core.publisher.Flux;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -124,7 +124,7 @@ class LuceneSnapshotSourceDeltaTest {
 
     @ParameterizedTest
     @EnumSource(DeltaMode.class)
-    void removedIndicesOnlyEmitDeletionsAndPreserveRouting(DeltaMode mode) {
+    void removedIndicesOnlyEmitDeletionsAndPreserveSourceAndRouting(DeltaMode mode) {
         when(extractor.listIndices("previous")).thenReturn(List.of("removed"));
         when(extractor.listIndices("current")).thenReturn(List.of());
         var entry = shard("previous", "removed", 0);
@@ -148,7 +148,7 @@ class LuceneSnapshotSourceDeltaTest {
             assertEquals(Document.Operation.DELETE, docs.get(0).operation());
             assertEquals("route", docs.get(0).hints().get(Document.HINT_ROUTING));
             assertEquals("type", docs.get(0).hints().get(Document.HINT_TYPE));
-            assertNull(docs.get(0).source());
+            assertSame(storedSource, docs.get(0).source());
         }
         verify(extractor, never()).listShards("current", "removed");
     }
