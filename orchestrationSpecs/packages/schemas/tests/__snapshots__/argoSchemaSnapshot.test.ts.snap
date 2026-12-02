@@ -5233,9 +5233,9 @@ exports[`test schemas matches expected argo user matches expected 1`] = `
                         "properties": {
                           "growthFactor": {
                             "type": "number",
-                            "minimum": 1.1,
+                            "minimum": 2,
                             "default": 2,
-                            "description": "[Expert] Multiplier between consecutive memory tiers (at least 1.1). Tier n's memory is resources.requests.memory × growthFactor^n, with the last tier clamped to exactly maxMemory."
+                            "description": "[Expert] Multiplier between consecutive memory tiers (minimum and default 2). Tier n's memory is resources.requests.memory × growthFactor^n, with the last tier clamped to exactly maxMemory."
                           },
                           "maxMemory": {
                             "type": "string",

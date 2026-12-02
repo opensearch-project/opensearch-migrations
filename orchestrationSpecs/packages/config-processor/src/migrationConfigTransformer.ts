@@ -16,6 +16,7 @@ import {
     USER_CREATE_SNAPSHOT_OPTIONS,
     USER_PROXY_PROCESS_OPTIONS, USER_PROXY_WORKFLOW_OPTIONS,
     USER_RFS_PROCESS_OPTIONS,
+    RFS_MEMORY_GROWTH_FACTOR,
     ARGO_PROXY_OPTIONS,
     TRANSFORM_PIPELINE,
     TRANSFORM_CONTEXT_VALUE,
@@ -547,7 +548,7 @@ export function resolveMemoryScalingTierTable(
             `memoryScaling.maxMemory (${memoryScaling.maxMemory}) must be at least the starting size `
             + `resources.requests.memory (${startQuantity}).`);
     }
-    const growthFactor = memoryScaling.growthFactor ?? 2;
+    const growthFactor = RFS_MEMORY_GROWTH_FACTOR.parse(memoryScaling.growthFactor);
     const MEBI = 1024 * 1024;
     // Keep the operator's quantities at both ends. Only intermediate tiers round up to whole Mi.
     const tierTable: string[] = [startQuantity];

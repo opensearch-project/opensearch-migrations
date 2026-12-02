@@ -22,13 +22,13 @@ describe("documentBackfillConfig.memoryScaling", () => {
         });
     });
 
-    it("accepts a custom growth factor and maxTotalPods", () => {
+    it.each([2, 2.5])("accepts growthFactor %s with maxTotalPods", growthFactor => {
         const parsed = USER_RFS_OPTIONS.parse({
             ...base,
             maxTotalPods: 24,
-            memoryScaling: {maxMemory: "56Gi", growthFactor: 1.5},
+            memoryScaling: {maxMemory: "56Gi", growthFactor},
         });
-        expect(parsed.memoryScaling?.growthFactor).toBe(1.5);
+        expect(parsed.memoryScaling?.growthFactor).toBe(growthFactor);
         expect(parsed.maxTotalPods).toBe(24);
     });
 
@@ -84,11 +84,14 @@ describe("documentBackfillConfig.memoryScaling", () => {
         }
     });
 
-    it("rejects growthFactor <= 1 and non-positive maxTotalPods", () => {
+    it.each([1.1, 1.99])("rejects growthFactor %s below the minimum of 2", growthFactor => {
         expect(USER_RFS_OPTIONS.safeParse({
             ...base,
-            memoryScaling: {maxMemory: "56Gi", growthFactor: 1},
+            memoryScaling: {maxMemory: "56Gi", growthFactor},
         }).success).toBe(false);
+    });
+
+    it("rejects non-positive maxTotalPods", () => {
         expect(USER_RFS_OPTIONS.safeParse({
             ...base,
             memoryScaling: {maxMemory: "56Gi"},

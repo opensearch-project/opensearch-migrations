@@ -1126,6 +1126,8 @@ export const USER_METADATA_OPTIONS = withOtelExportOptions(z.object({
     ]);
 }));
 
+export const RFS_MEMORY_GROWTH_FACTOR = z.number().min(2).default(2);
+
 export const USER_RFS_WORKFLOW_OPTIONS = withScalableServiceValidation(z.object({
     ...scalableServiceWorkflowOptions(
         "RFS document backfill",
@@ -1167,9 +1169,8 @@ export const USER_RFS_WORKFLOW_OPTIONS = withScalableServiceValidation(z.object(
             "Ephemeral storage is auto-calculated from maxShardSizeBytes if not specified.")
         .default(DEFAULT_RESOURCES.RFS),
     memoryScaling: z.object({
-        // Inclusive min (not .gt) because the unified-schema AJV draft rejects boolean exclusiveMinimum.
-        growthFactor: z.number().min(1.1).default(2).optional()
-            .describe("[Expert] Multiplier between consecutive memory tiers (at least 1.1). Tier n's memory is " +
+        growthFactor: RFS_MEMORY_GROWTH_FACTOR.optional()
+            .describe("[Expert] Multiplier between consecutive memory tiers (minimum and default 2). Tier n's memory is " +
                 "resources.requests.memory × growthFactor^n, with the last tier clamped to exactly maxMemory."),
         maxMemory: MEMORY_QUANTITY
             .describe("Upper bound on per-worker memory. Shards that OOM are retried on fleets with " +

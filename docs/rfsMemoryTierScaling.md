@@ -453,7 +453,7 @@ sequenceDiagram
 ```yaml
 resources: { requests: { memory: 7000Mi, ... } }   # starting size (existing field)
 memoryScaling:                                     # optional; omit for a fixed-memory worker
-  growthFactor: 2            # expert, default 2
+  growthFactor: 2            # optional
   maxMemory: "56000Mi"       # required; caps the tier table
 maxTotalPods: 24             # replaces podReplicas semantics when memoryScaling is set:
                              # a TOTAL across all tiers, and a maximum, not a constant
@@ -461,8 +461,8 @@ maxTotalPods: 24             # replaces podReplicas semantics when memoryScaling
 
 Constraints and operational notes:
 
-- `growthFactor` has a schema floor of **1.1** (not merely > 1), so a pathological factor cannot
-  create thousands of tiers.
+- `growthFactor` defaults to **2** and must be at least **2**. The final tier is capped at
+  `maxMemory`, so a `4Gi` worker with a `6Gi` ceiling steps directly from `4Gi` to `6Gi`.
 - `maxTotalPods` defaults to `podReplicas` when `memoryScaling` is set without it (one knob for
   the common case); `maxTotalPods` without `memoryScaling` is a validation error.
 - `console backfill scale` is **not supported** while `memoryScaling` is on: the monitor rewrites
