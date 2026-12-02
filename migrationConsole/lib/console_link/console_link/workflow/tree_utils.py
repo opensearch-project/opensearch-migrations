@@ -634,9 +634,31 @@ def get_node_phase(node: dict) -> str:
 def _format_number(value: Any) -> Optional[str]:
     if isinstance(value, bool) or value is None:
         return None
-    if isinstance(value, (int, float)):
-        return f"{value:g}"
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        return f"{value:.4f}".rstrip("0").rstrip(".")
     return str(value)
+
+
+def failed_count_as_of(backfill: Dict[str, Any]) -> Optional[str]:
+    """When the failed-document count shown was taken, if that wasn't this refresh: the monitor keeps the last
+    count when it can't take a new one, and counts only grow, so that one is a lower bound."""
+    counted_at = (backfill.get('failures') or {}).get('countedAt')
+    return counted_at if counted_at and counted_at != backfill.get('updatedAt') else None
+
+
+def failed_documents_part(backfill: Dict[str, Any]) -> Optional[str]:
+    """The failed-document count for a one-line backfill status, named as documents since the counts around it
+    are shards: "failed docs 3", or "failed docs at least 3" for a count kept from an earlier refresh. None
+    when there are none, or none were counted."""
+    failed = ((backfill.get('summary') or {}).get('documentsFailed')) or 0
+    if failed <= 0:
+        return None
+    at_least = "at least " if failed_count_as_of(backfill) else ""
+    return f"failed docs {at_least}{_format_number(failed)}"
 
 
 def _format_snapshot_migration_backfill_status(status: Dict[str, Any]) -> Optional[str]:
@@ -663,6 +685,10 @@ def _format_snapshot_migration_backfill_status(status: Dict[str, Any]) -> Option
     if shards_waiting is not None:
         details.append(f"waiting {shards_waiting}")
 
+    failed_documents = failed_documents_part(status)
+    if failed_documents:
+        details.append(failed_documents)
+
     parts = [str(phase)] if phase else []
     if details:
         parts.append(f"({', '.join(details)})")
@@ -675,6 +701,8 @@ def _format_snapshot_migration_backfill_status(status: Dict[str, Any]) -> Option
     rendered = f"RFS: {' '.join(parts)}"
     if updated_at:
         rendered += f" updated {updated_at}"
+    if status.get('checkError'):
+        rendered += f", last check failed at {status.get('checkedAt')}"
     return rendered
 
 

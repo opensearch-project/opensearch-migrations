@@ -4,7 +4,7 @@ import pytest
 from kubernetes import config
 
 import console_link.models.backfill_rfs as backfill_rfs
-from console_link.models.backfill_base import BackfillOverallStatus, BackfillStatus, DeepStatusNotYetAvailable
+from console_link.models.backfill_base import BackfillOverallStatus, BackfillStatus
 from console_link.models.backfill_rfs import (
     K8sRFSBackfill,
     MemoryScalingBackfillStatus,
@@ -71,9 +71,7 @@ def test_services_config_without_tier_policy_returns_plain_status(mocker):
     mocker.patch.object(backfill_rfs, "get_detailed_status_obj", return_value=plain)
     result = backfill.build_backfill_status()
     assert type(result) is BackfillOverallStatus
-    assert sorted(result.model_dump(mode="json").keys()) == sorted([
-        "status", "percentage_completed", "eta_ms", "started", "finished",
-        "shard_total", "shard_complete", "shard_in_progress", "shard_waiting"])
+    assert result.model_dump(mode="json") == plain.model_dump(mode="json")
 
 
 def test_feature_on_appends_the_new_fields(mocker):
@@ -85,13 +83,18 @@ def test_feature_on_appends_the_new_fields(mocker):
     }
     mocker.patch.object(K8sRFSBackfill, "_retrieve_tier_deployment_statuses",
                         return_value=tier_statuses)
-    mocker.patch.object(backfill_rfs, "get_detailed_status_obj", return_value=base_status())
-    mocker.patch.object(backfill_rfs, "parse_query_response", return_value=1)  # awaiting_memory
+    base = base_status(documents_failed=3, documents_failed_non_retryable=1, documents_failed_retries_exhausted=2,
+                       shards_with_failures=[{"index": "logs", "shard": 2, "non_retryable": 1, "retries_exhausted": 2}])
+    mocker.patch.object(backfill_rfs, "get_detailed_status_obj", return_value=base)
+    mocker.patch.object(backfill_rfs, "count_work_items", return_value=1)  # awaiting_memory
     mocker.patch.object(backfill_rfs, "count_busy_pods_by_tier", return_value={0: 4, 1: 2})
 
     result = backfill.build_backfill_status()
     assert isinstance(result, MemoryScalingBackfillStatus)
     payload = result.model_dump(mode="json")
+    for key in ("documents_failed", "documents_failed_non_retryable", "documents_failed_retries_exhausted",
+                "shards_with_failures"):
+        assert payload[key] == base.model_dump(mode="json")[key]
     assert payload["shard_awaiting_memory"] == 1
     # shard_waiting keeps its eligible-and-unclaimed meaning: awaiting shards move out of it.
     assert payload["shard_waiting"] == 2
@@ -118,33 +121,28 @@ def test_ceiling_pause_reports_count_limit_and_operator_commands(mocker):
     mocker.patch.object(backfill_rfs, "get_detailed_status_obj",
                         return_value=base_status(status=StepStateWithPause.PAUSED,
                                                  shard_complete=8, shard_in_progress=0,
-                                                 shard_waiting=2))
-    mocker.patch.object(backfill_rfs, "parse_query_response", return_value=2)
+                                                 shard_waiting=2, failed_documents_count_error="query timed out"))
+    mocker.patch.object(backfill_rfs, "count_work_items", return_value=2)
     mocker.patch.object(backfill_rfs, "count_busy_pods_by_tier", return_value={})
     mocker.patch.object(backfill_rfs, "count_memory_blocked_shards", return_value=2)
 
     result = backfill.build_backfill_status()
     assert result.status == StepStateWithPause.PAUSED
+    assert result.failed_documents_count_error == "query timed out"
     assert result.shards_blocked_by_max_memory == 2
     assert result.message == ("Backfill paused. 2 shards need more than the configured 28000Mi maximum. "
                               "Set memoryScaling.maxMemory above 28000Mi with workflow configure edit, then run workflow submit.")
     assert backfill.get_status().value == (BackfillStatus.PAUSED, result.message)
 
 
-@pytest.mark.parametrize("completed", [None, 10001])
-def test_tiered_backfill_defers_completion_until_checkpoint_counts_agree(mocker, completed):
+def test_backfill_defers_completion_until_checkpoint_counts_agree(mocker):
     cluster = create_valid_cluster()
     mocker.patch.object(cluster, "call_api")
     mocker.patch.object(backfill_rfs, "parse_shard_setup_response", return_value=True)
-    counts = {"total": 10001, "completed": completed, "incomplete": 1, "unclaimed": 1, "in progress": 0}
-
-    def read_count(query, target, index, label):
-        assert query["track_total_hits"]
-        return counts[label]
-
-    mocker.patch.object(backfill_rfs, "parse_query_response", side_effect=read_count)
-    with pytest.raises(DeepStatusNotYetAvailable):
-        backfill_rfs.get_detailed_status_obj(cluster, "sess", require_complete_counts=True)
+    # Total and completed agree, but the subsequent incomplete and unclaimed queries still find a shard.
+    mocker.patch.object(backfill_rfs, "count_work_items", side_effect=[10001, 10001, 1, 0, 1])
+    with pytest.raises(RuntimeError, match="shard counts changed"):
+        backfill_rfs.get_detailed_status_obj(cluster, "sess")
 
 
 def test_awaiting_memory_query_uses_tier_range_only_when_a_fleet_is_active():
@@ -220,7 +218,7 @@ def test_runnable_item_or_live_lease_prevents_pause(mocker, other):
 
 
 def test_build_memory_scaling_status_with_no_fleets_counts_all_unclaimed_as_awaiting(mocker):
-    mocker.patch.object(backfill_rfs, "parse_query_response", return_value=3)
+    mocker.patch.object(backfill_rfs, "count_work_items", return_value=3)
     mocker.patch.object(backfill_rfs, "count_busy_pods_by_tier", return_value={})
     result = build_memory_scaling_status(
         base=base_status(shard_waiting=3, shard_in_progress=2),

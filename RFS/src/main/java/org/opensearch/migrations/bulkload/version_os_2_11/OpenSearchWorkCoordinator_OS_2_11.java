@@ -71,7 +71,8 @@ public class OpenSearchWorkCoordinator_OS_2_11 extends OpenSearchWorkCoordinator
             + "      },\n"
             + "      \"" + LEASE_ABANDONED_FIELD_NAME + "\": {\n"
             + "        \"type\": \"boolean\"\n"
-            + "      }\n"
+            + "      },\n"
+            + COMMITTED_METRICS_MAPPING
             + "    }\n"
             + "  }\n"
             + "}\n";
