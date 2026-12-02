@@ -392,6 +392,7 @@ const documentBulkLoadBaseBuilder = WorkflowBuilder.create({
         .addRequiredInput("fromSnapshotMigrationK8sLabel", typeToken<string>())
         .addRequiredInput("consoleConfigContents", typeToken<z.infer<typeof CONSOLE_SERVICES_CONFIG_FILE>>())
         .addRequiredInput("tierPolicyConfigMap", typeToken<string>())
+        .addRequiredInput("podReplicas", typeToken<string>())
         .addInputsFromRecord(makeRequiredImageParametersForKeys(["MigrationConsole"]))
 
         .addContainer(c => c
@@ -420,12 +421,13 @@ const documentBulkLoadBaseBuilder = WorkflowBuilder.create({
                 MONITOR_COMPONENT: expr.literal(COMPONENTS.RFS_MONITOR),
                 MONITOR_TASK: expr.literal("reindexFromSnapshot"),
                 TIER_POLICY_CONFIGMAP: c.inputs.tierPolicyConfigMap,
+                POD_REPLICAS: c.inputs.podReplicas,
                 ...workflowScriptRootEnvVars(t.inputs.workflowParameters.workflowScriptsRoot)
             })
             .addArgs([workflowScriptCommand("applyRfsMonitorCronJob.sh")])
         )
-        .addPathOutput("tierEntries", "/tmp/rfs-tier-entries.json", typeToken<{key: number, value: string}[]>())
-        .addPathOutput("tierTableJson", "/tmp/rfs-tiers.json", typeToken<string>())
+        .addPathOutput("tierEntries", "/tmp/rfs-tier-entries.json", typeToken<{tier: number, memoryOverride: string}[]>())
+        .addPathOutput("tierPolicyJson", "/tmp/rfs-tier-policy.json", typeToken<string>())
         .addRetryParameters({
             limit: "5",
             retryPolicy: "Always",
@@ -611,8 +613,7 @@ function tierResourceOverride(
 function getRfsTierDeploymentManifest(
     args: Parameters<typeof getRfsDeploymentManifest>[0] & {
         memoryTier: BaseExpression<string>,
-        tierMemoryQuantity: BaseExpression<string>,
-        scalingEnabled: BaseExpression<string>,
+        tierMemoryOverride: BaseExpression<string>,
     }
 ): Deployment {
     const deployment = getRfsDeploymentManifest({
@@ -655,9 +656,8 @@ function getRfsTierDeploymentManifest(
     const bulkLoader = deployment.spec.template.spec.containers[0];
     bulkLoader.env.push({name: "RFS_WORKER_MEMORY_TIER", value: tierLabelValue});
     bulkLoader.resources =
-        makeDirectTypeProxy(expr.ternary(expr.equals(args.scalingEnabled, "true"),
-            expr.cast(tierResourceOverride(args.resources, args.tierMemoryQuantity)).to<ResourceRequirementsType>(),
-            args.resources));
+        makeDirectTypeProxy(expr.ternary(expr.isEmpty(args.tierMemoryOverride), args.resources,
+            expr.cast(tierResourceOverride(args.resources, args.tierMemoryOverride)).to<ResourceRequirementsType>()));
     return deployment as Deployment;
 }
 
@@ -734,7 +734,6 @@ export const DocumentBulkLoad = documentBulkLoadBaseBuilder
     .addTemplate("createRfsTierPodDisruptionBudget", t => t
         .addInputsFromRecord(startHistoricalBackfillInputs)
         .addRequiredInput("memoryTier", typeToken<string>())
-        .addRequiredInput("tierMemoryQuantity", typeToken<string>())
         .addResourceTask(b => b
             .setDefinition(makeRfsPodDisruptionBudgetDefinition(b.inputs, b.inputs.memoryTier)))
         .addRetryParameters(K8S_RESOURCE_RETRY_STRATEGY)
@@ -744,8 +743,7 @@ export const DocumentBulkLoad = documentBulkLoadBaseBuilder
         .addInputsFromRecord(startHistoricalBackfillInputs)
         .addInputsFromRecord(makeRequiredImageParametersForKeys(["MigrationConsole"]))
         .addRequiredInput("memoryTier", typeToken<string>())
-        .addRequiredInput("tierMemoryQuantity", typeToken<string>())
-        .addRequiredInput("scalingEnabled", typeToken<string>())
+        .addRequiredInput("tierMemoryOverride", typeToken<string>())
         .addContainer(c => c
             .addImageInfo(c.inputs.imageMigrationConsoleLocation, c.inputs.imageMigrationConsolePullPolicy)
             .addResources(DEFAULT_RESOURCES.SHELL_MIGRATION_CONSOLE_CLI)
@@ -753,8 +751,7 @@ export const DocumentBulkLoad = documentBulkLoadBaseBuilder
             .addEnvVar("DEPLOYMENT_MANIFEST", {resourceManifest: getRfsTierDeploymentManifest({
                 ...rfsDeploymentArgs(c.inputs),
                 memoryTier: c.inputs.memoryTier,
-                tierMemoryQuantity: c.inputs.tierMemoryQuantity,
-                scalingEnabled: c.inputs.scalingEnabled,
+                tierMemoryOverride: c.inputs.tierMemoryOverride,
             })})
             .addEnvVarsFromRecord(workflowScriptRootEnvVars(t.inputs.workflowParameters.workflowScriptsRoot))
             .addArgs([workflowScriptCommand("applyRfsTierDeployment.py")])
@@ -794,7 +791,7 @@ export const DocumentBulkLoad = documentBulkLoadBaseBuilder
         .addInputsFromRecord(backfillConfigInputs)
         .addInputsFromRecord(makeRequiredImageParametersForKeys(["MigrationConsole"]))
         .addRequiredInput("memoryTier", typeToken<string>())
-        .addRequiredInput("tierMemoryQuantity", typeToken<string>())
+        .addRequiredInput("tierMemoryOverride", typeToken<string>())
         .addSteps(b => {
             const config = expr.deserializeRecord(b.inputs.documentBackfillConfig);
             const initialBudget = expr.dig(config, ["maxTotalPods"], expr.cast(expr.get(config, "podReplicas")).to<number>());
@@ -806,8 +803,7 @@ export const DocumentBulkLoad = documentBulkLoadBaseBuilder
                 .addStep("applyTierPdb", INTERNAL, "createRfsTierPodDisruptionBudget", c =>
                     c.register({...selectInputsForRegister(b, c), ...settings}))
                 .addStep("applyTierDeployment", INTERNAL, "createRfsTierDeployment", c =>
-                    c.register({...selectInputsForRegister(b, c), ...settings,
-                        scalingEnabled: expr.toString(expr.dig(config, ["memoryScalingEnabled"], false))}));
+                    c.register({...selectInputsForRegister(b, c), ...settings}))
         })
     )
 

@@ -157,7 +157,7 @@ describe("rfsTierSweep allocation arithmetic", () => {
     });
 
     it.each([[0, 0], [1, 1], [6, 3]])("respects a single fleet manually scaled to %i", (currentReplicas, expected) => {
-        const result = compute({maxTotalPods: 6, tiers: [tier({tier: 0, eligible: 3, currentReplicas})]});
+        const result = compute({maxTotalPods: null, tiers: [tier({tier: 0, eligible: 3, currentReplicas})]});
         expect(result.replicas).toEqual({"0": expected});
     });
 

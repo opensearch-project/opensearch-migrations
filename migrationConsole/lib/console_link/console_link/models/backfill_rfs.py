@@ -48,9 +48,8 @@ MEMORY_SCALING_SCHEMA = {
     "type": "dict",
     "required": False,
     "schema": {
-        "enabled": {"type": "boolean"},
         "tiers": {"type": "list", "required": True, "schema": {"type": "string"}},
-        "max_total_pods": {"type": "integer", "required": True, "min": 1},
+        "max_total_pods": {"type": "integer", "min": 1},
     }
 }
 
@@ -662,10 +661,8 @@ def build_memory_scaling_status(base: BackfillOverallStatus,
     message = None
     if blocked:
         subject = "1 shard needs" if blocked == 1 else f"{blocked} shards need"
-        action = ("Raise memoryScaling.maxMemory" if memory_scaling_config.get("enabled", True)
-                  else f"Set memoryScaling.maxMemory above {tiers[-1]}")
         message = (f"Backfill paused. {subject} more than the configured {tiers[-1]} maximum. "
-                   f"{action} with workflow configure edit, "
+                   f"Set memoryScaling.maxMemory above {tiers[-1]} with workflow configure edit, "
                    "then run workflow submit.")
 
     return MemoryScalingBackfillStatus(

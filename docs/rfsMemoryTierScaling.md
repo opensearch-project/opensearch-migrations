@@ -455,28 +455,28 @@ resources: { requests: { memory: 7000Mi, ... } }   # starting size (existing fie
 memoryScaling:                                     # optional; omit for a fixed-memory worker
   growthFactor: 2            # optional
   maxMemory: "56000Mi"       # required; caps the tier table
-maxTotalPods: 24             # replaces podReplicas semantics when memoryScaling is set:
-                             # a TOTAL across all tiers, and a maximum, not a constant
+maxTotalPods: 24             # optional cap on the total number of worker pods
 ```
 
 Constraints and operational notes:
 
 - `growthFactor` defaults to **2** and must be at least **2**. The final tier is capped at
   `maxMemory`, so a `4Gi` worker with a `6Gi` ceiling steps directly from `4Gi` to `6Gi`.
-- `maxTotalPods` defaults to `podReplicas` when `memoryScaling` is set without it (one knob for
-  the common case); `maxTotalPods` without `memoryScaling` is a validation error.
-- `console backfill scale` is **not supported** while `memoryScaling` is on: the monitor rewrites
-  per-tier replicas every sweep from `maxTotalPods`, so a direct replica patch would be
-  overwritten within a minute. The supported knob is the `maxTotalPods` config value.
+- With one tier, `console backfill scale` changes the worker count and can pause it at zero.
+  Set `maxTotalPods` to cap manual increases. Without an explicit cap, `podReplicas` sets
+  the initial count and the operator can scale above it.
+- With multiple tiers, the monitor allocates replicas across tiers on each sweep. Set the
+  fleet budget with `maxTotalPods`. It defaults to `podReplicas`.
 
-With memory scaling enabled, each tier sets `requests.memory` and `limits.memory` to the same value so scheduling and heap
+With multiple tiers, each tier sets `requests.memory` and `limits.memory` to the same value so scheduling and heap
 sizing use the same memory budget. CPU requests and limits carry over from the base `resources`.
 
-With `memoryScaling` absent, Argo creates only `<session>-rfs-t0` and preserves the configured
-memory request and limit. `podReplicas` sets its starting size. The monitor trims surplus workers
-as the remaining work shrinks and honors a manual pause at zero. If a shard exhausts the worker’s
-memory, it records a requirement for tier 1. Runnable shards finish before the backfill pauses.
-Enabling scaling on resubmission makes that shard eligible for a larger worker.
+Omitting `memoryScaling` or setting `maxMemory` to the base worker limit produces the same
+single tier. Argo creates `<session>-rfs-t0` and preserves the configured memory request and limit.
+The monitor trims surplus workers as the remaining work shrinks and honors a manual pause at zero.
+If a shard exhausts the worker’s memory, it records a requirement for tier 1. Runnable shards
+finish before the backfill pauses. Raising `memoryScaling.maxMemory` and resubmitting makes
+that shard eligible for a larger worker.
 
 ## Console and CR status
 
@@ -499,8 +499,8 @@ The workflow monitor’s console status includes the following fields for Kubern
 2. Run `workflow configure edit`. In the paused snapshot migration's `documentBackfillConfig`,
    raise `memoryScaling.maxMemory` and save. For example, change `2400Mi` to `4800Mi` if nodes
    can accommodate that worker. For a fixed-memory backfill, add `memoryScaling: {maxMemory: 4800Mi}`.
-   If its memory request and limit differ, set the request equal to the existing limit when enabling
-   scaling. Once enabled, scaling stays enabled for this migration. The ceiling can only increase.
+   If its memory request and limit differ, set the request equal to the existing limit when
+   adding larger tiers. The ceiling can only increase, and existing tier numbers keep their sizes.
 3. Run `workflow submit`. The replacement workflow reuses the same `SnapshotMigration`, RFS
    session and coordinator. It adds larger worker tiers after the existing ones, including any
    tier previously clamped to the old maximum. With a `1400Mi` starting size and a growth factor

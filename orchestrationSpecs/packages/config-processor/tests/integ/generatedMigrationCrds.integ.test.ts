@@ -458,14 +458,11 @@ describe("generated migration CRDs live compatibility", () => {
         }, "Pending");
 
         const fixed = await create("SnapshotMigration", "fixed", {
-            documentBackfillMemoryScalingEnabled: false,
             documentBackfillMemoryScalingTierTable: ["4Gi"],
         }, "Paused");
-        await execOrThrow(container, patchSpec(fixed, {documentBackfillMemoryScalingEnabled: true,
+        await execOrThrow(container, patchSpec(fixed, {
             documentBackfillMemoryScalingTierTable: ["4096Mi", "8Gi"]}), "enable larger workers");
         await annotate(fixed, allFieldsKey, "7");
-        expect(await execExpectFailure(container, patchSpec(fixed, {documentBackfillMemoryScalingEnabled: false}),
-            "disable memory scaling")).toContain("Memory scaling cannot be disabled");
         expect(await execExpectFailure(container, patchSpec(fixed, {documentBackfillMemoryScalingTierTable: ["8000Mi"]}),
             "lower the ceiling")).toContain("memory ceiling cannot decrease");
 

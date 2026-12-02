@@ -460,12 +460,6 @@ function policyFor(resource: ResourceProjection, fields: ProjectedField[]): stri
         const newPath = celPath(field.specPath);
         const oldPresent = presentExpression(field.specPath, "oldObject");
         const newPresent = presentExpression(field.specPath, "object");
-        if (field.invariant === "enableOnly") {
-            validations.push(validationRule(
-                `!(${oldPresent}) || !${oldPath} || ((${newPresent}) && ${newPath})`,
-                "Memory scaling cannot be disabled after it has been enabled."));
-            continue;
-        }
         if (field.invariant === "nonDecreasingMemoryCeiling") {
             const ceiling = (path: string) => `quantity(${path}[size(${path}) - 1])`;
             validations.push(validationRule(

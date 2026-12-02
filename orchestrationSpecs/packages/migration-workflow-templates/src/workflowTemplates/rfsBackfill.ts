@@ -42,9 +42,7 @@ export const RfsBackfill = WorkflowBuilder.create({
         .addRequiredInput("crdName", typeToken<string>())
         .addRequiredInput("crdUid", typeToken<string>())
         .addRequiredInput("configChecksum", typeToken<string>())
-        .addRequiredInput("tierTableJson", typeToken<string>())
-        .addRequiredInput("maxTotalPods", typeToken<string>())
-        .addRequiredInput("scalingEnabled", typeToken<string>())
+        .addRequiredInput("tierPolicyJson", typeToken<string>())
         .addInputsFromRecord(makeRequiredImageParametersForKeys(["MigrationConsole"]))
         .addContainer(c => c
             .addImageInfo(c.inputs.imageMigrationConsoleLocation, c.inputs.imageMigrationConsolePullPolicy)
@@ -55,10 +53,8 @@ export const RfsBackfill = WorkflowBuilder.create({
                 SNAPSHOT_MIGRATION_NAME: c.inputs.crdName,
                 SM_UID: c.inputs.crdUid,
                 CONFIG_CHECKSUM: c.inputs.configChecksum,
-                TIER_TABLE_JSON: c.inputs.tierTableJson,
-                MAX_TOTAL_PODS: c.inputs.maxTotalPods,
+                TIER_POLICY_JSON: c.inputs.tierPolicyJson,
                 TIER_POLICY_CONFIGMAP: getRfsTierPolicyConfigMapName(c.inputs.sessionName),
-                MEMORY_SCALING_ENABLED: c.inputs.scalingEnabled,
                 RFS_MEMORY_TIER_LABEL: expr.literal(RFS_MEMORY_TIER_LABEL),
                 ...workflowScriptRootEnvVars(t.inputs.workflowParameters.workflowScriptsRoot)
             })
@@ -92,20 +88,15 @@ export const RfsBackfill = WorkflowBuilder.create({
                 b.inputs.targetConfig
             );
             const scaling = scalingFromOptions(b.inputs.documentBackfillConfig);
-            const scalingEnabled = expr.dig(backfillConfig, ["memoryScalingEnabled"], false);
             const tierTable = expr.getLoose(backfillConfig, "memoryScalingTierTable");
-            // The fleet-wide pod budget: maxTotalPods when set, else podReplicas keeps its
-            // meaning as the total (a maximum, not a constant, once scaling is on).
-            const effectiveMaxTotalPods = expr.dig(backfillConfig, ["maxTotalPods"],
-                expr.cast(expr.get(backfillConfig, "podReplicas")).to<number>());
             const backfillSession = expr.serialize(expr.makeDict({
                 sessionName: b.inputs.sessionName,
                 deploymentName: getRfsDeploymentName(b.inputs.sessionName),
-                memoryScaling: expr.makeDict({
-                    enabled: scalingEnabled,
-                    tiers: expr.cast(tierTable).to<string[]>(),
-                    max_total_pods: expr.cast(effectiveMaxTotalPods).to<number>(),
-                }),
+                memoryScaling: expr.mergeDicts(
+                    expr.makeDict({tiers: expr.cast(tierTable).to<string[]>()}),
+                    expr.ternary(expr.hasKey(backfillConfig, "maxTotalPods"),
+                        expr.makeDict({max_total_pods: expr.getLoose(backfillConfig, "maxTotalPods")}),
+                        expr.makeDict({}))),
             }));
             return b
                 .addStep("setupRfsConsoleConfig", MigrationConsole, "getConsoleConfig", c =>
@@ -127,6 +118,7 @@ export const RfsBackfill = WorkflowBuilder.create({
                         usesDedicatedCoordinator: expr.ternary(createRfsCluster, expr.literal("true"), expr.literal("false")),
                         fromSnapshotMigrationK8sLabel: b.inputs.migrationLabel,
                         consoleConfigContents: c.steps.setupRfsConsoleConfig.outputs.configContents,
+                        podReplicas: expr.asString(scaling.podReplicas),
                         tierPolicyConfigMap: getRfsTierPolicyConfigMapName(b.inputs.sessionName),
                     })
                 )
@@ -146,13 +138,13 @@ export const RfsBackfill = WorkflowBuilder.create({
                     {when: {templateExp: createRfsCluster}}
                 )
 
-                .addStep<"applyWorkerTiers", typeof DocumentBulkLoad, "startTierBackfillFromConfig", {key: number, value: string}>(
+                .addStep<"applyWorkerTiers", typeof DocumentBulkLoad, "startTierBackfillFromConfig", {tier: number, memoryOverride: string}>(
                     "applyWorkerTiers", DocumentBulkLoad, "startTierBackfillFromConfig", c =>
                     c.register({
                         ...selectInputsForRegister(b, c),
                         rfsCoordinatorConfig,
-                        memoryTier: expr.toString(expr.get(c.item, "key")),
-                        tierMemoryQuantity: expr.get(c.item, "value"),
+                        memoryTier: expr.toString(expr.get(c.item, "tier")),
+                        tierMemoryOverride: expr.get(c.item, "memoryOverride"),
                     }), {loopWith: steps => makeParameterLoop(steps.applyRfsDoneCronJob.outputs.tierEntries)}
                 )
 
@@ -162,9 +154,7 @@ export const RfsBackfill = WorkflowBuilder.create({
                         sessionName: b.inputs.sessionName,
                         crdName: b.inputs.crdName,
                         crdUid: b.inputs.crdUid,
-                        tierTableJson: c.steps.applyRfsDoneCronJob.outputs.tierTableJson,
-                        maxTotalPods: expr.asString(effectiveMaxTotalPods),
-                        scalingEnabled: expr.toString(scalingEnabled),
+                        tierPolicyJson: c.steps.applyRfsDoneCronJob.outputs.tierPolicyJson,
                     })
                 )
 

@@ -36,8 +36,11 @@ RESOURCE_UID_LABEL="${MIGRATION_RESOURCE_UID_LABEL}"
 # Keep the quantities of already-numbered tiers, including a previously clamped ceiling.
 kubectl get configmap "$TIER_POLICY_CONFIGMAP" --ignore-not-found -o json > /tmp/previous-rfs-policy.json
 CONSOLE_CONFIG_BASE64="$(python3 "$WORKFLOW_SCRIPTS_ROOT/resolveRfsTierTable.py" \
-    /tmp/previous-rfs-policy.json /tmp/rfs-tiers.json)"
-jq -c 'to_entries' /tmp/rfs-tiers.json > /tmp/rfs-tier-entries.json
+    /tmp/previous-rfs-policy.json /tmp/rfs-tier-policy.json)"
+# A single tier uses the worker's configured requests and limits verbatim.
+jq -c '.tiers | length as $count | to_entries | map({
+    tier: .key, memoryOverride: (if $count == 1 then "" else .value end)
+})' /tmp/rfs-tier-policy.json > /tmp/rfs-tier-entries.json
 
 render_cronjob_yaml() {
     cat <<YAML

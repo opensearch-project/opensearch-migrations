@@ -9,15 +9,13 @@ from pathlib import Path
 from kubernetes.utils.quantity import parse_quantity
 
 
-def resolve_tiers(previous, configured, enabled):
+def resolve_tiers(previous, configured):
     """Extend an existing ladder without changing the ordinal of a shard's next retry."""
     if not previous:
         return configured
     old_limit = parse_quantity(previous[-1])
     if parse_quantity(configured[-1]) < old_limit:
         raise ValueError("The backfill memory ceiling cannot decrease")
-    if not enabled:
-        return configured
     return previous + [size for size in configured if parse_quantity(size) > old_limit]
 
 
@@ -28,9 +26,9 @@ if __name__ == "__main__":
     previous = []
     if previous_cm:
         policy = json.loads(json.loads(previous_cm)["data"]["policy.json"])
-        if policy.get("memoryScalingEnabled", True) and not scaling["enabled"]:
-            raise ValueError("Memory scaling cannot be disabled once enabled")
         previous = policy["tierTable"]
-    scaling["tiers"] = resolve_tiers(previous, scaling["tiers"], scaling["enabled"])
-    Path(sys.argv[2]).write_text(json.dumps(scaling["tiers"]))
+    scaling["tiers"] = resolve_tiers(previous, scaling["tiers"])
+    if len(scaling["tiers"]) > 1 and "max_total_pods" not in scaling:
+        scaling["max_total_pods"] = int(os.environ["POD_REPLICAS"])
+    Path(sys.argv[2]).write_text(json.dumps(scaling))
     print(base64.b64encode(json.dumps(config).encode()).decode())

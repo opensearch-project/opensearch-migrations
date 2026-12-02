@@ -108,7 +108,7 @@ def compute_allocation(sweep_input):
     """Pure per-sweep arithmetic.
 
     sweep_input:
-      maxTotalPods: int
+      maxTotalPods: int, or null for a single tier with no configured cap
       tiers: [ {tier, eligible, waiting, neverAttempted, busyPods, ghostLeases,
                 currentReplicas} ]
         - eligible: incomplete items at this tier (leased + waiting)
@@ -122,15 +122,17 @@ def compute_allocation(sweep_input):
       caps: {tier: maxLeases}           # pod allocation + ghost leases
       replicas: {tier: n}               # Σ replicas ≤ maxTotalPods (above the inviolable busy floor)
     """
-    budget = int(sweep_input["maxTotalPods"])
     tiers = sorted(sweep_input["tiers"], key=lambda t: int(t["tier"]))
 
     if len(tiers) == 1:
         # Honor manual scale and pause with a single tier. Keep a worker for an expiring
         # lease; the status poll handles the final scale to zero on a memory-ceiling pause.
         state, = tiers
+        budget = sweep_input["maxTotalPods"]
         demand = max(1, state["eligible"] - state["ghostLeases"])
-        replicas = min(state["currentReplicas"], max(state["busyPods"], min(demand, budget)))
+        if budget is not None:
+            demand = min(demand, budget)
+        replicas = min(state["currentReplicas"], max(state["busyPods"], demand))
         return {"replicas": {"0": replicas}, "caps": {"0": replicas + state["ghostLeases"]}}
 
     alloc = {}
@@ -139,7 +141,7 @@ def compute_allocation(sweep_input):
         # Busy floor: inviolable, even if it exceeds the budget (never delete a busy pod).
         alloc[tier] = int(state.get("busyPods", 0))
 
-    remaining = max(0, budget - sum(alloc.values()))
+    remaining = max(0, sweep_input["maxTotalPods"] - sum(alloc.values()))
 
     # Higher-tier demand first: escalated shards are revealed-long chains whose remaining
     # length is irreducible wall-clock, so budget funds them before lower-tier breadth.
@@ -469,8 +471,7 @@ def main():
         state["currentReplicas"] = deployment_by_tier[tier].spec.replicas
 
     sweep_input = {
-        # For a fixed fleet, an operator can set a new replica budget with console backfill scale.
-        "maxTotalPods": policy["maxTotalPods"] if policy["memoryScalingEnabled"] else tiers[0]["currentReplicas"],
+        "maxTotalPods": policy["maxTotalPods"],
         "tiers": tiers,
     }
     result = compute_allocation(sweep_input)

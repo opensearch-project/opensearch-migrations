@@ -49,13 +49,7 @@
               "name": "configChecksum"
             },
             {
-              "name": "tierTableJson"
-            },
-            {
-              "name": "maxTotalPods"
-            },
-            {
-              "name": "scalingEnabled"
+              "name": "tierPolicyJson"
             },
             {
               "name": "imageMigrationConsoleLocation"
@@ -84,20 +78,12 @@
               "value": "{{inputs.parameters.configChecksum}}"
             },
             {
-              "name": "TIER_TABLE_JSON",
-              "value": "{{inputs.parameters.tierTableJson}}"
-            },
-            {
-              "name": "MAX_TOTAL_PODS",
-              "value": "{{inputs.parameters.maxTotalPods}}"
+              "name": "TIER_POLICY_JSON",
+              "value": "{{inputs.parameters.tierPolicyJson}}"
             },
             {
               "name": "TIER_POLICY_CONFIGMAP",
               "value": "{{=inputs.parameters.sessionName+'-rfs-tier-policy'}}"
-            },
-            {
-              "name": "MEMORY_SCALING_ENABLED",
-              "value": "{{inputs.parameters.scalingEnabled}}"
             },
             {
               "name": "RFS_MEMORY_TIER_LABEL",
@@ -222,7 +208,7 @@
                   },
                   {
                     "name": "backfillSession",
-                    "value": "{{=toJSON(sprig.dict(\"sessionName\", inputs.parameters.sessionName, \"deploymentName\", inputs.parameters.sessionName+'-rfs', \"memoryScaling\", sprig.dict(\"enabled\", sprig.dig('memoryScalingEnabled', false, fromJSON(inputs.parameters.documentBackfillConfig)), \"tiers\", fromJSON(inputs.parameters.documentBackfillConfig)['memoryScalingTierTable'], \"max_total_pods\", sprig.dig('maxTotalPods', fromJSON(inputs.parameters.documentBackfillConfig)['podReplicas'], fromJSON(inputs.parameters.documentBackfillConfig)))))}}"
+                    "value": "{{=toJSON(sprig.dict(\"sessionName\", inputs.parameters.sessionName, \"deploymentName\", inputs.parameters.sessionName+'-rfs', \"memoryScaling\", sprig.merge(sprig.dict(\"tiers\", fromJSON(inputs.parameters.documentBackfillConfig)['memoryScalingTierTable']), (('maxTotalPods' in fromJSON(inputs.parameters.documentBackfillConfig)) ? (sprig.dict(\"max_total_pods\", fromJSON(inputs.parameters.documentBackfillConfig)['maxTotalPods'])) : (sprig.dict())))))}}"
                   }
                 ]
               },
@@ -276,6 +262,10 @@
                   {
                     "name": "consoleConfigContents",
                     "value": "{{steps.setupRfsConsoleConfig.outputs.parameters.configContents}}"
+                  },
+                  {
+                    "name": "podReplicas",
+                    "value": "{{=sprig.dig('podReplicas', 1, fromJSON(inputs.parameters.documentBackfillConfig))}}"
                   },
                   {
                     "name": "tierPolicyConfigMap",
@@ -403,11 +393,11 @@
                   },
                   {
                     "name": "memoryTier",
-                    "value": "{{=string(item['key'])}}"
+                    "value": "{{=string(item['tier'])}}"
                   },
                   {
-                    "name": "tierMemoryQuantity",
-                    "value": "{{=item['value']}}"
+                    "name": "tierMemoryOverride",
+                    "value": "{{=item['memoryOverride']}}"
                   }
                 ]
               },
@@ -444,16 +434,8 @@
                     "value": "{{inputs.parameters.imageMigrationConsolePullPolicy}}"
                   },
                   {
-                    "name": "tierTableJson",
-                    "value": "{{steps.applyRfsDoneCronJob.outputs.parameters.tierTableJson}}"
-                  },
-                  {
-                    "name": "maxTotalPods",
-                    "value": "{{=sprig.dig('maxTotalPods', fromJSON(inputs.parameters.documentBackfillConfig)['podReplicas'], fromJSON(inputs.parameters.documentBackfillConfig))}}"
-                  },
-                  {
-                    "name": "scalingEnabled",
-                    "value": "{{=string(sprig.dig('memoryScalingEnabled', false, fromJSON(inputs.parameters.documentBackfillConfig)))}}"
+                    "name": "tierPolicyJson",
+                    "value": "{{steps.applyRfsDoneCronJob.outputs.parameters.tierPolicyJson}}"
                   }
                 ]
               },

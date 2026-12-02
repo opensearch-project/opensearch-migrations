@@ -456,7 +456,6 @@ function makeSnapshotMigrationManifest(
             documentBackfillJvmArgs: makeStringTypeProxy(expr.dig(config, ["documentBackfillConfig", "jvmArgs"], expr.literal(""))),
             documentBackfillLoggingConfigurationOverrideConfigMap: makeStringTypeProxy(expr.dig(config, ["documentBackfillConfig", "loggingConfigurationOverrideConfigMap"], expr.literal(""))),
             documentBackfillUseTargetClusterForWorkCoordination: makeDirectTypeProxy(expr.dig(config, ["documentBackfillConfig", "useTargetClusterForWorkCoordination"], false)),
-            documentBackfillMemoryScalingEnabled: makeDirectTypeProxy(expr.dig(config, ["documentBackfillConfig", "memoryScalingEnabled"], false)),
             documentBackfillMemoryScalingTierTable: makeDirectTypeProxy(expr.dig(config, ["documentBackfillConfig", "memoryScalingTierTable"], expr.literal([]))),
             documentBackfillResources: makeDirectTypeProxy(expr.dig(config, ["documentBackfillConfig", "resources"], expr.makeDict({}))),
             documentBackfillIndexAllowlist: makeDirectTypeProxy(expr.dig(config, ["documentBackfillConfig", "indexAllowlist"], expr.literal([]))),

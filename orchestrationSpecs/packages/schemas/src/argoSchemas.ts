@@ -267,9 +267,6 @@ export const ARGO_RFS_OPTIONS = makeOptionalDefaultedFieldsRequired(
         memoryScaling: true,
         ...OTEL_EXPORT_CONTROL_FIELD_MASK,
     }).extend({
-        memoryScalingEnabled: z.boolean().optional()
-            .describe("Enable additional memory tiers. Once enabled for a backfill it cannot be disabled.")
-            .meta({changeRestriction: "impossible", invariant: "enableOnly"}),
         memoryScalingTierTable: z.array(MEMORY_QUANTITY).optional()
             .describe("Worker memory tiers in order. The final quantity is the ceiling and cannot decrease.")
             .meta({changeRestriction: "impossible", invariant: "nonDecreasingMemoryCeiling"}),
@@ -315,7 +312,6 @@ export const ARGO_RFS_WORKFLOW_OPTION_KEYS = [
     // only ever receives its single opaque tier via RFS_WORKER_MEMORY_TIER.
     "maxTotalPods",
     "memoryScalingTierTable",
-    "memoryScalingEnabled",
 ] as const satisfies readonly (keyof z.infer<typeof ARGO_RFS_OPTIONS>)[];
 
 // Fields config lowering adds on top of the user-facing proxy schema, named as a

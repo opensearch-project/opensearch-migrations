@@ -528,24 +528,10 @@ function lastTierBytes(value: unknown): number | undefined {
     return parseK8sQuantity(value[value.length - 1]);
 }
 
-function memoryScalingChange(field: ProjectedField, previousValue: unknown, pendingValue: unknown): VapDryRunChange | undefined {
-    let blocked: boolean;
-    let restriction: string;
-    if (field.invariant === "enableOnly") {
-        blocked = previousValue === true && pendingValue !== true;
-        restriction = "Memory scaling cannot be disabled after it has been enabled.";
-    } else if (field.invariant === "nonDecreasingMemoryCeiling") {
-        const oldLimit = lastTierBytes(previousValue);
-        const newLimit = lastTierBytes(pendingValue);
-        blocked = oldLimit !== undefined && (newLimit === undefined || newLimit < oldLimit);
-        restriction = "The backfill memory ceiling cannot decrease or be removed.";
-    } else {
-        return undefined;
-    }
-    const path = field.specPath.join(".");
-    return {path, previousValue, pendingValue, changeRestriction: field.changeRestriction,
-        invariant: field.invariant, result: blocked ? "blocked" : "allowed",
-        message: blocked ? restriction : `${path} can be updated.`};
+function memoryCeilingDecreased(previous: unknown, pending: unknown): boolean {
+    const oldLimit = lastTierBytes(previous);
+    const newLimit = lastTierBytes(pending);
+    return oldLimit !== undefined && (newLimit === undefined || newLimit < oldLimit);
 }
 
 export function dryRunResourcePolicy(
@@ -578,9 +564,15 @@ export function dryRunResourcePolicy(
             }
 
             const path = field.specPath.join(".");
-            const scaling = memoryScalingChange(field, previousValue, pendingValue);
-            if (scaling) {
-                changes.push(scaling);
+            if (field.invariant === "nonDecreasingMemoryCeiling") {
+                const blocked = memoryCeilingDecreased(previousValue, pendingValue);
+                changes.push({
+                    path, previousValue, pendingValue,
+                    changeRestriction: field.changeRestriction,
+                    invariant: field.invariant,
+                    result: blocked ? "blocked" : "allowed",
+                    message: blocked ? "The backfill memory ceiling cannot decrease or be removed." : `${path} can be updated.`,
+                });
                 continue;
             }
             // Non-decreasing invariants are emitted as their own CEL rule before

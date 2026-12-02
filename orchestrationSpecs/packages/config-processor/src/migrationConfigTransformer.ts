@@ -525,30 +525,31 @@ export function resolveFailedDocumentStreamS3(
 export function resolveMemoryScalingTierTable(
     memoryScaling: { growthFactor?: number; maxMemory: string } | undefined,
     resources: { requests?: { memory?: string }; limits?: { memory?: string } } | undefined
-): Record<string, unknown> {
+): string[] {
     const startQuantity = resources?.requests?.memory;
     const limitQuantity = resources?.limits?.memory;
+    const baseLimit = limitQuantity ?? startQuantity ?? DEFAULT_RESOURCES.RFS.limits.memory;
     if (memoryScaling === undefined) {
-        const ceiling = limitQuantity ?? startQuantity ?? DEFAULT_RESOURCES.RFS.limits.memory;
-        return {memoryScalingEnabled: false, memoryScalingTierTable: [ceiling]};
+        return [baseLimit];
     }
     if (!startQuantity) {
         throw new Error("memoryScaling requires resources.requests.memory as the tier-0 starting size.");
     }
     const startBytes = parseK8sQuantity(startQuantity);
+    if (startBytes <= 0) throw new Error("memoryScaling requires a positive starting memory size.");
+    const maxBytes = parseK8sQuantity(memoryScaling.maxMemory);
+    const growthFactor = RFS_MEMORY_GROWTH_FACTOR.parse(memoryScaling.growthFactor);
+    if (maxBytes === parseK8sQuantity(baseLimit)) return [baseLimit];
     if (limitQuantity !== undefined && parseK8sQuantity(limitQuantity) !== startBytes) {
         throw new Error(
             `memoryScaling requires resources requests.memory (${startQuantity}) == limits.memory `
             + `(${limitQuantity}); each tier sets both to the same tier value.`);
     }
-    if (startBytes <= 0) throw new Error("memoryScaling requires a positive starting memory size.");
-    const maxBytes = parseK8sQuantity(memoryScaling.maxMemory);
     if (maxBytes < startBytes) {
         throw new Error(
             `memoryScaling.maxMemory (${memoryScaling.maxMemory}) must be at least the starting size `
             + `resources.requests.memory (${startQuantity}).`);
     }
-    const growthFactor = RFS_MEMORY_GROWTH_FACTOR.parse(memoryScaling.growthFactor);
     const MEBI = 1024 * 1024;
     // Keep the operator's quantities at both ends. Only intermediate tiers round up to whole Mi.
     const tierTable: string[] = [startQuantity];
@@ -565,10 +566,7 @@ export function resolveMemoryScalingTierTable(
     if (maxBytes > startBytes) {
         tierTable.push(memoryScaling.maxMemory);
     }
-    return {
-        memoryScalingEnabled: true,
-        memoryScalingTierTable: tierTable,
-    };
+    return tierTable;
 }
 
 function prepareDocumentBackfillConfig(
@@ -583,11 +581,12 @@ function prepareDocumentBackfillConfig(
     }
 
     const {documentTransforms, failedDocumentStream, memoryScaling, ...rest} = config;
+    const memoryScalingTierTable = resolveMemoryScalingTierTable(memoryScaling, rest.resources);
     const fileSourceRegistry = new FileSourceRegistry();
     const generatedConfig = lowerTransformPipeline(documentTransforms, fileSourceRegistry);
     return ARGO_RFS_OPTIONS.parse({
         ...rest,
-        ...(memoryScaling && rest.otelMetricsCollectorEndpoint === DEFAULT_OTEL_METRICS_COLLECTOR_ENDPOINT
+        ...(memoryScalingTierTable.length > 1 && rest.otelMetricsCollectorEndpoint === DEFAULT_OTEL_METRICS_COLLECTOR_ENDPOINT
             ? {otelMetricsCollectorEndpoint: "http://otel-collector-local:4317"} : {}),
         logLevels: {
             root: rest.logLevels?.root ?? "info",
@@ -595,7 +594,7 @@ function prepareDocumentBackfillConfig(
             failedRequests: rest.logLevels?.failedRequests ?? "warn",
         },
         ...resolveFailedDocumentStreamS3(failedDocumentStream, repoConfig, deploymentDefaults),
-        ...resolveMemoryScalingTierTable(memoryScaling, rest.resources),
+        memoryScalingTierTable,
         skipApproval: rest.skipApproval ?? skipApprovals,
         ...fileSourceRegistry.resolvedFields,
         ...collectionRoutingFields(collectionRouting),

@@ -78,12 +78,12 @@ describe("per-tier RFS deployment manifest", () => {
         expect(raw).toContain("migrations.opensearch.org/rfs-predecessor-crashes");
     });
 
-    it("sets the tier's memory for both requests and limits (Guaranteed QoS stays intact)", () => {
+    it("uses the base resources unless the tier supplies a memory override", () => {
         const resources = deployment.spec.template.spec.containers[0].resources;
         for (const side of ["requests", "limits"]) {
-            expect(resources).toContain(`sprig.merge(sprig.dict("memory", inputs.parameters.tierMemoryQuantity), fromJSON(inputs.parameters.resources)['${side}'])`);
+            expect(resources).toContain(`sprig.merge(sprig.dict("memory", inputs.parameters.tierMemoryOverride), fromJSON(inputs.parameters.resources)['${side}'])`);
         }
-        expect(resources).toContain("inputs.parameters.scalingEnabled == 'true'");
+        expect(resources).toContain("fromJSON(inputs.parameters.resources)");
     });
 
     it("raises the termination grace period to cover the worst-case clean shutdown", () => {

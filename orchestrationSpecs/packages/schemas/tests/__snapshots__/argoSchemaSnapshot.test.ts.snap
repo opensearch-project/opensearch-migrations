@@ -2421,7 +2421,7 @@ exports[`test schemas matches expected argo schema matches expected 1`] = `
                     "maxTotalPods": {
                       "type": "integer",
                       "minimum": 1,
-                      "description": "Fleet-wide cap on RFS worker pods ACROSS ALL memory tiers (a maximum, not a constant). Pod count is the throughput budget: per-pod load on the target is memory-independent. Only meaningful with memoryScaling; defaults to podReplicas when unset."
+                      "description": "Fleet-wide cap on RFS worker pods ACROSS ALL memory tiers (a maximum, not a constant). Pod count is the throughput budget: per-pod load on the target is memory-independent. When omitted, a single tier honors manual replica changes and multiple tiers share the podReplicas budget."
                     },
                     "indexAllowlist": {
                       "type": "array",
@@ -2555,12 +2555,6 @@ exports[`test schemas matches expected argo schema matches expected 1`] = `
                     "positionGapStopword": {
                       "type": "string",
                       "default": "a"
-                    },
-                    "memoryScalingEnabled": {
-                      "type": "boolean",
-                      "description": "Enable additional memory tiers. Once enabled for a backfill it cannot be disabled.",
-                      "changeRestriction": "impossible",
-                      "invariant": "enableOnly"
                     },
                     "memoryScalingTierTable": {
                       "type": "array",
@@ -5082,7 +5076,7 @@ exports[`test schemas matches expected argo user matches expected 1`] = `
                         "type": "integer",
                         "minimum": 0,
                         "default": 1,
-                        "description": "Initial number of RFS workers. After shard setup, the monitor trims surplus replicas as the remaining work declines. With memoryScaling enabled, maxTotalPods overrides this initial size and fleet budget."
+                        "description": "Initial number of RFS workers. After shard setup, the monitor trims surplus replicas as the remaining work declines. An explicit maxTotalPods overrides this initial size."
                       },
                       "minPodReplicas": {
                         "type": "integer",
@@ -5246,12 +5240,12 @@ exports[`test schemas matches expected argo user matches expected 1`] = `
                         "required": [
                           "maxMemory"
                         ],
-                        "description": "Memory-tier scaling for shards that out-size the worker fleet: a worker killed by an out-of-memory condition has its shard escalated and re-run on a fleet with more memory, growing geometrically from resources.requests.memory by growthFactor up to maxMemory. Omit to use a single memory tier. Enable scaling or raise the ceiling with workflow configure edit and workflow submit. Once enabled, scaling cannot be disabled and the ceiling cannot decrease. Requires resources requests.memory == limits.memory (the default)."
+                        "description": "Memory-tier scaling for shards that out-size the worker fleet: a worker killed by an out-of-memory condition has its shard escalated and re-run on a fleet with more memory, growing geometrically from resources.requests.memory by growthFactor up to maxMemory. Omitting this block or setting maxMemory to the worker limit uses a single tier. Raise the ceiling with workflow configure edit and workflow submit. The ceiling cannot decrease. Multiple tiers require equal memory requests and limits."
                       },
                       "maxTotalPods": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "Fleet-wide cap on RFS worker pods ACROSS ALL memory tiers (a maximum, not a constant). Pod count is the throughput budget: per-pod load on the target is memory-independent. Only meaningful with memoryScaling; defaults to podReplicas when unset."
+                        "description": "Fleet-wide cap on RFS worker pods ACROSS ALL memory tiers (a maximum, not a constant). Pod count is the throughput budget: per-pod load on the target is memory-independent. When omitted, a single tier honors manual replica changes and multiple tiers share the podReplicas budget."
                       },
                       "indexAllowlist": {
                         "type": "array",

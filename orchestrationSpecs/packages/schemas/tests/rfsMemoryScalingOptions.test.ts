@@ -1,10 +1,6 @@
 import {z} from "zod";
 import {ARGO_RFS_OPTIONS, USER_RFS_OPTIONS} from "../src";
 
-// memoryScaling turns on memory-tier scaling for the RFS backfill. Validation rules:
-// maxMemory must cover the starting size, requests.memory must equal limits.memory while the
-// feature is on (each tier sets both to the same value), and maxTotalPods only applies with
-// memoryScaling. Feature off (absent) must change nothing about the parsed config.
 describe("documentBackfillConfig.memoryScaling", () => {
     const base = {
         maxShardSizeBytes: 1024,
@@ -74,13 +70,10 @@ describe("documentBackfillConfig.memoryScaling", () => {
         expect(result.success).toBe(true);
     });
 
-    it("rejects maxTotalPods without memoryScaling", () => {
-        const result = USER_RFS_OPTIONS.safeParse({...base, maxTotalPods: 24});
-        expect(result.success).toBe(false);
-        if (!result.success) {
-            expect(result.error.issues).toEqual(expect.arrayContaining([
-                expect.objectContaining({path: ["maxTotalPods"]}),
-            ]));
+    it("accepts an explicit budget and unequal requests/limits for either single-tier spelling", () => {
+        const resources = {requests: {memory: "4Gi"}, limits: {memory: "8Gi"}};
+        for (const memoryScaling of [undefined, {maxMemory: "8192Mi"}]) {
+            expect(USER_RFS_OPTIONS.parse({...base, resources, memoryScaling, maxTotalPods: 24}).maxTotalPods).toBe(24);
         }
     });
 

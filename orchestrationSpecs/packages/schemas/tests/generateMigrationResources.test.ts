@@ -111,10 +111,10 @@ describe("generated migration resources", () => {
         }
     });
 
-    test("allows restriction overrides except for the one-way memory scaling fields", () => {
+    test("allows restriction overrides except for the memory ceiling", () => {
         for (const field of collectRestrictedProjectedFields()) {
             const annotationCheck = `'${changeRestrictionOverrideFieldAnnotation(field)}' in object.metadata.annotations`;
-            if (field.invariant === "enableOnly" || field.invariant === "nonDecreasingMemoryCeiling") {
+            if (field.invariant === "nonDecreasingMemoryCeiling") {
                 expect(vaps).not.toContain(annotationCheck);
             } else {
                 expect(vaps).toContain(annotationCheck);

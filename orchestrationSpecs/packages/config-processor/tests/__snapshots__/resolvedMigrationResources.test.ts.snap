@@ -233,7 +233,6 @@ exports[`resolved migration resources extracts resolved resource parameters from
       "documentBackfillMaxConnections": 8,
       "documentBackfillMaxLeaseDuration": "P1D",
       "documentBackfillMaxShardSizeBytes": 85899345920,
-      "documentBackfillMemoryScalingEnabled": false,
       "documentBackfillMemoryScalingTierTable": [
         "7000Mi",
       ],

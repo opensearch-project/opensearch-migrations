@@ -10,7 +10,7 @@ export interface FieldMeta {
     checksumFor?: ChecksumDependency[];
     /** Change restriction category for VAP generation. Omit for 'safe'. */
     changeRestriction?: 'impossible' | 'gated';
-    invariant?: "enableOnly" | "nonDecreasingMemoryCeiling";
+    invariant?: "nonDecreasingMemoryCeiling";
     /** With changeRestriction 'gated': only an increase needs approval; a decrease applies immediately. */
     gatedOnIncreaseOnly?: boolean;
 }
@@ -1132,7 +1132,7 @@ export const USER_RFS_WORKFLOW_OPTIONS = withScalableServiceValidation(z.object(
     ...scalableServiceWorkflowOptions(
         "RFS document backfill",
         "Initial number of RFS workers. After shard setup, the monitor trims surplus replicas as the remaining work declines." +
-            " With memoryScaling enabled, maxTotalPods overrides this initial size and fleet budget."
+            " An explicit maxTotalPods overrides this initial size."
     ).shape,
     jvmArgs: z.string().default("").optional()
         .describe(JVM_ARGS_DESC),
@@ -1181,12 +1181,13 @@ export const USER_RFS_WORKFLOW_OPTIONS = withScalableServiceValidation(z.object(
         .describe("Memory-tier scaling for shards that out-size the worker fleet: a worker killed by " +
             "an out-of-memory condition has its shard escalated and re-run on a fleet with more memory, " +
             "growing geometrically from resources.requests.memory by growthFactor up to maxMemory. " +
-            "Omit to use a single memory tier. Enable scaling or raise the ceiling with workflow configure edit and workflow submit. Once enabled, scaling cannot be disabled and the ceiling cannot decrease. " +
-            "Requires resources requests.memory == limits.memory (the default)."),
+            "Omitting this block or setting maxMemory to the worker limit uses a single tier. " +
+            "Raise the ceiling with workflow configure edit and workflow submit. The ceiling cannot decrease. " +
+            "Multiple tiers require equal memory requests and limits."),
     maxTotalPods: z.number().int().min(1).optional()
         .describe("Fleet-wide cap on RFS worker pods ACROSS ALL memory tiers (a maximum, not a constant). " +
             "Pod count is the throughput budget: per-pod load on the target is memory-independent. " +
-            "Only meaningful with memoryScaling; defaults to podReplicas when unset."),
+            "When omitted, a single tier honors manual replica changes and multiple tiers share the podReplicas budget."),
 }))
     .describe("Kubernetes deployment-level options for the Reindex From Snapshot (RFS) document backfill.");
 
@@ -1194,23 +1195,16 @@ export function validateMemoryScaling(
     ctx: z.RefinementCtx,
     data: {
         memoryScaling?: {growthFactor?: number, maxMemory: string},
-        maxTotalPods?: number,
         resources?: {requests?: {memory?: string}, limits?: {memory?: string}},
     }
 ) {
-    if (data.maxTotalPods !== undefined && data.memoryScaling === undefined) {
-        ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            message: "maxTotalPods only applies when memoryScaling is configured; use podReplicas otherwise.",
-            path: ["maxTotalPods"],
-        });
-    }
     if (data.memoryScaling === undefined) {
         return;
     }
     const requestMemory = data.resources?.requests?.memory;
     const limitMemory = data.resources?.limits?.memory;
     if (requestMemory !== undefined && limitMemory !== undefined
+        && parseK8sQuantity(data.memoryScaling.maxMemory) !== parseK8sQuantity(limitMemory)
         && parseK8sQuantity(requestMemory) !== parseK8sQuantity(limitMemory)) {
         ctx.addIssue({
             code: z.ZodIssueCode.custom,

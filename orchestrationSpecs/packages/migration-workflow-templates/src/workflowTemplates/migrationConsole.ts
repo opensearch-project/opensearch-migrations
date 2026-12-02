@@ -33,9 +33,8 @@ export const CONSOLE_BACKFILL_INFO = z.object({
     deploymentName: z.string(),
     // The Kubernetes monitor uses this table for both single- and multi-tier backfills.
     memoryScaling: z.object({
-        enabled: z.boolean(),
         tiers: z.array(z.string()),
-        max_total_pods: z.number(),
+        max_total_pods: z.number().optional(),
     }).optional(),
 });
 

@@ -17,21 +17,27 @@ SCRIPTS = (Path(__file__).resolve().parents[4] / 'orchestrationSpecs/packages/'
            'migration-workflow-templates/resources/scripts')
 
 
-def resolve_tier_config(tmp_path, old_tiers, configured, enabled=True, previously_enabled=True):
+def resolve_tier_config(tmp_path, old_tiers, configured, max_total_pods=None):
     previous = tmp_path / 'previous.json'
-    policy = {'data': {'policy.json': json.dumps({'tierTable': old_tiers, 'memoryScalingEnabled': previously_enabled})}}
+    policy = {'data': {'policy.json': json.dumps({'tierTable': old_tiers})}}
     previous.write_text(json.dumps(policy) if old_tiers else '')
-    table = tmp_path / 'tier-table.json'
+    table = tmp_path / 'tier-policy.json'
+    scaling = {'tiers': configured}
+    if max_total_pods is not None:
+        scaling['max_total_pods'] = max_total_pods
     config = {'backfill': {'reindex_from_snapshot': {'backfill_session_name': 'session',
-                                                     'memory_scaling': {'tiers': configured, 'enabled': enabled,
-                                                                        'max_total_pods': 2}}}}
+                                                     'memory_scaling': scaling}}}
     encoded = base64.b64encode(json.dumps(config).encode()).decode()
     output = subprocess.check_output([sys.executable, SCRIPTS / 'resolveRfsTierTable.py', previous, table],
-                                     env={**os.environ, 'CONSOLE_CONFIG_BASE64': encoded})
+                                     env={**os.environ, 'CONSOLE_CONFIG_BASE64': encoded, 'POD_REPLICAS': '6'})
     resolved = json.loads(table.read_text())
-    config['backfill']['reindex_from_snapshot']['memory_scaling']['tiers'] = resolved
+    config['backfill']['reindex_from_snapshot']['memory_scaling'] = resolved
     assert json.loads(base64.b64decode(output)) == config
-    return resolved
+    if len(resolved['tiers']) > 1 or max_total_pods is not None:
+        assert resolved['max_total_pods'] == (max_total_pods if max_total_pods is not None else 6)
+    else:
+        assert 'max_total_pods' not in resolved
+    return resolved['tiers']
 
 
 def test_monitor_and_manifest_renderer_use_the_same_stable_tier_numbers(tmp_path):
@@ -43,11 +49,12 @@ def test_monitor_and_manifest_renderer_use_the_same_stable_tier_numbers(tmp_path
     assert resolve_tier_config(tmp_path, raised, ['1Gi', '4Gi', '8Gi']) == [*raised, '4Gi', '8Gi']
 
 
-def test_enable_scaling_on_the_fixed_fleet_and_retain_its_tier_zero(tmp_path):
-    assert resolve_tier_config(tmp_path, [], ['4Gi'], enabled=False) == ['4Gi']
-    assert resolve_tier_config(tmp_path, ['4Gi'], ['4096Mi', '8Gi'], previously_enabled=False) == ['4Gi', '8Gi']
-    with pytest.raises(subprocess.CalledProcessError):
-        resolve_tier_config(tmp_path, ['4Gi'], ['4Gi'], enabled=False)
+@pytest.mark.parametrize('budget', [None, 2])
+def test_extend_single_tier_without_renumbering_or_lowering_the_ceiling(tmp_path, budget):
+    assert resolve_tier_config(tmp_path, [], ['4Gi'], budget) == ['4Gi']
+    assert resolve_tier_config(tmp_path, ['4Gi'], ['4096Mi'], budget) == ['4Gi']
+    assert resolve_tier_config(tmp_path, ['4Gi'], ['4096Mi', '8Gi'], budget) == ['4Gi', '8Gi']
+    assert resolve_tier_config(tmp_path, ['4Gi', '8Gi'], ['8Gi'], budget) == ['4Gi', '8Gi']
     with pytest.raises(subprocess.CalledProcessError):
         resolve_tier_config(tmp_path, ['4Gi', '8Gi'], ['4Gi', '6Gi'])
 

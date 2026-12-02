@@ -110,13 +110,9 @@ def test_feature_on_appends_the_new_fields(mocker):
     assert payload["shards_blocked_by_max_memory"] == 0
 
 
-@pytest.mark.parametrize("enabled,action", [
-    (True, "Raise memoryScaling.maxMemory"),
-    (False, "Set memoryScaling.maxMemory above 28000Mi"),
-])
-def test_ceiling_pause_reports_count_limit_and_operator_commands(mocker, enabled, action):
+def test_ceiling_pause_reports_count_limit_and_operator_commands(mocker):
     backfill = make_backfill(True)
-    backfill.memory_scaling = {"enabled": enabled, "tiers": ["28000Mi"], "max_total_pods": 2}
+    backfill.memory_scaling = {"tiers": ["28000Mi"]}
     mocker.patch.object(K8sRFSBackfill, "_retrieve_tier_deployment_statuses",
                         return_value={0: DeploymentStatus(running=0, pending=0, desired=0)})
     mocker.patch.object(backfill_rfs, "get_detailed_status_obj",
@@ -131,7 +127,7 @@ def test_ceiling_pause_reports_count_limit_and_operator_commands(mocker, enabled
     assert result.status == StepStateWithPause.PAUSED
     assert result.shards_blocked_by_max_memory == 2
     assert result.message == ("Backfill paused. 2 shards need more than the configured 28000Mi maximum. "
-                              f"{action} with workflow configure edit, then run workflow submit.")
+                              "Set memoryScaling.maxMemory above 28000Mi with workflow configure edit, then run workflow submit.")
     assert backfill.get_status().value == (BackfillStatus.PAUSED, result.message)
 
 
