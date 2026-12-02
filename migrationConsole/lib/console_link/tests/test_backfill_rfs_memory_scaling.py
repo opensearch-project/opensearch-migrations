@@ -131,7 +131,8 @@ def test_ceiling_pause_reports_count_limit_and_operator_commands(mocker):
     assert result.failed_documents_count_error == "query timed out"
     assert result.shards_blocked_by_max_memory == 2
     assert result.message == ("Backfill paused. 2 shards need more than the configured 28000Mi maximum. "
-                              "Set memoryScaling.maxMemory above 28000Mi with workflow configure edit, then run workflow submit.")
+                              "Set memoryScaling.maxMemory above 28000Mi with workflow configure edit, "
+                              "then run workflow submit.")
     assert backfill.get_status().value == (BackfillStatus.PAUSED, result.message)
 
 
