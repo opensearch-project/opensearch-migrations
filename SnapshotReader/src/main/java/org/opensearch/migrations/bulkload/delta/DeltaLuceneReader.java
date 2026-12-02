@@ -2,10 +2,16 @@ package org.opensearch.migrations.bulkload.delta;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 
+import org.opensearch.migrations.bulkload.common.DeltaMode;
 import org.opensearch.migrations.bulkload.common.DocumentChangeType;
 import org.opensearch.migrations.bulkload.common.LuceneDocumentChange;
 import org.opensearch.migrations.bulkload.lucene.BitSetConverter;
@@ -13,6 +19,8 @@ import org.opensearch.migrations.bulkload.lucene.LuceneDirectoryReader;
 import org.opensearch.migrations.bulkload.lucene.LuceneLeafReader;
 import org.opensearch.migrations.bulkload.lucene.LuceneReader;
 import org.opensearch.migrations.bulkload.lucene.ReaderAndBase;
+import org.opensearch.migrations.bulkload.models.ShardFileInfo;
+import org.opensearch.migrations.bulkload.models.ShardMetadata;
 import org.opensearch.migrations.bulkload.tracing.IRfsContexts;
 
 import lombok.extern.slf4j.Slf4j;
@@ -75,6 +83,17 @@ public class DeltaLuceneReader {
 
     private DeltaLuceneReader() {}
 
+    /** Segment names are local to one shard of one source index incarnation. */
+    @SuppressWarnings({"java:S100", "java:S1186"})
+    public record ShardReader(String indexUuid, int shardNumber, LuceneDirectoryReader reader) {}
+
+    @SuppressWarnings({"java:S100", "java:S1172", "java:S1186"})
+    private record SegmentIdentity(String indexUuid, int shardNumber, String segmentName) {}
+
+    private static final Comparator<SegmentIdentity> SEGMENT_ORDER = Comparator.comparing(SegmentIdentity::indexUuid)
+        .thenComparingInt(SegmentIdentity::shardNumber)
+        .thenComparing(SegmentIdentity::segmentName);
+
     /**
      * Container class for delta results containing both additions and deletions
      */
@@ -98,22 +117,22 @@ public class DeltaLuceneReader {
         int startDocId,
         IRfsContexts.IDeltaStreamContext deltaContext
     ) {
+        return readDeltaDocsByLeavesFromStartingPosition(
+            new ShardReader("", 0, previousReader), new ShardReader("", 0, currentReader),
+            startDocId, deltaContext, DeltaMode.UPDATES_AND_DELETES, Set.of());
+    }
+
+    public static DeltaResult readDeltaDocsByLeavesFromStartingPosition(
+        ShardReader previousReader, ShardReader currentReader, int startDocId,
+        IRfsContexts.IDeltaStreamContext deltaContext, DeltaMode mode, Set<String> sharedLegacySegments
+    ) {
         log.atInfo()
             .setMessage("Starting delta backfill from position {}")
             .addArgument(startDocId)
             .log();
 
-        var previousSegmentToLeafReader = new TreeMap<String, LuceneLeafReader>();
-        previousReader.leaves().forEach(
-            leaf ->
-                previousSegmentToLeafReader.put(leaf.reader().getSegmentName(), leaf.reader())
-        );
-
-        var currentSegmentToLeafReader = new TreeMap<String, LuceneLeafReader>();
-        currentReader.leaves().forEach(
-            leaf ->
-                currentSegmentToLeafReader.put(leaf.reader().getSegmentName(), leaf.reader())
-        );
+        var previousSegmentToLeafReader = indexSegments(previousReader, "previous", sharedLegacySegments);
+        var currentSegmentToLeafReader = indexSegments(currentReader, "current", sharedLegacySegments);
 
         log.atInfo()
             .setMessage("Found {} segments in previous and {} segments in current")
@@ -130,8 +149,10 @@ public class DeltaLuceneReader {
             .log();
 
         // Docs to remove are additions between new and old
-        var removes = getAdditionsBetweenSnapshot(currentSegmentToLeafReader, previousSegmentToLeafReader, 0);
-        var additions = getAdditionsBetweenSnapshot(previousSegmentToLeafReader, currentSegmentToLeafReader, 0);
+        var removes = mode == DeltaMode.UPDATES_ONLY ? List.<ReaderAndBase>of()
+            : getAdditionsBetweenSnapshot(currentSegmentToLeafReader, previousSegmentToLeafReader, 0);
+        var additions = mode == DeltaMode.DELETES_ONLY ? List.<ReaderAndBase>of()
+            : getAdditionsBetweenSnapshot(previousSegmentToLeafReader, currentSegmentToLeafReader, 0);
 
         // Calculate and record metrics
         var totalDocsToRemove = removes.stream()
@@ -147,8 +168,12 @@ public class DeltaLuceneReader {
             .sum();
         
         // Record metrics
-        deltaContext.recordDeltaDeletions(totalDocsToRemove);
-        deltaContext.recordDeltaAdditions(totalDocsToAdd);
+        if (mode != DeltaMode.UPDATES_ONLY) {
+            deltaContext.recordDeltaDeletions(totalDocsToRemove);
+        }
+        if (mode != DeltaMode.DELETES_ONLY) {
+            deltaContext.recordDeltaAdditions(totalDocsToAdd);
+        }
 
         log.atInfo()
             .setMessage("Delta Snapshot will process {} deleted docs and {} added docs")
@@ -177,10 +202,56 @@ public class DeltaLuceneReader {
         return new DeltaResult(additionsStream, deletionsStream);
     }
 
-    private static List<ReaderAndBase> getAdditionsBetweenSnapshot(TreeMap<String, LuceneLeafReader>
-      previousSegmentReaderMap, TreeMap<String, LuceneLeafReader> currentSegmentReaderMap, int startingOffset) {
-        var previousSnapshotSegmentReaderKeys = new TreeSet<>(previousSegmentReaderMap.keySet());
-        var currentSnapshotSegmentReaderKeys = new TreeSet<>(currentSegmentReaderMap.keySet());
+    // Legacy Lucene segments have no UUID. Compare immutable core files in the same repository shard.
+    public static Set<String> sharedLegacySegments(ShardMetadata previous, ShardMetadata current) {
+        if (previous.getIndexId() == null || !previous.getIndexId().equals(current.getIndexId())
+                || previous.getShardId() != current.getShardId()) {
+            return Set.of();
+        }
+        var oldSegments = segmentFiles(previous);
+        var newSegments = segmentFiles(current);
+        oldSegments.entrySet().removeIf(entry -> !entry.getValue().equals(newSegments.get(entry.getKey())));
+        return oldSegments.keySet();
+    }
+
+    private static Map<String, Set<ShardFileInfo.ShardFileKey>> segmentFiles(ShardMetadata shard) {
+        var segments = new HashMap<String, Set<ShardFileInfo.ShardFileKey>>();
+        for (var file : shard.getFiles()) {
+            String name = file.getPhysicalName();
+            int dot = name.indexOf('.');
+            if (!name.startsWith("_") || dot < 2 || name.endsWith(".del") || name.endsWith(".liv")) {
+                continue;
+            }
+            int suffix = name.indexOf('_', 1);
+            String segment = name.substring(0, suffix > 0 && suffix < dot ? suffix : dot);
+            segments.computeIfAbsent(segment, ignored -> new HashSet<>()).add(file.key());
+        }
+        return segments;
+    }
+
+    private static String segmentKey(LuceneLeafReader reader, String snapshot, Set<String> sharedLegacySegments) {
+        var id = reader.getSegmentId();
+        if (id != null) return reader.getSegmentName() + ":id:" + id;
+        return reader.getSegmentName() + ":" + (sharedLegacySegments.contains(reader.getSegmentName()) ? "shared" : snapshot);
+    }
+
+    private static TreeMap<SegmentIdentity, LuceneLeafReader> indexSegments(ShardReader shard, String snapshot, Set<String> sharedLegacySegments) {
+        var segments = new TreeMap<SegmentIdentity, LuceneLeafReader>(SEGMENT_ORDER);
+        if (shard != null) {
+            for (var leaf : shard.reader().leaves()) {
+                var key = new SegmentIdentity(shard.indexUuid(), shard.shardNumber(), segmentKey(leaf.reader(), snapshot, sharedLegacySegments));
+                segments.put(key, leaf.reader());
+            }
+        }
+        return segments;
+    }
+
+    private static List<ReaderAndBase> getAdditionsBetweenSnapshot(TreeMap<SegmentIdentity, LuceneLeafReader>
+      previousSegmentReaderMap, TreeMap<SegmentIdentity, LuceneLeafReader> currentSegmentReaderMap, int startingOffset) {
+        var previousSnapshotSegmentReaderKeys = new TreeSet<>(SEGMENT_ORDER);
+        previousSnapshotSegmentReaderKeys.addAll(previousSegmentReaderMap.keySet());
+        var currentSnapshotSegmentReaderKeys = new TreeSet<>(SEGMENT_ORDER);
+        currentSnapshotSegmentReaderKeys.addAll(currentSegmentReaderMap.keySet());
 
         var onlyInCurrentSnapshotSegmentReaderKeys = new TreeSet<>(currentSnapshotSegmentReaderKeys);
         onlyInCurrentSnapshotSegmentReaderKeys.removeAll(previousSnapshotSegmentReaderKeys);

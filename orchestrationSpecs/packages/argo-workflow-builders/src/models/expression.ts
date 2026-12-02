@@ -193,8 +193,8 @@ type DeepStripUndefined<T> =
     T extends MissingField ? MissingField :
         // Serialized payload preserved; scrub inside the payload
         T extends Serialized<infer U> ? Serialized<DeepStripUndefined<Exclude<U, undefined>>> :
-            // arrays
-            T extends readonly (infer U)[] ? readonly DeepStripUndefined<Exclude<U, undefined>>[] :
+            // Preserve tuple positions and the array's readonly modifier.
+            T extends readonly unknown[] ? { [K in keyof T]: DeepStripUndefined<Exclude<T[K], undefined>> } :
                 // objects (including records)
                 T extends object ? { [K in keyof T]-?: DeepStripUndefined<Exclude<T[K], undefined>> } :
                     // primitives / strings / numbers / booleans
@@ -358,6 +358,12 @@ type DigValue<
 type ElemFromArrayExpr<A extends BaseExpression<any[], any>> =
     ResultOf<A> extends (infer U)[] ? Extract<U, PlainObject> : never;
 
+export class ArrayWithoutKeyExpression<T extends PlainRecord> extends BaseExpression<T[], "complicatedExpression"> {
+    constructor(public readonly array: BaseExpression<T[]>, public readonly key: Extract<keyof T, string>) {
+        super("array_without_key");
+    }
+}
+
 export class ArrayIndexExpression<
     A extends BaseExpression<any[], CA>,
     I extends BaseExpression<number, CI>,
@@ -425,6 +431,15 @@ export class FromParameterExpression<
     }
 }
 
+export class OptionalOutputExpression<T extends string> extends BaseExpression<T, "complicatedExpression"> {
+    constructor(
+        public readonly source: StepOutputSource | TaskOutputSource,
+        public readonly defaultValue: BaseExpression<T>
+    ) {
+        super("optional_output");
+    }
+}
+
 export class TaskDataExpression<T extends PlainObject> extends BaseExpression<T, "govaluate"> {
     constructor(public readonly taskType: TaskType, public readonly name: string, public readonly key: string) {
         super("task_data");
@@ -465,20 +480,21 @@ type JsonPathExpressionBrand = {
 // unwrap nested Serialized<...> markers so we serialize the logical payload once
 // instead of producing doubly-serialized nested fields.
 type NormalizeSerializedForToBoundary<T extends PlainObject> =
+    PlainObject extends T ? T :
     T extends Serialized<infer U>
         ? U
-        : T extends readonly (infer U)[]
-            ? U extends PlainObject ? Array<NormalizeSerializedForToBoundary<U>> : never
-            : T extends (infer U)[]
-                ? U extends PlainObject ? Array<NormalizeSerializedForToBoundary<U>> : never
-                : T extends Record<string, PlainObject>
-                    ? {
-                        [K in keyof T]:
-                        T[K] extends PlainObject ? NormalizeSerializedForToBoundary<T[K]> : never
-                    }
-                    : T;
+        : T extends readonly PlainObject[]
+            ? {
+                -readonly [K in keyof T]:
+                T[K] extends PlainObject ? NormalizeSerializedForToBoundary<T[K]> : never
+            }
+            : T extends Record<string, PlainObject>
+                ? {
+                    [K in keyof T]: NormalizeSerializedForToBoundary<T[K]>
+                }
+                : T;
 type SerializedBoundaryResult<R extends PlainObject> =
-    Serialized<DeepWiden<NormalizeSerializedForToBoundary<R>>>;
+    Serialized<NormalizeSerializedForToBoundary<R>>;
 
 type RejectWithParamHybridForSerialize<T extends PlainObject> =
     T extends ArgoWithParamHybridBrand ? never : T;
@@ -1018,7 +1034,15 @@ class ExprBuilder {
         >("sprig.merge", [left, right] as const);
     }
 
+    withoutKey<T extends PlainRecord>(array: BaseExpression<T[]>, key: Extract<keyof T, string>) {
+        return new ArrayWithoutKeyExpression(array, key);
+    }
+
     // Array operations
+    asInt(value: BaseExpression<number | string>): BaseExpression<number, "complicatedExpression"> {
+        return fn<number, ExpressionType, "complicatedExpression">("asInt", value);
+    }
+
     index<
         A extends BaseExpression<any[], any>,
         I extends BaseExpression<number, any>
@@ -1048,6 +1072,14 @@ class ExprBuilder {
     }
 
     // Parameter functions
+    /** Argo parameters are strings; safely default an output when its step or task was skipped. */
+    optionalOutput<T extends string>(
+        output: FromParameterExpression<T, StepOutputSource | TaskOutputSource>,
+        defaultValue: AllowLiteralOrExpression<NoInfer<T>>
+    ): TemplateExpression<T> {
+        return new OptionalOutputExpression<T>(output.source, toExpression(defaultValue));
+    }
+
     taskData<T extends PlainObject>(
         taskType: TaskType,
         taskName: string,

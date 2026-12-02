@@ -11,13 +11,16 @@ import {
     PER_SOURCE_CREATE_SNAPSHOTS_CONFIG,
     SOURCE_CLUSTER_CONFIG,
     FieldMeta, ChecksumDependency,
-    USER_CREATE_SNAPSHOT_OPTIONS,
     USER_PROXY_PROCESS_OPTIONS, USER_PROXY_WORKFLOW_OPTIONS,
     USER_RFS_PROCESS_OPTIONS,
     ARGO_PROXY_OPTIONS,
     TRANSFORM_PIPELINE,
     TRANSFORM_CONTEXT_VALUE,
     DEPLOYMENT_DEFAULTS_CONFIG,
+    SNAPSHOT_MIGRATION_CONFIG,
+    SOURCE_CLUSTER_CONNECTION_IDENTITY,
+    TARGET_CLUSTER_CONNECTION_IDENTITY,
+    snapshotLagDurationSeconds,
     FAILED_DOCUMENT_STREAM_CONFIG,
 } from '@opensearch-migrations/schemas';
 import {StreamSchemaTransformer} from './streamSchemaTransformer';
@@ -28,47 +31,41 @@ import { generateSemaphoreKey, resolveSerializeSnapshotCreation } from './semaph
 import { crdName } from './crdNaming';
 import {validateInputAgainstUnifiedSchema} from "./unifiedSchemaValidator";
 import {FileSourceRegistry} from "./fileSourceUtils";
+import {planSnapshotSequences} from "./snapshotSequencePlanner";
+import {expandBackfillPolicies} from "./expandBackfillPolicies";
 
 type InputConfig = z.infer<typeof OVERALL_MIGRATION_CONFIG>;
 type OutputConfig = z.infer<typeof ARGO_MIGRATION_CONFIG_PRE_ENRICH>;
-type SolrBackupNormalizedConfig = {
-    externalBackupName?: string;
-    collectionAllowlist: string[];
-    topology?: "cloud" | "standalone";
-    otelTraceExportEnabled?: boolean;
-    otelMetricsExportEnabled?: boolean;
-    otelTraceCollectorEndpoint?: string;
-    otelMetricsCollectorEndpoint?: string;
-    jvmArgs?: string;
-    loggingConfigurationOverrideConfigMap?: string;
+type PendingSnapshotMigration = Omit<z.infer<typeof SNAPSHOT_MIGRATION_CONFIG>,
+    "configChecksum" | "checksumForReplayer" | "workloadIdentityChecksum" | "resourceUid" | "resourceName">;
+type PendingSnapshot = Omit<z.input<typeof PER_SOURCE_CREATE_SNAPSHOTS_CONFIG>,
+    "dependsOn" | "configChecksum" | "resourceUid">;
+type PendingSnapshots = {
+    sourceConfig: OutputConfig["snapshots"][number]["sourceConfig"];
+    createSnapshotConfig: PendingSnapshot[];
 };
-type SolrExternalBackupNormalizedConfig = SolrBackupNormalizedConfig & {
-    externalBackupName: string;
-};
-type WorkflowGeneratedSnapshotConfig = {
-    createSnapshotConfig: z.infer<typeof USER_CREATE_SNAPSHOT_OPTIONS>;
-};
-type WorkflowExternalSnapshotConfig = {
-    externallyManagedSnapshotName: string;
-};
-type WorkflowSnapshotNameConfig = WorkflowGeneratedSnapshotConfig | WorkflowExternalSnapshotConfig;
-type NormalizedSnapshotDefinition = {
-    repoName: string;
-    config: WorkflowSnapshotNameConfig;
-    solrBackupConfig?: SolrBackupNormalizedConfig;
-};
-type NormalizedSnapshotInfo = {
-    repos?: z.infer<typeof SOURCE_CLUSTER_REPOS_RECORD>;
-    snapshots: Record<string, NormalizedSnapshotDefinition>;
-    serializeSnapshotCreation?: boolean;
-};
-type NormalizedSourceCluster = Omit<z.infer<typeof SOURCE_CLUSTER_CONFIG>, "snapshotInfo"> & {
-    snapshotInfo?: NormalizedSnapshotInfo;
-};
+type NormalizedSnapshotInfo = NonNullable<ReturnType<typeof normalizeSnapshotInfo>>;
+type NormalizedSnapshotDefinition = NormalizedSnapshotInfo["snapshots"][string];
+type SolrExternalBackupNormalizedConfig = Extract<
+    Extract<NormalizedSnapshotDefinition, {solrBackupConfig: object}>["solrBackupConfig"],
+    {externalBackupName: string}
+>;
+type WorkflowSnapshotNameConfig = NormalizedSnapshotDefinition["config"];
+type WorkflowGeneratedSnapshotConfig = Extract<WorkflowSnapshotNameConfig, {createSnapshotConfig: object}>;
+type WorkflowExternalSnapshotConfig = Extract<WorkflowSnapshotNameConfig, {externallyManagedSnapshotName: string}>;
+export type NormalizedUserConfig = ReturnType<typeof normalizeUserConfig>;
+export type ValidatedUserConfig = NormalizedUserConfig & {backfillMaterializationConfig?: string};
+type NormalizedSourceCluster = NormalizedUserConfig["sourceClusters"][string];
 type ClusterAuthConfig = z.infer<typeof SOURCE_CLUSTER_CONFIG>["authConfig"];
-export type NormalizedUserConfig = Omit<InputConfig, "kafkaClusterConfiguration" | "sourceClusters"> & {
-    kafkaClusterConfiguration: Record<string, z.infer<typeof KAFKA_CLUSTER_CONFIG>>;
-    sourceClusters: Record<string, NormalizedSourceCluster>;
+type ClusterConnectionConfig = Pick<NormalizedSourceCluster, "endpoint" | "allowInsecure" | "authConfig">
+    & Partial<Pick<NormalizedSourceCluster, "solrContextPath">>
+    & {label: string};
+type PreparedUserConfig = Omit<NormalizedUserConfig, "sourceClusters"> & {
+    sourceClusters: Record<string, Omit<NormalizedSourceCluster, "snapshotInfo"> & {
+        snapshotInfo: (Omit<NormalizedSnapshotInfo, "repos"> & {
+            repos?: Record<string, z.infer<typeof DENORMALIZED_REPO_CONFIG>>;
+        }) | undefined;
+    }>;
 };
 
 /** Kafka version deployed by auto-created clusters. Not user-configurable. */
@@ -114,7 +111,7 @@ async function rewriteRepoEndpointIfLocalStack(
 
 async function rewriteRepoRecordEndpointIfLocalStack(
     snapshotRepos: z.infer<typeof SOURCE_CLUSTER_REPOS_RECORD>
-): Promise<z.infer<typeof SOURCE_CLUSTER_REPOS_RECORD>>
+): Promise<Record<string, z.infer<typeof DENORMALIZED_REPO_CONFIG>>>
 {
     const entries = Object.entries(snapshotRepos);
     const rewrittenEntries = await Promise.all(
@@ -159,7 +156,7 @@ function makeProxyServiceEndpoint(proxyName: string, listenPort: number, hasTls:
     return `${hasTls ? "https" : "http"}://${proxyName}:${listenPort}`;
 }
 
-function validateNoExtraKeys(data: any, schema: z.ZodTypeAny, path: string[] = []): void {
+function validateNoExtraKeys(data: any, schema: z.core.$ZodType, path: string[] = []): void {
     const schemaType = schema.constructor.name;
     
     if (schemaType === 'ZodObject') {
@@ -214,9 +211,9 @@ function validateNoExtraKeys(data: any, schema: z.ZodTypeAny, path: string[] = [
             // Prioritize extra key errors over parse errors
             throw extraKeyError || parseError || new Error('No valid union option found');
         }
-    } else if (schemaType === 'ZodOptional' || schemaType === 'ZodDefault') {
+    } else if (schema instanceof z.ZodOptional || schema instanceof z.ZodDefault || schema instanceof z.ZodPrefault) {
         if (data !== undefined) {
-            validateNoExtraKeys(data, (schema as z.ZodOptional<any> | z.ZodDefault<any>).unwrap(), path);
+            validateNoExtraKeys(data, schema.unwrap(), path);
         }
     } else if (schemaType === 'ZodRecord' && typeof data === 'object' && data !== null) {
         Object.values(data).forEach((value, index) => {
@@ -602,17 +599,13 @@ function prepareProxyConfig(
 }
 
 function normalizeTrafficConfig(traffic: InputConfig["traffic"]): InputConfig["traffic"] {
-    // Drop user-schema sentinel placeholders that are equivalent to omission so
-    // AJV validates the canonical user config rather than Zod's empty-string defaults.
     if (!traffic) {
         return traffic;
     }
 
     const normalizedProxies: NonNullable<InputConfig["traffic"]>["proxies"] = {};
     for (const [key, proxy] of Object.entries(traffic.proxies ?? {})) {
-        let normalized = proxy.kafkaTopic === ""
-            ? (({kafkaTopic, ...rest}) => rest)(proxy)
-            : proxy;
+        let normalized = proxy;
 
         // Secure-by-default: inject self-signed TLS when no TLS config is specified.
         // Users can opt out with tls.mode: "plaintext".
@@ -638,27 +631,16 @@ function normalizeTrafficConfig(traffic: InputConfig["traffic"]): InputConfig["t
         normalizedProxies[key] = normalized;
     }
 
-    const normalizedS3Sources: NonNullable<InputConfig["traffic"]>["s3Sources"] = {};
-    for (const [key, s3] of Object.entries(traffic.s3Sources ?? {})) {
-        // Same sentinel-placeholder strip as proxies — empty-string kafkaTopic
-        // means "default to the source name", and the unified schema rejects
-        // empty strings for that field.
-        const normalized = s3.kafkaTopic === ""
-            ? (({kafkaTopic, ...rest}) => rest)(s3)
-            : s3;
-        normalizedS3Sources[key] = normalized;
-    }
-
     return {
         ...traffic,
         proxies: normalizedProxies,
-        s3Sources: normalizedS3Sources,
+        s3Sources: traffic.s3Sources ?? {},
     };
 }
 
 function normalizeSnapshotInfo(
     snapshotInfo: z.infer<typeof SOURCE_CLUSTER_CONFIG>["snapshotInfo"]
-): NormalizedSnapshotInfo | undefined {
+) {
     if (!snapshotInfo) {
         return undefined;
     }
@@ -666,69 +648,54 @@ function normalizeSnapshotInfo(
         return snapshotInfo;
     }
 
+    const snapshots = Object.entries(snapshotInfo.backups).map(([label, backup]) => {
+        if ("createBackupConfig" in backup) {
+            const {repoName, createBackupConfig} = backup;
+            const {collectionAllowlist, topology, ...createBackupOptions} = createBackupConfig;
+            const normalizedCollectionAllowlist = collectionAllowlist ?? [];
+            return [
+                label,
+                {
+                    repoName,
+                    config: {
+                        createSnapshotConfig: {
+                            ...createBackupOptions,
+                            solrCollections: normalizedCollectionAllowlist,
+                            ...(topology ? {solrTopology: topology} : {}),
+                        },
+                    },
+                    solrBackupConfig: {
+                        collectionAllowlist: normalizedCollectionAllowlist,
+                        ...(topology ? {topology} : {}),
+                    },
+                },
+            ] satisfies [string, object];
+        }
+
+        const {externalBackupName, repoName, collectionAllowlist, ...solrBackupOptions} = backup;
+        return [
+            label,
+            {
+                repoName,
+                config: {externallyManagedSnapshotName: externalBackupName},
+                solrBackupConfig: {
+                    ...solrBackupOptions,
+                    externalBackupName,
+                    collectionAllowlist: collectionAllowlist ?? [],
+                },
+            },
+        ] satisfies [string, object];
+    });
     return {
         repos: snapshotInfo.repos,
         serializeSnapshotCreation: snapshotInfo.serializeSnapshotCreation,
-        snapshots: Object.fromEntries(
-            Object.entries(snapshotInfo.backups).map(([label, backup]) => {
-                if ("createBackupConfig" in backup) {
-                    const {
-                        repoName,
-                        createBackupConfig,
-                    } = backup;
-                    const {
-                        collectionAllowlist,
-                        topology,
-                        ...createBackupOptions
-                    } = createBackupConfig;
-                    const normalizedCollectionAllowlist = collectionAllowlist ?? [];
-                    return [
-                        label,
-                        {
-                            repoName,
-                            config: {
-                                createSnapshotConfig: {
-                                    ...createBackupOptions,
-                                    solrCollections: normalizedCollectionAllowlist,
-                                    ...(topology ? {solrTopology: topology} : {}),
-                                },
-                            },
-                            solrBackupConfig: {
-                                collectionAllowlist: normalizedCollectionAllowlist,
-                                ...(topology ? {topology} : {}),
-                            },
-                        },
-                    ];
-                }
-
-                const {
-                    externalBackupName,
-                    repoName,
-                    collectionAllowlist,
-                    ...solrBackupOptions
-                } = backup;
-                return [
-                    label,
-                    {
-                        repoName,
-                        config: {
-                            externallyManagedSnapshotName: externalBackupName,
-                        },
-                        solrBackupConfig: {
-                            ...solrBackupOptions,
-                            externalBackupName,
-                            collectionAllowlist: collectionAllowlist ?? [],
-                        },
-                    },
-                ];
-            })
-        ),
+        snapshots: Object.fromEntries<(typeof snapshots)[number][1]>(snapshots),
     };
 }
 
 function normalizeSourceClusters(
     sourceClusters: InputConfig["sourceClusters"]
-): NormalizedUserConfig["sourceClusters"] {
+) {
     return Object.fromEntries(
         Object.entries(sourceClusters).map(([sourceName, sourceCluster]) => [
             sourceName,
@@ -736,7 +703,7 @@ function normalizeSourceClusters(
                 ...sourceCluster,
                 snapshotInfo: normalizeSnapshotInfo(sourceCluster.snapshotInfo),
             },
-        ])
+        ] satisfies [string, object])
     );
 }
 
@@ -751,10 +718,10 @@ function normalizeUserConfigForValidation(userConfig: InputConfig): InputConfig 
                 normalizeKafkaClusterConfig(cluster)
             ])
         ),
-    } as InputConfig;
+    };
 }
 
-export function normalizeUserConfig(userConfig: InputConfig): NormalizedUserConfig {
+export function normalizeUserConfig(userConfig: InputConfig) {
     const validationNormalized = normalizeUserConfigForValidation(userConfig);
     return {
         ...validationNormalized,
@@ -885,12 +852,12 @@ function needsSolrExternalPrepare(
     snapshotDef: NormalizedSnapshotDefinition
 ): snapshotDef is NormalizedSnapshotDefinition & { solrBackupConfig: SolrExternalBackupNormalizedConfig } {
     return isSolrSourceVersion(sourceCluster.version)
-        && snapshotDef.solrBackupConfig !== undefined
-        && snapshotDef.solrBackupConfig.externalBackupName !== undefined
+        && "solrBackupConfig" in snapshotDef
+        && "externalBackupName" in snapshotDef.solrBackupConfig
         && isExternalSnapshot(snapshotDef.config);
 }
 
-function solrCreateSnapshotConfigForBackup(snapshotDef: NormalizedSnapshotDefinition & { solrBackupConfig: SolrBackupNormalizedConfig }) {
+function solrCreateSnapshotConfigForBackup(snapshotDef: NormalizedSnapshotDefinition & { solrBackupConfig: SolrExternalBackupNormalizedConfig }) {
     const {
         externalBackupName: _externalBackupName,
         collectionAllowlist,
@@ -905,7 +872,7 @@ function solrCreateSnapshotConfigForBackup(snapshotDef: NormalizedSnapshotDefini
 }
 
 function solrCollectionAllowlistForSnapshot(snapshotDef: NormalizedSnapshotDefinition): string[] {
-    return snapshotDef.solrBackupConfig?.collectionAllowlist ?? [];
+    return "solrBackupConfig" in snapshotDef ? snapshotDef.solrBackupConfig.collectionAllowlist : [];
 }
 
 function applySolrCollectionAllowlist<T extends {indexAllowlist?: string[]} | undefined>(
@@ -932,7 +899,7 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
         super(OVERALL_MIGRATION_CONFIG, ARGO_MIGRATION_CONFIG_PRE_ENRICH);
     }
 
-    validateInput(data: unknown): NormalizedUserConfig {
+    validateInput(data: unknown): ValidatedUserConfig {
         // First pass: zod schema validation (including refinements)
         const parsed = super.validateInput(data);
         const validationNormalized = normalizeUserConfigForValidation(parsed);
@@ -944,33 +911,48 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
         // Third pass: check for extra keys
         validateNoExtraKeys(data, OVERALL_MIGRATION_CONFIG);
 
-        return normalizeUserConfig(parsed);
+        return {
+            ...expandBackfillPolicies(normalizeUserConfig(parsed)),
+            // Retain original input so every round applies the same validation, defaults, and
+            // normalization. Re-parsing normalized options can change checksum field order.
+            ...(parsed.snapshotMigrationConfigs.some(migration => migration.backfill) ? {
+                backfillMaterializationConfig: JSON.stringify({
+                    userConfig: data, deploymentDefaults: this.deploymentDefaults,
+                }),
+            } : {}),
+        };
     }
 
-    async transform(input: NormalizedUserConfig): Promise<OutputConfig> {
+    async transform(input: ValidatedUserConfig): Promise<OutputConfig> {
+        if (input.snapshotMigrationConfigs.some(migration => migration.backfill) && !input.backfillMaterializationConfig) {
+            throw new Error("Repeated backfills must be validated from their original user configuration");
+        }
         const processedInput = await this.preprocessInput(input);
-        return await this.transformSync(processedInput);
+        const output = await this.transformSync(processedInput);
+        for (const plan of output.snapshotSequences ?? []) {
+            if (plan.repeat) plan.materializationConfig = input.backfillMaterializationConfig;
+        }
+        return output;
     }
 
-    private async preprocessInput(input: NormalizedUserConfig): Promise<NormalizedUserConfig> {
-        const processedSourceClusters = {...input.sourceClusters};
+    private async preprocessInput(input: NormalizedUserConfig): Promise<PreparedUserConfig> {
+        const processedSourceClusters: PreparedUserConfig["sourceClusters"] = {};
 
         for (const [name, cluster] of Object.entries(input.sourceClusters)) {
-            if (cluster.snapshotInfo !== undefined && cluster.snapshotInfo.repos !== undefined) {
-                processedSourceClusters[name] = {
-                    ...cluster,
-                    snapshotInfo: {
-                        ...cluster.snapshotInfo,
-                        repos: await rewriteRepoRecordEndpointIfLocalStack(cluster.snapshotInfo.repos)
-                    }
-                };
-            }
+            processedSourceClusters[name] = {
+                ...cluster,
+                snapshotInfo: cluster.snapshotInfo === undefined ? undefined : {
+                    ...cluster.snapshotInfo,
+                    repos: cluster.snapshotInfo.repos === undefined ? undefined :
+                        await rewriteRepoRecordEndpointIfLocalStack(cluster.snapshotInfo.repos),
+                },
+            };
         }
 
         return { ...input, sourceClusters: processedSourceClusters };
     }
 
-    private async transformSync(userConfig: NormalizedUserConfig): Promise<OutputConfig> {
+    private async transformSync(userConfig: PreparedUserConfig): Promise<OutputConfig> {
         const kafkaClusters = this.buildKafkaClusters(userConfig);
         const proxies = this.buildProxies(userConfig, userConfig.skipApprovals ?? false);
         const s3TrafficLoaders = this.buildS3TrafficLoaders(userConfig);
@@ -1051,15 +1033,13 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
 
         const snapshotsWithChecksums = snapshots.map(s => ({
             ...s,
-            createSnapshotConfig: s.createSnapshotConfig.map((item: z.infer<typeof PER_SOURCE_CREATE_SNAPSHOTS_CONFIG>) => {
-                const enrichedDeps = (item.dependsOnProxySetups ?? []).map((dep: {name: string}) => ({
+            createSnapshotConfig: s.createSnapshotConfig.map(item => {
+                const enrichedDeps = item.dependsOnProxySetups.map(dep => ({
                     ...dep,
                     configChecksum: proxyChecksumForSnapshot.get(dep.name) ?? '',
                 }));
                 const sourceConnectionIdentity =
-                    MigrationConfigTransformer.sourceClusterConnectionIdentity(
-                        s.sourceConfig as Record<string, unknown>
-                    );
+                    MigrationConfigTransformer.sourceClusterConnectionIdentity(s.sourceConfig);
                 const repoIdentity = MigrationConfigTransformer.repoIdentity(item.repo as Record<string, unknown>);
                 return {
                     ...item,
@@ -1078,7 +1058,7 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
         const snapshotChecksums = new Map<string, string>();
         for (const s of snapshotsWithChecksums) {
             for (const item of s.createSnapshotConfig) {
-                snapshotChecksums.set([s.sourceConfig.label, item.label].join('-'), item.configChecksum!);
+                snapshotChecksums.set([s.sourceConfig.label, item.label].join('-'), item.configChecksum);
             }
         }
 
@@ -1111,7 +1091,8 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
                     targetConnectionIdentity,
                     snapshotConfigChecksum,
                     m.snapshotNameResolution,
-                    snapshotRepoIdentity
+                    snapshotRepoIdentity,
+                    ...(m.delta ? [m.delta] : [])
                 ),
                 checksumForReplayer: cs(targetConnectionIdentity, replayerMaterialPart),
                 workloadIdentityChecksum: cs(
@@ -1121,22 +1102,43 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
                     snapshotRepoIdentity,
                     snapshotConfigChecksum,
                     m.migrationLabel,
-                    workloadIdentityMaterialPart
+                    workloadIdentityMaterialPart,
+                    ...(m.delta ? [m.delta] : [])
                 ),
             };
         });
 
-        const replaysWithChecksums = trafficReplays.map(r => {
+        const repeatPolicies = new Map(userConfig.snapshotMigrationConfigs.flatMap(migration =>
+            migration.backfill ? [[crdName(migration.fromSource, migration.toTarget), {
+                maxRuns: migration.backfill.repeat.maxRuns,
+                ...(migration.backfill.repeat.until ? {
+                    snapshotLagTargetSeconds: snapshotLagDurationSeconds(migration.backfill.repeat.until.snapshotLag),
+                } : {}),
+            }] as const] : [],
+        ));
+        const sequencePlan = planSnapshotSequences(snapshotsWithChecksums, migrationsWithChecksums, repeatPolicies);
+        const replaysWithChecksums = trafficReplays.map((r, replayIndex) => {
             // Resolve the upstream checksum from either the proxy or the s3 loader.
             // (One and only one will exist; super-refine guarantees no name collisions.)
             const fromCapturedTrafficChecksum =
                 proxyChecksumForReplayer.get(r.fromCapturedTraffic) ??
                 s3LoaderChecksumForReplayer.get(r.fromCapturedTraffic) ??
                 '';
+            const policyMigration = userConfig.snapshotMigrationConfigs.find(
+                migration => migration.backfill && migration.toTarget === r.toTarget.label,
+            );
+            const snapshotSequenceName = policyMigration
+                ? crdName(policyMigration.fromSource, policyMigration.toTarget) : undefined;
+            const sequence = sequencePlan.snapshotSequences?.find(plan => plan.name === snapshotSequenceName);
+            if (sequence) sequence.replayIndices = [...(sequence.replayIndices ?? []), replayIndex];
             return ({
                 ...r,
+                ...(snapshotSequenceName ? {snapshotSequenceName} : {}),
                 dependsOn: [
                     r.fromCapturedTraffic,
+                    ...migrationsWithChecksums
+                        .filter(migration => snapshotSequenceName && migration.sequenceName === snapshotSequenceName)
+                        .map(migration => migration.resourceName),
                     ...((r.dependsOnSnapshotMigrations ?? []).flatMap(dep =>
                         migrationsWithChecksums
                             .filter(m =>
@@ -1177,8 +1179,9 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
             ...(kafkasWithChecksums.length > 0 ? { kafkaClusters: kafkasWithChecksums } : {}),
             ...(proxiesWithChecksums.length > 0 ? { proxies: proxiesWithChecksums } : {}),
             ...(s3LoadersWithChecksums.length > 0 ? { s3TrafficLoaders: s3LoadersWithChecksums } : {}),
-            ...(snapshotsWithChecksums.length > 0 ? { snapshots: snapshotsWithChecksums } : {}),
+            ...(sequencePlan.snapshots.length > 0 ? { snapshots: sequencePlan.snapshots } : {}),
             ...(migrationsWithChecksums.length > 0 ? { snapshotMigrations: migrationsWithChecksums } : {}),
+            ...(sequencePlan.snapshotSequences ? {snapshotSequences: sequencePlan.snapshotSequences} : {}),
             ...(replaysWithChecksums.length > 0 ? { trafficReplays: replaysWithChecksums } : {})
         };
 
@@ -1275,7 +1278,7 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
     }
 
     /** Build snapshot creation configs grouped by source cluster. */
-    private buildSnapshots(userConfig: NormalizedUserConfig) {
+    private buildSnapshots(userConfig: PreparedUserConfig) {
         // Build a map of source → proxy names for dependsOnProxySetups
         const proxyNamesBySource = new Map<string, string[]>();
         for (const [proxyName, proxy] of Object.entries(userConfig.traffic?.proxies || {})) {
@@ -1284,10 +1287,10 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
             proxyNamesBySource.get(source)!.push(proxyName);
         }
 
-        const results: any[] = [];
+        const results: PendingSnapshots[] = [];
         for (const [sourceName, sourceCluster] of Object.entries(userConfig.sourceClusters)) {
             const snapshotInfo = sourceCluster.snapshotInfo;
-            const createConfigs: any[] = [];
+            const createConfigs: PendingSnapshot[] = [];
 
             for (const [snapshotName, snapshotDef] of Object.entries(snapshotInfo?.snapshots || {})) {
                 const snapshotConfig = snapshotDef.config;
@@ -1306,7 +1309,8 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
                 const semaphore = this.generateSemaphoreConfig(
                     sourceCluster.version,
                     sourceName,
-                    snapshotName,
+                    userConfig.snapshotMigrationConfigs.some(m => m.fromSource === sourceName && m.backfill)
+                        ? "backfill" : snapshotName,
                     snapshotInfo?.serializeSnapshotCreation
                 );
 
@@ -1374,8 +1378,8 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
     }
 
     /** Build snapshot migration configs from snapshotMigrationConfigs + perSnapshotConfig. */
-    private async buildSnapshotMigrations(userConfig: NormalizedUserConfig) {
-        const results: any[] = [];
+    private async buildSnapshotMigrations(userConfig: PreparedUserConfig) {
+        const results: PendingSnapshotMigration[] = [];
 
         for (const mc of userConfig.snapshotMigrationConfigs) {
             const { fromSource, toTarget, perSnapshotConfig } = mc;
@@ -1408,7 +1412,10 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
 
             const { snapshotInfo: _si, ...restOfSource } = sourceCluster;
 
-            for (const [snapshotName, migrations] of Object.entries(effectivePerSnapshotConfig)) {
+            let previousMigration: PendingSnapshotMigration | undefined;
+            const snapshotNames = mc.snapshotSequence ?? Object.keys(effectivePerSnapshotConfig);
+            for (const snapshotName of snapshotNames) {
+                const migrations = effectivePerSnapshotConfig[snapshotName];
                 const snapshotDef = sourceCluster.snapshotInfo?.snapshots[snapshotName];
                 if (!snapshotDef) {
                     throw new Error(`Migration references snapshot '${snapshotName}' not defined in source '${fromSource}'`);
@@ -1416,6 +1423,9 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
 
                 const globallyUniqueSnapshotName = `${fromSource}-${snapshotName}`;
                 const repoConfig = sourceCluster.snapshotInfo?.repos?.[snapshotDef.repoName];
+                if (!repoConfig) {
+                    throw new Error(`Snapshot '${snapshotName}' references unknown repository '${snapshotDef.repoName}'`);
+                }
 
                 const snapshotConfig = snapshotDef.config;
                 let snapshotNameResolution:
@@ -1462,13 +1472,15 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
                         skipApprovals,
                         migration
                     );
-                    results.push({
+                    const current: PendingSnapshotMigration = {
                         label: snapshotName,
                         migrationLabel: migration.label,
                         snapshotNameResolution,
                         snapshotConfigChecksum: '',
                         metadataMigrationConfig,
-                        documentBackfillConfig,
+                        documentBackfillConfig: mc.snapshotSequence && documentBackfillConfig
+                            ? {...documentBackfillConfig, serverGeneratedIds: "NEVER"}
+                            : documentBackfillConfig,
                         sourceConnectionIdentity,
                         targetConnectionIdentity,
                         sourceVersion: sourceCluster.version || "",
@@ -1479,14 +1491,19 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
                         targetConfig: { ...targetCluster, label: toTarget },
                         snapshotConfig: {
                             label: snapshotName,
-                            ...(repoConfig ? {
-                                repoConfig: {
-                                    ...repoConfig,
-                                    repoName: snapshotDef.repoName
-                                }
-                            } : {})
-                        }
-                    });
+                            repoConfig,
+                        },
+                        ...(mc.snapshotSequence ? {sequenceName: crdName(fromSource, toTarget)} : {}),
+                    };
+                    if (mc.snapshotSequence && previousMigration) {
+                        current.delta = {
+                            previousSnapshotNameResolution: previousMigration.snapshotNameResolution,
+                        };
+                        current.previousMigrationResourceName = crdName(
+                            fromSource, toTarget, previousMigration.label, previousMigration.migrationLabel);
+                    }
+                    results.push(current);
+                    previousMigration = current;
                 }
             }
         }
@@ -1621,7 +1638,7 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
         return MigrationConfigTransformer.configChecksum(picked, ...upstreamChecksums);
     }
 
-    static authIdentity(authConfig?: ClusterAuthConfig): Record<string, string> {
+    static authIdentity(authConfig?: ClusterAuthConfig) {
         const emptyAuthIdentity = {
             authType: "none",
             authBasicSecretName: "",
@@ -1656,8 +1673,10 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
         };
     }
 
-    static targetClusterConnectionIdentity(clusterConfig: Record<string, unknown>): Record<string, unknown> {
-        const authIdentity = MigrationConfigTransformer.authIdentity(clusterConfig.authConfig as ClusterAuthConfig);
+    static targetClusterConnectionIdentity(
+        clusterConfig: ClusterConnectionConfig,
+    ): z.infer<typeof TARGET_CLUSTER_CONNECTION_IDENTITY> {
+        const authIdentity = MigrationConfigTransformer.authIdentity(clusterConfig.authConfig);
         return {
             label: clusterConfig.label,
             endpoint: clusterConfig.endpoint ?? "",
@@ -1667,7 +1686,9 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
         };
     }
 
-    static sourceClusterConnectionIdentity(clusterConfig: Record<string, unknown>): Record<string, unknown> {
+    static sourceClusterConnectionIdentity(
+        clusterConfig: ClusterConnectionConfig & Pick<NormalizedSourceCluster, "version">,
+    ): z.infer<typeof SOURCE_CLUSTER_CONNECTION_IDENTITY> {
         const {label, ...identityWithoutVersion} =
             MigrationConfigTransformer.targetClusterConnectionIdentity(clusterConfig);
         return {

@@ -1498,8 +1498,8 @@ export const SOURCE_CLUSTER_REPOS_RECORD =
 export const CAPTURE_CONFIG = z.object({
     kafka: z.string().regex(K8S_NAMING_PATTERN).default("default").optional()
         .describe("Label of the Kafka cluster to use for captured traffic. Must match a key in kafkaClusterConfiguration."),
-    kafkaTopic: z.string().regex(K8S_NAMING_PATTERN).default("").optional()
-        .describe("Kafka topic name for captured traffic. If empty, defaults to the proxy name (the key in the proxies record)."),
+    kafkaTopic: z.string().regex(K8S_NAMING_PATTERN).optional()
+        .describe("Kafka topic name for captured traffic. If omitted, defaults to the proxy name (the key in the proxies record)."),
     source: z.string()
         .describe("Name of the source cluster this proxy sits in front of. Must match a key in sourceClusters."),
     skipApproval: z.boolean().optional()
@@ -1519,8 +1519,8 @@ export const S3_CAPTURED_TRAFFIC_SOURCE = z.object({
             "LocalStack endpoints are automatically resolved to IP addresses during config transformation."),
     kafka: z.string().regex(K8S_NAMING_PATTERN).default("default").optional()
         .describe("Label of the Kafka cluster to load captured traffic into. Must match a key in kafkaClusterConfiguration."),
-    kafkaTopic: z.string().regex(K8S_NAMING_PATTERN).default("").optional()
-        .describe("Kafka topic name to load captured traffic into. If empty, defaults to the s3Source name (the key in the s3Sources record)."),
+    kafkaTopic: z.string().regex(K8S_NAMING_PATTERN).optional()
+        .describe("Kafka topic name to load captured traffic into. If omitted, defaults to the s3Source name (the key in the s3Sources record)."),
     sourceLabel: z.string()
         .describe("Label of the source cluster this dump was originally captured from. " +
             "Used for resource labeling. Does NOT need to match a sourceClusters key " +
@@ -1594,12 +1594,12 @@ export const TRAFFIC_CONFIG = z.object({
     };
     for (const [name, p] of Object.entries(proxies)) {
         const cluster = p.kafka ?? "default";
-        const topic = (p.kafkaTopic && p.kafkaTopic !== "") ? p.kafkaTopic : name;
+        const topic = p.kafkaTopic ?? name;
         recordClaim(cluster, topic, { kind: 'proxy', name }, ['proxies', name, 'kafkaTopic']);
     }
     for (const [name, s3] of Object.entries(s3Sources)) {
         const cluster = s3.kafka ?? "default";
-        const topic = (s3.kafkaTopic && s3.kafkaTopic !== "") ? s3.kafkaTopic : name;
+        const topic = s3.kafkaTopic ?? name;
         recordClaim(cluster, topic, { kind: 's3Source', name }, ['s3Sources', name, 'kafkaTopic']);
     }
     for (const [name, rc] of Object.entries(data.replayers)) {
@@ -1645,7 +1645,7 @@ export const ELASTICSEARCH_SNAPSHOT_CONFIGS_MAP = z.record(
 export const ELASTICSEARCH_SNAPSHOT_INFO = z.object({
     repos: SOURCE_CLUSTER_REPOS_RECORD.optional()
         .describe("Elasticsearch/OpenSearch snapshot repositories registered with the source cluster."),
-    snapshots: ELASTICSEARCH_SNAPSHOT_CONFIGS_MAP
+    snapshots: ELASTICSEARCH_SNAPSHOT_CONFIGS_MAP.default({})
         .describe("Elasticsearch/OpenSearch snapshots to use or create for this source cluster."),
     serializeSnapshotCreation: z.boolean().optional()
         .describe("Controls whether snapshot creations for this source run one-at-a-time or in parallel. " +
@@ -1708,8 +1708,8 @@ export const SOLR_SNAPSHOT_INFO = z.object({
 }).describe("Solr backup repository and backup configuration for a source cluster.");
 
 export const SNAPSHOT_INFO = z.union([
-    ELASTICSEARCH_SNAPSHOT_INFO,
-    SOLR_SNAPSHOT_INFO
+    SOLR_SNAPSHOT_INFO,
+    ELASTICSEARCH_SNAPSHOT_INFO
 ]).describe("Source-specific snapshot or backup configuration for a source cluster.");
 
 type SnapshotInfo = z.infer<typeof SNAPSHOT_INFO>;
@@ -1909,6 +1909,70 @@ export const PER_SNAPSHOT_MIGRATION_CONFIG_RECORD =
         SNAPSHOT_MIGRATION_CONFIG_ARRAY.min(1))
     .describe("Map of snapshot names to their migration configurations. Keys must match snapshot names defined in the source cluster's snapshotInfo.snapshots or snapshotInfo.backups.");
 
+const SNAPSHOT_LAG_DURATION_PATTERN = /^([1-9][0-9]*)(s|m|h|d)$/;
+const DURATION_UNIT_SECONDS: Readonly<Record<string, number>> = {s: 1, m: 60, h: 3600, d: 86400};
+
+export function snapshotLagDurationSeconds(duration: string): number {
+    const match = SNAPSHOT_LAG_DURATION_PATTERN.exec(duration);
+    const seconds = match ? Number(match[1]) * DURATION_UNIT_SECONDS[match[2]] : Number.NaN;
+    if (!Number.isSafeInteger(seconds) || seconds <= 0) {
+        throw new Error("snapshotLag must be a positive duration such as '30s', '2m', '1h', or '1d'");
+    }
+    return seconds;
+}
+
+export const BACKFILL_REPEAT_POLICY = z.object({
+    maxRuns: z.number().int().min(1)
+        .describe("Maximum number of snapshot/backfill rounds, including the initial full backfill. " +
+            "Later rounds apply deltas. Increase this budget to continue a completed policy without redoing prior rounds."),
+    until: z.object({
+        snapshotLag: z.string().refine(value => {
+            try {
+                snapshotLagDurationSeconds(value);
+                return true;
+            } catch {
+                return false;
+            }
+        }, "snapshotLag must be a positive, safely representable duration")
+            .describe("Stop when the backfill completion time minus the source snapshot start time is at most this duration " +
+                "(for example '2m'). This measures snapshot age, not transactional replication lag. " +
+                "If maxRuns is reached first, report the unmet target and fail before starting replay."),
+    }).optional(),
+}).describe("A bounded repetition policy. With no until condition, perform exactly maxRuns rounds.");
+
+function validateDeltaDocumentOptions(
+    options: z.infer<typeof USER_RFS_OPTIONS>, ctx: z.RefinementCtx, path: (string | number)[],
+) {
+    if (options.serverGeneratedIds === "ALWAYS" || options.enableSourcelessMigrations ||
+        options.useRecoverySource || options.docTransformerConfig || options.docTransformerConfigBase64 ||
+        options.docTransformerConfigFile || (options.documentTransforms?.length ?? 0) > 0) {
+        ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: "Repeated backfills require preserved document IDs and _source, without document transformations",
+            path,
+        });
+    }
+}
+
+export const REPEATED_BACKFILL_CONFIG = z.object({
+    snapshot: z.object({
+        repoName: z.string().min(1)
+            .describe("Repository in the source cluster's snapshotInfo.repos. Snapshot names are generated and persisted."),
+        createSnapshotConfig: USER_CREATE_SNAPSHOT_OPTIONS.prefault({})
+            .describe("Snapshot creation options reused for every round."),
+    }),
+    metadataMigrationConfig: USER_METADATA_OPTIONS.optional()
+        .describe("Optional metadata migration options reused for every round."),
+    documentBackfillConfig: USER_RFS_OPTIONS
+        .describe("Document backfill options reused for every round. Configure failedDocumentStream with an S3 destination or explicitly disable it."),
+    staticCollectionRouting: USER_PER_INDICES_SNAPSHOT_MIGRATION_CONFIG.shape.staticCollectionRouting,
+    regexCollectionRouting: USER_PER_INDICES_SNAPSHOT_MIGRATION_CONFIG.shape.regexCollectionRouting,
+    repeat: BACKFILL_REPEAT_POLICY.default({maxRuns: 1}),
+}).superRefine((data, ctx) => validateDeltaDocumentOptions(
+    data.documentBackfillConfig, ctx, ["documentBackfillConfig"],
+)).describe("Create and backfill successive snapshots from one declaration. " +
+    "The workflow generates durable names, applies each delta in one RFS run, and evaluates the repeat policy after each complete round.");
+
 export const NORMALIZED_PARAMETERIZED_MIGRATION_CONFIG = z.object({
     skipApprovals : z.boolean().optional()
         .describe("When true, skips all manual approval gates for migrations in this configuration block."),
@@ -1916,11 +1980,29 @@ export const NORMALIZED_PARAMETERIZED_MIGRATION_CONFIG = z.object({
         .describe("Label of the source cluster to migrate from. Must match a key in sourceClusters."),
     toTarget: z.string()
         .describe("Label of the target cluster to migrate to. Must match a key in targetClusters."),
-    perSnapshotConfig: PER_SNAPSHOT_MIGRATION_CONFIG_RECORD
+    snapshotSequence: z.array(z.string().min(1)).min(2).optional()
+        .describe("Ordered snapshot labels for successive backfills. The first snapshot is fully backfilled. " +
+            "Each later snapshot is created only after the preceding backfill and approval finish, then applies " +
+            "its updates and deletes in one RFS run. Include every perSnapshotConfig label exactly once, " +
+            "with one document migration per snapshot, using the same repository and index allowlist. " +
+            "Keep both snapshots until their delta completes. The source and target must be exclusive to this sequence."),
+    backfill: REPEATED_BACKFILL_CONFIG.optional()
+        .describe("Automatically create and backfill snapshots using one reusable configuration and a repeat policy. " +
+            "Use this instead of perSnapshotConfig and snapshotSequence."),
+    perSnapshotConfig: PER_SNAPSHOT_MIGRATION_CONFIG_RECORD.optional()
         .describe("Per-snapshot migration configurations. Each entry maps a snapshot name to one or more migration passes (metadata + document backfill)."),
 }).describe("A snapshot-based migration configuration binding a source cluster to a target cluster with per-snapshot migration settings.").superRefine((data, ctx) => {
-    if (!data.perSnapshotConfig) return;
-    for (const [snapName, migrations] of Object.entries(data.perSnapshotConfig)) {
+    if ((data.backfill !== undefined) === (data.perSnapshotConfig !== undefined) ||
+        (data.backfill && data.snapshotSequence)) {
+        ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: "Provide either backfill or perSnapshotConfig; backfill cannot be combined with snapshotSequence",
+            path: ["backfill"],
+        });
+    }
+    const perSnapshotConfig = data.perSnapshotConfig;
+    if (!perSnapshotConfig) return;
+    for (const [snapName, migrations] of Object.entries(perSnapshotConfig)) {
         const labels = migrations.map(m => m.label).filter(Boolean);
         if (labels.length !== new Set(labels).size) {
             ctx.addIssue({
@@ -1928,6 +2010,50 @@ export const NORMALIZED_PARAMETERIZED_MIGRATION_CONFIG = z.object({
                 message: `Duplicate labels in perSnapshotConfig['${snapName}']`,
                 path: ['perSnapshotConfig', snapName]
             });
+        }
+    }
+    if (data.snapshotSequence) {
+        const sequence = data.snapshotSequence;
+        const snapshotNames = Object.keys(perSnapshotConfig);
+        if (new Set(sequence).size !== sequence.length ||
+            sequence.length !== snapshotNames.length ||
+            sequence.some(name => !(name in perSnapshotConfig))) {
+            ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                message: "snapshotSequence must contain every perSnapshotConfig label exactly once",
+                path: ["snapshotSequence"],
+            });
+        }
+        const initialMigration = perSnapshotConfig[sequence[0]]?.[0];
+        const initialOptions = initialMigration?.documentBackfillConfig;
+        for (const snapshot of sequence) {
+            const migrations = perSnapshotConfig[snapshot];
+            const options = migrations?.[0]?.documentBackfillConfig;
+            if (migrations?.length !== 1 || !options) {
+                ctx.addIssue({
+                    code: z.ZodIssueCode.custom,
+                    message: "Each snapshot in a sequence requires exactly one migration with documentBackfillConfig",
+                    path: ["perSnapshotConfig", snapshot],
+                });
+                continue;
+            }
+            if (JSON.stringify(options.indexAllowlist ?? []) !== JSON.stringify(initialOptions?.indexAllowlist ?? [])) {
+                ctx.addIssue({
+                    code: z.ZodIssueCode.custom,
+                    message: "A snapshot sequence must use the same document indexAllowlist for every snapshot",
+                    path: ["perSnapshotConfig", snapshot, "documentBackfillConfig", "indexAllowlist"],
+                });
+            }
+            for (const key of ["staticCollectionRouting", "regexCollectionRouting"] as const) {
+                if (JSON.stringify(migrations[0][key] ?? []) !== JSON.stringify(initialMigration?.[key] ?? [])) {
+                    ctx.addIssue({
+                        code: z.ZodIssueCode.custom,
+                        message: "A snapshot sequence must use the same collection routing for every snapshot",
+                        path: ["perSnapshotConfig", snapshot, 0, key],
+                    });
+                }
+            }
+            validateDeltaDocumentOptions(options, ctx, ["perSnapshotConfig", snapshot, "documentBackfillConfig"]);
         }
     }
 });
@@ -2014,9 +2140,13 @@ function validateCollectionRouting(
             });
         }
     }
-    for (const [snapName, migrations] of Object.entries(mc.perSnapshotConfig)) {
+    const perSnapshotConfig: z.infer<typeof PER_SNAPSHOT_MIGRATION_CONFIG_RECORD> =
+        mc.backfill ? {backfill: [mc.backfill]} : mc.perSnapshotConfig ?? {};
+    for (const [snapName, migrations] of Object.entries(perSnapshotConfig)) {
         migrations.forEach((migration, j) => {
-            const entryPath = ['snapshotMigrationConfigs', i, 'perSnapshotConfig', snapName, j];
+            const entryPath = mc.backfill ? ['snapshotMigrationConfigs', i, 'backfill']
+                : ['snapshotMigrationConfigs', i, 'perSnapshotConfig', snapName, j];
+            const entryName = mc.backfill ? "backfill" : `perSnapshotConfig['${snapName}'][${j}]`;
             const staticRoutes = migration.staticCollectionRouting;
             const regexRoutes = migration.regexCollectionRouting;
             const hasRoutingField = staticRoutes !== undefined || regexRoutes !== undefined;
@@ -2024,14 +2154,14 @@ function validateCollectionRouting(
             if (routed && routeCount === 0) {
                 ctx.addIssue({
                     code: z.ZodIssueCode.custom,
-                    message: `Target '${mc.toTarget}' is collectionRouted, so perSnapshotConfig['${snapName}'][${j}] needs at least one ` +
+                    message: `Target '${mc.toTarget}' is collectionRouted, so ${entryName} needs at least one ` +
                         `staticCollectionRouting or regexCollectionRouting entry.`,
                     path: [...entryPath, 'staticCollectionRouting']
                 });
             } else if (!routed && hasRoutingField) {
                 ctx.addIssue({
                     code: z.ZodIssueCode.custom,
-                    message: `perSnapshotConfig['${snapName}'][${j}] sets collection routing, but target '${mc.toTarget}' is not collectionRouted.`,
+                    message: `${entryName} sets collection routing, but target '${mc.toTarget}' is not collectionRouted.`,
                     path: [...entryPath, staticRoutes !== undefined ? 'staticCollectionRouting' : 'regexCollectionRouting']
                 });
             }
@@ -2085,6 +2215,83 @@ export const OVERALL_MIGRATION_CONFIG = //validateOptionalDefaultConsistency
 
         for (let i = 0; i < data.snapshotMigrationConfigs.length; i++) {
             const mc = data.snapshotMigrationConfigs[i];
+            if (mc.backfill) {
+                const source = data.sourceClusters[mc.fromSource];
+                const snapshotInfo = source?.snapshotInfo;
+                if (!source?.endpoint || !isElasticsearchVersion(source.version) ||
+                    (snapshotInfo && "backups" in snapshotInfo)) {
+                    ctx.addIssue({
+                        code: z.ZodIssueCode.custom,
+                        message: "backfill requires a live Elasticsearch/OpenSearch source",
+                        path: ["snapshotMigrationConfigs", i, "backfill"],
+                    });
+                }
+                if (snapshotInfo && "snapshots" in snapshotInfo && Object.keys(snapshotInfo.snapshots).length > 0) {
+                    ctx.addIssue({
+                        code: z.ZodIssueCode.custom,
+                        message: "backfill generates its own snapshots; remove named source snapshots or use snapshotSequence",
+                        path: ["sourceClusters", mc.fromSource, "snapshotInfo", "snapshots"],
+                    });
+                }
+                if (source) {
+                    // Reuse source repository and authentication checks for the generated snapshot template.
+                    const validation = SOURCE_CLUSTER_CONFIG.safeParse({
+                        ...source,
+                        snapshotInfo: {
+                            repos: snapshotInfo?.repos,
+                            snapshots: {backfill: {
+                                repoName: mc.backfill.snapshot.repoName,
+                                config: {createSnapshotConfig: mc.backfill.snapshot.createSnapshotConfig},
+                            }},
+                        },
+                    });
+                    if (!validation.success) {
+                        for (const issue of validation.error.issues) {
+                            ctx.addIssue({...issue, path: ["sourceClusters", mc.fromSource, ...issue.path]});
+                        }
+                    }
+                }
+            }
+            if ((mc.snapshotSequence || mc.backfill) && data.snapshotMigrationConfigs.some((other, j) =>
+                j !== i && (other.fromSource === mc.fromSource || other.toTarget === mc.toTarget))) {
+                ctx.addIssue({
+                    code: z.ZodIssueCode.custom,
+                    message: "A snapshot sequence or repeated backfill requires an exclusive source and target migration configuration",
+                    path: ["snapshotMigrationConfigs", i],
+                });
+            }
+            if (mc.snapshotSequence) {
+                const source = data.sourceClusters[mc.fromSource];
+                const snapshotInfo = source?.snapshotInfo;
+                if (!snapshotInfo || !("snapshots" in snapshotInfo)) {
+                    ctx.addIssue({
+                        code: z.ZodIssueCode.custom,
+                        message: "snapshotSequence requires Elasticsearch/OpenSearch snapshots",
+                        path: ["snapshotMigrationConfigs", i, "snapshotSequence"],
+                    });
+                } else {
+                    const repos = new Set(mc.snapshotSequence.map(name => snapshotInfo.snapshots[name]?.repoName));
+                    if (repos.size !== 1 || mc.snapshotSequence.some(name => !snapshotInfo.snapshots[name])) {
+                        ctx.addIssue({
+                            code: z.ZodIssueCode.custom,
+                            message: "All snapshots in a sequence must exist in the same repository",
+                            path: ["snapshotMigrationConfigs", i, "snapshotSequence"],
+                        });
+                    }
+                }
+                for (const [name, replayer] of Object.entries(data.traffic?.replayers ?? {})) {
+                    const finalSnapshot = mc.snapshotSequence[mc.snapshotSequence.length - 1];
+                    if (replayer.toTarget === mc.toTarget && !replayer.dependsOnSnapshotMigrations?.some(
+                        dependency => dependency.source === mc.fromSource && dependency.snapshot === finalSnapshot
+                    )) {
+                        ctx.addIssue({
+                            code: z.ZodIssueCode.custom,
+                            message: "Traffic replay to a snapshot sequence target must depend on its final snapshot",
+                            path: ["traffic", "replayers", name, "dependsOnSnapshotMigrations"],
+                        });
+                    }
+                }
+            }
 
             if (!(mc.fromSource in data.sourceClusters)) {
                 ctx.addIssue({

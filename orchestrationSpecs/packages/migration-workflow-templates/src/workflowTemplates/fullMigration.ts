@@ -133,6 +133,7 @@ export const FullMigration = WorkflowBuilder.create({
             .addCommand(["/bin/bash", "-lc"])
             .addEnvVarsFromRecord({
                 WORKFLOW_NAME: expr.getWorkflowValue("name"),
+                WORKFLOW_UID: expr.getWorkflowValue("uid"),
                 ...workflowScriptRootEnvVars(t.inputs.workflowParameters.workflowScriptsRoot)
             })
             .addArgs([workflowScriptCommand("cleanupApprovalGates.sh")])
@@ -367,6 +368,13 @@ export const FullMigration = WorkflowBuilder.create({
                     configChecksum: b.inputs.configChecksum,
                     dataSnapshotName: b.inputs.resourceName,
                     dataSnapshotUid: expr.get(expr.deserializeRecord(b.inputs.snapshotItemConfig), "resourceUid"),
+                    // A restarted sequence must use the same snapshot name even if the workflow UID changes.
+                    uniqueRunNonce: expr.ternary(
+                        expr.not(expr.isEmpty(expr.dig(
+                            expr.deserializeRecord(b.inputs.snapshotItemConfig), ["sequenceName"], ""))),
+                        expr.get(expr.deserializeRecord(b.inputs.snapshotItemConfig), "resourceUid"),
+                        b.inputs.uniqueRunNonce,
+                    ),
                     // Solr import-prepare: empty for the normal create path. When set, createOrGetSnapshot
                     // runs the import workflow (schema upload, no backup) against this external backup.
                     solrExternalBackupName: expr.dig(
@@ -430,9 +438,10 @@ export const FullMigration = WorkflowBuilder.create({
                     ),
                     configChecksum: expr.dig(c.item, ["configChecksum"], ""),
                 }), {
-                    loopWith: makeParameterLoop(
+                    loopWith: makeParameterLoop(expr.withoutKey(
                         expr.get(expr.deserializeRecord(b.inputs.snapshotsSourceConfig),
-                            "createSnapshotConfig"))
+                            "createSnapshotConfig"), "sequenceName"
+                    )),
                 }
             )
         )
@@ -502,18 +511,6 @@ export const FullMigration = WorkflowBuilder.create({
                         checksumForReplayer: b.inputs.checksumForReplayer
                     }),
                 {when: {templateExp: expr.not(expr.isEmpty(b.inputs.documentBackfillConfig))}}
-            )
-            .addStep("approveBackfill", DocumentBulkLoad, "approveBackfill", c =>
-                    c.register({
-                        name: expr.concat(expr.literal("documentbackfill."), b.inputs.crdName)
-                    }),
-                {when: {templateExp: expr.and(
-                    expr.not(expr.isEmpty(b.inputs.documentBackfillConfig)),
-                    expr.not(expr.get(
-                        expr.deserializeRecord(b.inputs.documentBackfillConfig),
-                        "skipApproval"
-                    ))
-                )}}
             );
         })
     )
@@ -530,6 +527,8 @@ export const FullMigration = WorkflowBuilder.create({
         .addInputsFromRecord(ImageParameters)
 
         .addSteps(b => {
+            const config = expr.deserializeRecord(b.inputs.snapshotMigrationConfig);
+            const isSequence = expr.hasKey(config, "sequenceName");
             return b
             .addStep("reconcileSnapshotMigrationResource", ResourceManagement, "reconcileSnapshotMigrationResource", c => {
                     return c.register({
@@ -587,6 +586,20 @@ export const FullMigration = WorkflowBuilder.create({
                     )})
                 }
             )
+            .addStep("readPreviousSnapshotName", ResourceManagement, "readDataSnapshotName", c =>
+                c.register({
+                    resourceName: expr.dig(
+                        expr.deserializeRecord(b.inputs.snapshotMigrationConfig),
+                        ["delta", "previousSnapshotNameResolution", "dataSnapshotResourceName"], ""),
+                }), {
+                    when: c => ({templateExp: expr.and(
+                        checksumNotDone(c.reconcileSnapshotMigrationResource.outputs.currentConfigChecksum, b.inputs.configChecksum),
+                        expr.not(expr.isEmpty(expr.dig(
+                            expr.deserializeRecord(b.inputs.snapshotMigrationConfig),
+                            ["delta", "previousSnapshotNameResolution", "dataSnapshotResourceName"], "")))
+                    )}),
+                }
+            )
             .addStep("migrateFromSnapshot", INTERNAL, "migrateFromSnapshot", c => {
                     const snapshotMigrationConfig = expr.deserializeRecord(b.inputs.snapshotMigrationConfig);
                     const snapshotNameResolution = expr.get(snapshotMigrationConfig, "snapshotNameResolution");
@@ -596,6 +609,13 @@ export const FullMigration = WorkflowBuilder.create({
                         c.steps.readSnapshotName.outputs.snapshotName
                     );
                     const snapshotRepoConfig = expr.get(snapshotMigrationConfig, "snapshotConfig");
+                    const externalPreviousSnapshot = expr.dig(snapshotMigrationConfig,
+                        ["delta", "previousSnapshotNameResolution", "externalSnapshotName"], "");
+                    const previousSnapshotName = expr.ternary(
+                        expr.not(expr.isEmpty(externalPreviousSnapshot)),
+                        externalPreviousSnapshot,
+                        c.steps.readPreviousSnapshotName.outputs.snapshotName
+                    );
 
                     return c.register({
                         ...selectInputsForRegister(b, c),
@@ -610,16 +630,24 @@ export const FullMigration = WorkflowBuilder.create({
                         migrationLabel: expr.get(snapshotMigrationConfig, "migrationLabel"),
                         metadataMigrationConfig: expr.ternary(
                             expr.hasKey(snapshotMigrationConfig, "metadataMigrationConfig"),
-                            expr.cast(expr.serialize(
+                            expr.serialize(
                                 expr.getLoose(snapshotMigrationConfig, "metadataMigrationConfig")
-                            )).to<Serialized<z.infer<typeof ARGO_METADATA_OPTIONS>>>(),
+                            ),
                             expr.empty<Serialized<z.infer<typeof ARGO_METADATA_OPTIONS>>>()
                         ),
                         documentBackfillConfig: expr.ternary(
                             expr.hasKey(snapshotMigrationConfig, "documentBackfillConfig"),
-                            expr.cast(expr.serialize(
-                                expr.getLoose(snapshotMigrationConfig, "documentBackfillConfig")
-                            )).to<Serialized<z.infer<typeof ARGO_RFS_OPTIONS>>>(),
+                            expr.ternary(
+                                expr.hasKey(snapshotMigrationConfig, "delta"),
+                                expr.serialize(expr.mergeDicts(
+                                    expr.getLoose(snapshotMigrationConfig, "documentBackfillConfig"),
+                                    expr.makeDict({
+                                        previousSnapshotName,
+                                        deltaMode: expr.literal("UPDATES_AND_DELETES"),
+                                    })
+                                )),
+                                expr.serialize(expr.getLoose(snapshotMigrationConfig, "documentBackfillConfig"))
+                            ),
                             expr.empty<Serialized<z.infer<typeof ARGO_RFS_OPTIONS>>>()
                         ),
                         crdName: b.inputs.resourceName,
@@ -631,7 +659,11 @@ export const FullMigration = WorkflowBuilder.create({
                         resourceUid: c.steps.reconcileSnapshotMigrationResource.outputs.resourceUid,
                         resourceCreationTimestamp: c.steps.reconcileSnapshotMigrationResource.outputs.resourceCreationTimestamp,
                         groupName_view: expr.get(snapshotMigrationConfig, "migrationLabel"),
-                        checksumForReplayer: expr.dig(snapshotMigrationConfig, ["checksumForReplayer"], ""),
+                        checksumForReplayer: expr.ternary(
+                            expr.hasKey(snapshotMigrationConfig, "sequenceName"),
+                            expr.literal(""),
+                            expr.dig(snapshotMigrationConfig, ["checksumForReplayer"], "")
+                        ),
                         workloadIdentityChecksum: expr.get(snapshotMigrationConfig, "workloadIdentityChecksum"),
                         recordedRfsSessionName: c.steps.reconcileSnapshotMigrationResource.outputs.rfsSessionName,
                     });
@@ -639,18 +671,101 @@ export const FullMigration = WorkflowBuilder.create({
                     when: c => ({templateExp: checksumNotDone(c.reconcileSnapshotMigrationResource.outputs.currentConfigChecksum, b.inputs.configChecksum)}),
                 }
             )
+            .addStep("readCheckpoint", ResourceManagement, "readSnapshotSequenceCheckpoint", c =>
+                c.register({resourceName: b.inputs.resourceName}), {when: {templateExp: isSequence}}
+            )
+            .addStep("approveBackfill", DocumentBulkLoad, "approveBackfill", c =>
+                c.register({name: expr.concat(expr.literal("documentbackfill."), b.inputs.resourceName)}),
+                {when: c => ({templateExp: expr.and(
+                    expr.and(expr.hasKey(config, "documentBackfillConfig"),
+                        expr.not(expr.dig(config, ["documentBackfillConfig", "skipApproval"], false))),
+                    checksumNotDone(expr.ternary(isSequence, expr.optionalOutput(c.readCheckpoint.outputs.completedChecksum, ""),
+                        c.reconcileSnapshotMigrationResource.outputs.currentConfigChecksum), b.inputs.configChecksum)
+                )})}
+            )
             .addStep("patchSnapshotMigrationCompleted", ResourceManagement, "patchSnapshotMigrationCompleted",
                 c => c.register({
                     resourceName: b.inputs.resourceName,
                     phase: expr.literal("Completed"),
                     configChecksum: b.inputs.configChecksum,
-                    checksumForReplayer: expr.dig(
-                        expr.deserializeRecord(b.inputs.snapshotMigrationConfig),
-                        ["checksumForReplayer"], ""
+                    checksumForReplayer: expr.ternary(
+                        expr.hasKey(expr.deserializeRecord(b.inputs.snapshotMigrationConfig), "sequenceName"),
+                        expr.literal(""),
+                        expr.dig(expr.deserializeRecord(b.inputs.snapshotMigrationConfig), ["checksumForReplayer"], "")
                     ),
                 }),
                 {when: c => ({templateExp: checksumNotDone(c.reconcileSnapshotMigrationResource.outputs.currentConfigChecksum, b.inputs.configChecksum)})}
             )
+            .addStep("saveCheckpoint", ResourceManagement, "patchSnapshotSequenceCheckpoint", c =>
+                c.register({
+                    resourceName: b.inputs.resourceName,
+                    phase: "Completed",
+                    sequenceCompletionChecksum: b.inputs.configChecksum,
+                    checksumForReplayer: expr.dig(config, ["checksumForReplayer"], ""),
+                }), {when: c => ({templateExp: expr.and(isSequence,
+                    checksumNotDone(expr.optionalOutput(c.readCheckpoint.outputs.completedChecksum, ""), b.inputs.configChecksum))})}
+            )
+        })
+    )
+
+    .addTemplate("runSnapshotRound", t => t
+        .addRequiredInput("snapshotMigrationConfig", typeToken<z.infer<typeof SNAPSHOT_MIGRATION_CONFIG>>())
+        .addRequiredInput("snapshotCreationConfig", typeToken<Array<{
+            sourceConfig: z.infer<typeof DENORMALIZED_CREATE_SNAPSHOTS_CONFIG>["sourceConfig"];
+            snapshotItemConfig: z.infer<typeof PER_SOURCE_CREATE_SNAPSHOTS_CONFIG>;
+        }>>())
+        .addInputsFromRecord(uniqueRunNonceParam)
+        .addInputsFromRecord(ImageParameters)
+        .addSteps(b => b
+            .addStep("createSnapshot", INTERNAL, "createSingleSnapshot", c => c.register({
+                ...selectInputsForRegister(b, c),
+                sourceConfig: expr.get(c.item, "sourceConfig"),
+                snapshotItemConfig: expr.get(c.item, "snapshotItemConfig"),
+                resourceName: expr.concat(
+                    expr.get(expr.deserializeRecord(expr.get(c.item, "sourceConfig")), "label"), expr.literal("-"),
+                    expr.get(expr.deserializeRecord(expr.get(c.item, "snapshotItemConfig")), "label")),
+                configChecksum: expr.get(expr.deserializeRecord(expr.get(c.item, "snapshotItemConfig")), "configChecksum"),
+            }), {loopWith: makeParameterLoop(expr.deserializeRecord(b.inputs.snapshotCreationConfig))})
+            .addStep("backfill", INTERNAL, "runSingleSnapshotMigration", c => {
+                const migration = expr.deserializeRecord(b.inputs.snapshotMigrationConfig);
+                return c.register({
+                    ...selectInputsForRegister(b, c),
+                    resourceName: expr.get(migration, "resourceName"),
+                    resourceUid: expr.get(migration, "resourceUid"),
+                    configChecksum: expr.get(migration, "configChecksum"),
+                    groupName_view: expr.get(migration, "label"),
+                });
+            })
+        )
+    )
+
+    .addTemplate("runSnapshotSequence", t => t
+        .addRequiredInput("sequenceName", typeToken<string>())
+        .addOptionalInput("roundTemplate", () => "full-migration/runsnapshotround")
+        .addInputsFromRecord(uniqueRunNonceParam)
+        .addInputsFromRecord(ImageParameters)
+        .addContainer(b => {
+            const {sequenceName, roundTemplate, ...roundParameters} = b.inputs;
+            return b
+            .addImageInfo(b.inputs.imageMigrationConsoleLocation, b.inputs.imageMigrationConsolePullPolicy)
+            .addResources(DEFAULT_RESOURCES.SHELL_MIGRATION_CONSOLE_CLI)
+            .addCommand(["python3"])
+            .addArgs([expr.concat(t.inputs.workflowParameters.workflowScriptsRoot, expr.literal("/runSnapshotSequence.py"))])
+            .addEnvVarsFromRecord({
+                WORKFLOW_NAME: expr.getWorkflowValue("name"),
+                WORKFLOW_UID: expr.getWorkflowValue("uid"),
+                SEQUENCE_NAME: sequenceName,
+                ROUND_TEMPLATE: roundTemplate,
+                ROUND_PARAMETERS: expr.serialize(expr.makeDict(roundParameters)),
+                WORKFLOW_PARAMETERS: expr.serialize(expr.makeDict({...t.inputs.workflowParameters})),
+                ...workflowScriptRootEnvVars(t.inputs.workflowParameters.workflowScriptsRoot),
+            });
+        })
+        .addRetryParameters({
+            ...CONTAINER_TEMPLATE_RETRY_STRATEGY,
+            limit: "20",
+            retryPolicy: "Always",
+            expression: "lastRetry.status == 'Error' || lastRetry.exitCode == '75'",
         })
     )
 
@@ -773,6 +888,39 @@ export const FullMigration = WorkflowBuilder.create({
         })
     )
 
+
+    .addTemplate("runSnapshotSequenceAndReplays", t => t
+        .addRequiredInput("config", typeToken<z.infer<typeof ARGO_MIGRATION_CONFIG>>())
+        .addRequiredInput("sequenceName", typeToken<string>())
+        .addRequiredInput("replayIndices", typeToken<number[]>())
+        .addInputsFromRecord(uniqueRunNonceParam)
+        .addInputsFromRecord(ImageParameters)
+        .addSteps(b => b
+            .addStep("sequence", INTERNAL, "runSnapshotSequence", c =>
+                c.register({
+                    ...selectInputsForRegister(b, c),
+                    sequenceName: b.inputs.sequenceName,
+                })
+            )
+            .addStep("replay", INTERNAL, "runSingleReplay", c => {
+                const replay = expr.index(expr.get(expr.deserializeRecord(b.inputs.config), "trafficReplays"),
+                    expr.asInt(c.item));
+                return c.register({
+                    ...selectInputsForRegister(b, c),
+                    ...selectInputsFieldsAsExpressionRecord(
+                        expr.omit(replay, "snapshotSequenceName"), c,
+                        getZodKeys(DENORMALIZED_REPLAY_CONFIG.omit({snapshotSequenceName: true}))),
+                    targetConfig: expr.serialize(expr.get(replay, "toTarget")),
+                    replayerOptions: expr.serialize(expr.get(replay, "replayerConfig")),
+                    resourceName: expr.get(replay, "name"),
+                    useLocalStack: expr.dig(replay, ["replayerConfig", "useLocalStack"], false),
+                    groupName_view: expr.concat(expr.get(replay, "fromCapturedTraffic"), expr.literal(" → "),
+                        expr.dig(replay, ["toTarget", "label"], "")),
+                    sortOrder_view: expr.literal(5),
+                });
+            }, {loopWith: makeParameterLoop(expr.deserializeRecord(b.inputs.replayIndices))})
+        )
+    )
 
     // ── Main ─────────────────────────────────────────────────────────────
 
@@ -976,14 +1124,28 @@ export const FullMigration = WorkflowBuilder.create({
                     resourceUid: expr.get(c.item, "resourceUid"),
                     sortOrder_view: expr.literal(4),
                 }), {
+                    loopWith: makeParameterLoop(expr.withoutKey(
+                        expr.get(expr.deserializeRecord(b.inputs.config), "snapshotMigrations"), "sequenceName"
+                    )),
+                }
+            )
+            .addStep("performSnapshotSequence", INTERNAL, "runSnapshotSequenceAndReplays", c =>
+                c.register({
+                    ...selectInputsForRegister(b, c),
+                    config: b.inputs.config,
+                    sequenceName: expr.get(c.item, "name"),
+                    replayIndices: expr.dig(c.item, ["replayIndices"], expr.serialize(expr.toArray())),
+                }), {
                     loopWith: makeParameterLoop(
-                        expr.get(expr.deserializeRecord(b.inputs.config), "snapshotMigrations"))
+                        expr.dig(expr.deserializeRecord(b.inputs.config), ["snapshotSequences"], [])),
                 }
             )
             .addStep("createTrafficReplayer", INTERNAL, "runSingleReplay", c =>
                     c.register({
                         ...selectInputsForRegister(b, c),
-                        ...selectInputsFieldsAsExpressionRecord(c.item, c, getZodKeys(DENORMALIZED_REPLAY_CONFIG)),
+                        ...selectInputsFieldsAsExpressionRecord(
+                            expr.omit(c.item, "snapshotSequenceName"), c,
+                            getZodKeys(DENORMALIZED_REPLAY_CONFIG.omit({snapshotSequenceName: true}))),
                         targetConfig: expr.get(c.item, "toTarget"),
                         replayerOptions: expr.get(c.item, "replayerConfig"),
                         resourceName: expr.get(c.item, "name"),
@@ -1003,8 +1165,9 @@ export const FullMigration = WorkflowBuilder.create({
                         ),
                         sortOrder_view: expr.literal(5),
                     }), {
-                    loopWith: makeParameterLoop(
-                        expr.get(expr.deserializeRecord(b.inputs.config), "trafficReplays"))
+                    loopWith: makeParameterLoop(expr.withoutKey(
+                        expr.get(expr.deserializeRecord(b.inputs.config), "trafficReplays"), "snapshotSequenceName"
+                    ))
                 }
             )
         ))

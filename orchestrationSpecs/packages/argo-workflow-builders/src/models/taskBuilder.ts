@@ -95,14 +95,12 @@ function taskOutput<T extends PlainObject, Label extends TaskType>(
     taskName: string,
     parameterName: string,
     def?: OutputParamDef<T>
-): SimpleExpression<DeepWiden<T>> {
+): FromParameterExpression<DeepWiden<T>, TaskOutputSource | StepOutputSource> {
     return new FromParameterExpression<DeepWiden<T>, TaskOutputSource | StepOutputSource>(
-        {
-            kind: `${taskType}_output` as any,
-            [`${taskType.substring(0, taskType.length - 1)}Name`]: taskName,
-            parameterName
-        } as (TaskOutputSource | StepOutputSource),
-        def as any
+        taskType === "steps"
+            ? {kind: "steps_output", stepName: taskName, parameterName}
+            : {kind: "tasks_output", taskName, parameterName},
+        def as OutputParamDef<DeepWiden<T>> | undefined
     );
 }
 

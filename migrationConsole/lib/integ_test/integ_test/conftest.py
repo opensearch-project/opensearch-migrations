@@ -21,6 +21,10 @@
 #   0080-0089  Load tests (k6 traffic driven through the capture proxy). These need the
 #              standalone k6LoadTest chart, which the test runner installs when one of
 #              these IDs is selected. Explicit-selection only.
+#   0090       Successive snapshot data correctness on kind or EKS.
+#   0092       Unmet backfill lag target. Explicit-selection only.
+#   0093-0094  Child workflow recovery and bounded repeat growth on kind.
+#   0095       1000-round no-op variant. Explicit nightly/manual selection only.
 #
 import json
 import os
@@ -54,6 +58,7 @@ from .test_cases.byoc_captured_traffic_tests import *
 from .test_cases.gcs_snapshot_tests import *
 from .test_cases.azure_snapshot_tests import *
 from .test_cases.k6_load_test_tests import *
+from .test_cases.continuous_backfill_tests import *
 
 logger = logging.getLogger(__name__)
 

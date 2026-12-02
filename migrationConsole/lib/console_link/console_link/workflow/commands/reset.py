@@ -9,6 +9,8 @@ from kubernetes.client.rest import ApiException
 
 from ..models.utils import ExitCode, load_k8s_config, get_current_namespace
 from .artifact_store import ArtifactStoreError, artifact_uri, delete_artifact_prefix
+from .argo_utils import get_workflow, stop_workflow, delete_workflow, wait_until_workflow_deleted
+from ..child_workflows import has_snapshot_sequences, snapshot_sequence_migration_names
 from .crd_utils import (
     CRD_GROUP,
     CRD_VERSION,
@@ -717,6 +719,8 @@ def _delete_and_wait(namespace, plural, name, delete_output_artifacts=True):
     """Delete a single CRD and poll until it is gone."""
     uid, created_at = _resource_metadata(namespace, plural, name)
     _mark_deleting(namespace, plural, name)
+    if plural == 'snapshotmigrations' and not _remove_snapshot_round_workflows(namespace, name):
+        return name, False
     if not _cleanup_owned_resources(namespace, plural, name):
         return name, False
     if delete_output_artifacts:
@@ -729,6 +733,39 @@ def _delete_and_wait(namespace, plural, name, delete_output_artifacts=True):
     if ok:
         ok = _wait_until_gone(namespace, plural, [name])
     return name, ok
+
+
+def _remove_snapshot_round_workflows(namespace, name):
+    """Quiesce the repeat supervisor before reset can invalidate its checkpoint."""
+    try:
+        migration = client.CustomObjectsApi().get_namespaced_custom_object(
+            group=CRD_GROUP, version=CRD_VERSION, namespace=namespace,
+            plural='snapshotmigrations', name=name)
+        root_name = migration.get('metadata', {}).get('labels', {}).get(
+            'migrations.opensearch.org/workflow-name')
+        if not root_name:
+            return True
+        workflow = get_workflow(namespace, root_name)
+        if not workflow or not has_snapshot_sequences(workflow):
+            return True
+        if not (
+            migration.get('spec', {}).get('previousMigrationResourceName') or
+            'backfillSequence' in migration.get('status', {}) or
+            name in snapshot_sequence_migration_names(workflow)
+        ):
+            return True
+        # Foreground removal waits for both the supervisor and its owned rounds.
+        # The durable migration CRs and their checkpoint are independent owners.
+        if not stop_workflow(namespace, root_name):
+            # Parallel reset of another sequence may have already removed this parent.
+            return get_workflow(namespace, root_name) is None
+        return delete_workflow(namespace, root_name, foreground=True) and wait_until_workflow_deleted(
+            namespace, root_name, timeout_seconds=OWNED_RESOURCE_DELETION_TIMEOUT_SECONDS)
+    except ApiException as error:
+        if error.status == 404:
+            return True
+        click.echo(f"  Could not stop snapshot rounds before reset: {error}", err=True)
+        return False
 
 
 def _build_child_map(targets):

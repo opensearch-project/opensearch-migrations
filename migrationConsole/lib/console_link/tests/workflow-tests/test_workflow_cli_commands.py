@@ -228,6 +228,7 @@ class TestWorkflowCLICommands:
     @patch('console_link.workflow.commands.submit.delete_workflow')
     @patch('console_link.workflow.commands.submit.wait_until_workflow_deleted')
     @patch('console_link.workflow.commands.submit.stop_workflow')
+    @patch('console_link.workflow.commands.submit.get_workflow', return_value={})
     @patch('console_link.workflow.commands.submit.workflow_exists')
     @patch('console_link.workflow.commands.submit.load_k8s_config')
     @patch('console_link.workflow.services.script_runner.subprocess.run')
@@ -238,6 +239,7 @@ class TestWorkflowCLICommands:
         mock_subprocess,
         _mock_k8s,
         mock_exists,
+        _mock_workflow,
         mock_stop,
         mock_wait_until_deleted,
         mock_delete,

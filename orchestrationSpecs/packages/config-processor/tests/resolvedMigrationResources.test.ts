@@ -1,4 +1,5 @@
 import {describe, expect, it} from "@jest/globals";
+import {ok as assert} from "node:assert";
 import {promises as fs} from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -113,6 +114,22 @@ describe("resolved migration resources", () => {
         expect(resolvedMigrationResources.resources.every(resource =>
             resource.parameterPolicies === undefined
         )).toBe(true);
+        // Captured through the initialize CLI at base 69ff0a9113: existing migrations keep their identities.
+        expect(workflowConfig).toMatchObject({
+            kafkaClusters: [{configChecksum: "4589ea48ad220c92"}],
+            proxies: [{
+                configChecksum: "606ad5499adf9c61", topicConfigChecksum: "87ad31c3c9b47478",
+                checksumForSnapshot: "017accc6bad18bd5", checksumForReplayer: "017accc6bad18bd5",
+            }],
+            snapshots: [{createSnapshotConfig: [{configChecksum: "53ec260ab147aeb1"}]}],
+            snapshotMigrations: [{
+                snapshotConfigChecksum: "53ec260ab147aeb1", configChecksum: "84483f12ed3e1690",
+                checksumForReplayer: "65d24656f3940f8d", workloadIdentityChecksum: "032cb40413c882a2",
+            }],
+            trafficReplays: [{
+                fromCapturedTrafficConfigChecksum: "017accc6bad18bd5", configChecksum: "0f8eae424551fe17",
+            }],
+        });
     });
 
     it("makes source, target, and Kafka identity checksum changes visible in resolved CR specs", async () => {
@@ -318,8 +335,10 @@ describe("resolved migration resources", () => {
             "workflow-a",
             {runNumber: 1700000000000}
         );
-        const proxyCr = bundle.customMigrationResources.items.find((resource: any) =>
-            resource.kind === "CaptureProxy" && resource.metadata.name === "source-proxy");
+        const proxyCr = bundle.customMigrationResources.items
+            .filter(resource => resource.kind === "CaptureProxy")
+            .find(resource => resource.metadata.name === "source-proxy");
+        assert(proxyCr);
         expect(proxyCr.metadata.annotations).toEqual(proxyResource?.annotations);
         expect(proxyCr.spec).toEqual(proxyResource?.parameters);
     });

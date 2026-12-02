@@ -15,7 +15,8 @@ from ..models.utils import ExitCode, load_k8s_config, get_current_namespace
 from ..models.workflow_config_store import WorkflowConfigStore
 from ..services.workflow_service import WorkflowService
 from ..services.script_runner import ScriptRunner
-from .argo_utils import workflow_exists, stop_workflow, delete_workflow, wait_until_workflow_deleted
+from .argo_utils import get_workflow, workflow_exists, stop_workflow, delete_workflow, wait_until_workflow_deleted
+from ..child_workflows import has_snapshot_sequences
 from .autocomplete_workflows import DEFAULT_WORKFLOW_NAME, get_workflow_completions
 from .secret_utils import get_credentials_secret_store_for_namespace, verify_configured_secrets_exist
 from .hints import (
@@ -70,19 +71,22 @@ def _remove_existing_workflow(workflow_name, namespace):
     if not workflow_exists(namespace, workflow_name):
         return False
 
+    has_rounds = has_snapshot_sequences(get_workflow(namespace, workflow_name) or {})
     click.echo(f"Existing workflow '{workflow_name}' found; replacing...")
     if stop_workflow(namespace, workflow_name):
         click.echo("  Stopped")
     else:
         click.echo("  Could not stop (may already be finished)")
 
-    if delete_workflow(namespace, workflow_name):
+    deletion_options = {'foreground': True} if has_rounds else {}
+    if delete_workflow(namespace, workflow_name, **deletion_options):
         click.echo("  Deleted")
     else:
         click.echo("  Could not delete")
         return True
 
-    if not wait_until_workflow_deleted(namespace, workflow_name):
+    wait_options = {'timeout_seconds': 120} if has_rounds else {}
+    if not wait_until_workflow_deleted(namespace, workflow_name, **wait_options):
         raise click.ClickException(
             f"Timed out waiting for workflow '{workflow_name}' to be deleted"
         )

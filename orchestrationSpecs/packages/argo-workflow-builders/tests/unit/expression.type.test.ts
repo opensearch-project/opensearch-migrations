@@ -2,9 +2,13 @@ import {expectTypeOf} from "expect-type";
 import {
     BaseExpression,
     expr,
+    FromParameterExpression,
     INTERNAL,
     makeDirectTypeProxy,
     makeParameterLoop,
+    StepOutputSource,
+    TaskOutputSource,
+    toArgoExpressionString,
     typeToken,
     UnquotedTypeWrapper,
     WorkflowBuilder,
@@ -12,6 +16,92 @@ import {
 } from '../../src';
 
 describe("expression type contracts", () => {
+    it("optional outputs preserve their types and avoid missing member references", () => {
+        const step = new FromParameterExpression<"ready" | "pending", StepOutputSource>({
+            kind: "steps_output", stepName: "checkpoint", parameterName: "state",
+        });
+        const state = expr.optionalOutput(step, "pending");
+        expectTypeOf(state._resultType).toEqualTypeOf<"ready" | "pending">();
+        expect(toArgoExpressionString(state)).toBe(
+            "{{=sprig.dig('checkpoint', 'outputs', 'parameters', 'state', 'pending', steps)}}");
+
+        const task = new FromParameterExpression<string, TaskOutputSource>({
+            kind: "tasks_output", taskName: "checkpoint", parameterName: "checksum",
+        });
+        expectTypeOf(expr.optionalOutput(task, "")._resultType).toEqualTypeOf<string>();
+        expect(toArgoExpressionString(expr.optionalOutput(task, ""))).toBe(
+            "{{=sprig.dig('checkpoint', 'outputs', 'parameters', 'checksum', '', tasks)}}");
+
+        // @ts-expect-error - defaults cannot widen the output type
+        expr.optionalOutput(step, "invalid");
+        // @ts-expect-error - only step/task outputs can be absent after skipping
+        expr.optionalOutput(expr.literal("value"), "");
+    });
+
+    it("serialization preserves literal fields, tuple positions and mixed array element types", () => {
+        type Payload = {
+            enabled: true;
+            disabled: false;
+            mode: "DELTA";
+            flags: readonly [true, false];
+            volumes: readonly ({kind: "configMap"; readOnly: true} | {kind: "image"; readOnly: false})[];
+        };
+        const source = expr.stringToRecord(typeToken<{documentBackfillConfig: Payload}>(), "{}");
+        const serialized = expr.serialize(expr.getLoose(source, "documentBackfillConfig"));
+        const roundTrip = expr.deserializeRecord(serialized);
+        expectTypeOf(roundTrip._resultType).toEqualTypeOf<{
+            enabled: true;
+            disabled: false;
+            mode: "DELTA";
+            flags: [true, false];
+            volumes: ({kind: "configMap"; readOnly: true} | {kind: "image"; readOnly: false})[];
+        }>();
+    });
+
+    it("optional outputs retain inference through step and task registration", () => {
+        const workflow = WorkflowBuilder.create({k8sResourceName: "optional-output-types"})
+            .addTemplate("producer", t => t.addSteps(s => s)
+                .addExpressionOutput("checksum", () => "complete")
+                .addExpressionOutput("position", () => 1))
+            .addTemplate("consumer", t => t.addRequiredInput("checksum", typeToken<string>()).addSteps(s => s))
+            .addTemplate("steps", t => t.addSteps(s => s
+                .addStep("producer", INTERNAL, "producer")
+                .addStep("consumer", INTERNAL, "consumer", c => {
+                    const checksum = expr.optionalOutput(c.steps.producer.outputs.checksum, "");
+                    expectTypeOf(checksum._resultType).toEqualTypeOf<string>();
+                    // @ts-expect-error - a numeric fallback cannot widen a registered string output
+                    expr.optionalOutput(c.steps.producer.outputs.checksum, 0);
+                    return c.register({checksum});
+                })))
+            .addTemplate("dag", t => t.addDag(d => d
+                .addTask("producer", INTERNAL, "producer")
+                .addTask("consumer", INTERNAL, "consumer", c => {
+                    const checksum = expr.optionalOutput(c.tasks.producer.outputs.checksum, "");
+                    expectTypeOf(checksum._resultType).toEqualTypeOf<string>();
+                    // @ts-expect-error - optionalOutput does not parse raw Argo strings into numbers
+                    expr.optionalOutput(c.tasks.producer.outputs.position, 0);
+                    return c.register({checksum});
+                })));
+        expectTypeOf(workflow).not.toBeAny();
+    });
+
+    it("withoutKey preserves record types and restricts keys; asInt returns a number", () => {
+        const records = expr.toArray(expr.makeDict({name: "round", sequenceName: "backfill"}));
+        const filtered = expr.withoutKey(records, "sequenceName");
+        expectTypeOf(filtered._resultType).toEqualTypeOf<Array<{name: string; sequenceName: string}>>();
+        expectTypeOf(filtered._complexity).toEqualTypeOf<"complicatedExpression">();
+
+        // @ts-expect-error - the key must belong to the record type
+        expr.withoutKey(records, "misspelledSequenceName");
+        // @ts-expect-error - key filtering requires records, not scalar array elements
+        expr.withoutKey(expr.literal(["round"]), "length");
+
+        expectTypeOf(expr.asInt(expr.literal("3")))
+            .toEqualTypeOf<BaseExpression<number, "complicatedExpression">>();
+        // @ts-expect-error - only strings and numbers can be converted
+        expr.asInt(expr.literal(true));
+    });
+
     it("expr.literal() produces the correct value/complexity types", () => {
         const a = expr.literal("a");
         const five = expr.literal(5);

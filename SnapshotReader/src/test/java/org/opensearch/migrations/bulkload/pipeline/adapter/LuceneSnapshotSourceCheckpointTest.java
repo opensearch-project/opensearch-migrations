@@ -26,10 +26,57 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 class LuceneSnapshotSourceCheckpointTest {
+    @Test
+    void recreatedIndexIsOneResumableWorkItemEvenWhenItsShardCountChanges() {
+        var extractor = mock(SnapshotExtractor.class);
+        when(extractor.listSnapshots()).thenReturn(List.of("previous", "current"));
+        when(extractor.listIndices("current")).thenReturn(List.of("idx"));
+        when(extractor.listIndices("previous")).thenReturn(List.of("idx"));
+        var current = List.of(shard("current", 0), shard("current", 1));
+        var previous = List.of(shard("previous", 0), shard("previous", 1), shard("previous", 2));
+        when(extractor.listShards("current", "idx")).thenReturn(current);
+        when(extractor.listShards("previous", "idx")).thenReturn(previous);
+        when(extractor.getIndexUuid("current", "idx")).thenReturn("new-uuid");
+        when(extractor.getIndexUuid("previous", "idx")).thenReturn("old-uuid");
+        when(extractor.readDeltaDocuments(eq(current), eq(previous), eq(DeltaMode.UPDATES_AND_DELETES),
+            any(), any(), any())).thenReturn(Flux.just(
+                new LuceneDocumentChange(0, "old-only", null, null, "old-route", DocumentChangeType.DELETE),
+                new LuceneDocumentChange(0, "reused", null, null, "old-route", DocumentChangeType.DELETE),
+                new LuceneDocumentChange(0, "new-only", null, new byte[] {1}, "new-route", DocumentChangeType.INDEX),
+                new LuceneDocumentChange(0, "reused", null, new byte[] {2}, "new-route", DocumentChangeType.INDEX)));
+
+        try (var source = LuceneSnapshotSource.builder(extractor, "current", Path.of("/unused"))
+            .maxShardSizeBytes(4)
+            .delta("previous", DeltaMode.UPDATES_AND_DELETES, () -> null).build()) {
+            var partitions = source.listPartitions("idx");
+            assertEquals(1, partitions.size(), "all old shards must finish deleting before replacement shards write");
+            assertTrue(source.requiresOrderedWrites());
+            var partition = partitions.get(0);
+            var documents = source.readDocuments(partition, 0).collectList().block();
+            assertEquals(List.of("old-only", "reused", "new-only", "reused"),
+                documents.stream().map(Document::id).toList());
+            for (int i = 0; i < documents.size(); i++) {
+                assertEquals(documents.subList(i, documents.size()),
+                    source.readDocuments(partition, i).collectList().block());
+            }
+            assertEquals("old-route", documents.get(1).hints().get(Document.HINT_ROUTING));
+            assertEquals("new-route", documents.get(3).hints().get(Document.HINT_ROUTING));
+        }
+    }
+
+    private static SnapshotExtractor.ShardEntry shard(String snapshot, int number) {
+        // A repository index ID may be reused across source UUIDs.
+        var metadata = mock(ShardMetadata.class);
+        when(metadata.getTotalSizeBytes()).thenReturn(4L);
+        return new SnapshotExtractor.ShardEntry(snapshot, "idx", "same-repository-id", number, metadata);
+    }
+
     @ParameterizedTest
     @CsvSource({"false, 0", "false, 14", "true, 0", "true, 14"})
     void reportsSnapshotCountAfterResumedReadIncludingNewDeltaShards(boolean delta, long liveCount) {
         var extractor = mock(SnapshotExtractor.class);
+        when(extractor.listSnapshots()).thenReturn(List.of("previous", "current"));
+        when(extractor.listIndices("current")).thenReturn(List.of("idx"));
         var current = new SnapshotExtractor.ShardEntry("current", "idx", "id", 0, mock(ShardMetadata.class));
         when(extractor.listShards("current", "idx")).thenReturn(List.of(current));
         when(extractor.listShards("previous", "idx")).thenReturn(List.of());
@@ -54,7 +101,10 @@ class LuceneSnapshotSourceCheckpointTest {
     @Test
     void deltaResumeUsesStreamOrderAcrossDeletionsAndAdditions() {
         var extractor = mock(SnapshotExtractor.class);
+        when(extractor.listSnapshots()).thenReturn(List.of("previous", "current"));
+        when(extractor.listIndices("current")).thenReturn(List.of("idx"));
         var current = new SnapshotExtractor.ShardEntry("current", "idx", "id", 0, mock(ShardMetadata.class));
+        when(extractor.listIndices("previous")).thenReturn(List.of("idx"));
         var previous = new SnapshotExtractor.ShardEntry("previous", "idx", "id", 0, mock(ShardMetadata.class));
         when(extractor.listShards("current", "idx")).thenReturn(List.of(current));
         when(extractor.listShards("previous", "idx")).thenReturn(List.of(previous));

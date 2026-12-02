@@ -151,6 +151,11 @@ public class LeafReader9 implements LuceneLeafReader {
             .toString();
     }
 
+    @Override
+    public byte[] getSegmentIdBytes() {
+        return getSegmentReader().getSegmentInfo().info.getId();
+    }
+
     private volatile List<DocValueFieldInfo> cachedDocValueFields;
 
     @Override

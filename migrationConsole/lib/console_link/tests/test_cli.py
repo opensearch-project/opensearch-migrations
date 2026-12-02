@@ -895,6 +895,15 @@ def test_cli_snapshot_status(runner, mocker):
     mock.assert_called_once()
 
 
+def test_cli_snapshot_status_output_json(runner, mocker):
+    status = {"state": "SUCCESS", "snapshot_start_time_in_millis": 1234}
+    query = mocker.patch.object(FileSystemSnapshot, 'status_json', return_value=status)
+    result = runner.invoke(cli, ['--config-file', str(VALID_SERVICES_YAML), 'snapshot', 'status', '--output-json'])
+    assert result.exit_code == 0
+    assert json.loads(result.stdout) == status
+    query.assert_called_once_with(deep_check=False)
+
+
 def test_cli_snapshot_delete_with_acknowledgement(runner, mocker):
     mock = mocker.patch.object(FileSystemSnapshot, 'delete', autospec=True)
 

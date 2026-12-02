@@ -4,6 +4,9 @@ import os
 import time
 from kubernetes import client
 from kubernetes.client.rest import ApiException
+from ..child_workflows import (
+    PARENT_WORKFLOW_LABEL, has_snapshot_sequences, merge_child_workflows, owned_children,
+)
 
 DEFAULT_ARGO_SERVER_URL = (
     f"https://{os.environ.get('ARGO_SERVER_SERVICE_HOST', 'localhost')}"
@@ -16,27 +19,14 @@ ARGO_VERSION = 'v1alpha1'
 
 def workflow_exists(namespace, name):
     """Check if an Argo workflow exists."""
-    custom = client.CustomObjectsApi()
-    try:
-        custom.get_namespaced_custom_object(
-            group=ARGO_GROUP,
-            version=ARGO_VERSION,
-            namespace=namespace,
-            plural='workflows',
-            name=name,
-        )
-        return True
-    except ApiException as e:
-        if e.status == 404:
-            return False
-        raise
+    return get_workflow(namespace, name) is not None
 
 
 def stop_workflow(namespace, name):
-    """Stop an Argo workflow by patching spec.shutdown."""
+    """Stop the supervisor first, then every round owned by that workflow."""
     custom = client.CustomObjectsApi()
     try:
-        custom.patch_namespaced_custom_object(
+        workflow = custom.patch_namespaced_custom_object(
             group=ARGO_GROUP,
             version=ARGO_VERSION,
             namespace=namespace,
@@ -44,12 +34,23 @@ def stop_workflow(namespace, name):
             name=name,
             body={'spec': {'shutdown': 'Stop'}},
         )
+        children = list_child_workflows(namespace, workflow) if has_snapshot_sequences(workflow) else []
+        for child in children:
+            try:
+                custom.patch_namespaced_custom_object(
+                    group=ARGO_GROUP, version=ARGO_VERSION, namespace=namespace,
+                    plural='workflows', name=child['metadata']['name'],
+                    body={'spec': {'shutdown': 'Stop'}},
+                )
+            except ApiException as error:
+                if error.status != 404:
+                    raise
         return True
     except ApiException:
         return False
 
 
-def delete_workflow(namespace, name):
+def delete_workflow(namespace, name, foreground=False):
     """Delete an Argo workflow."""
     custom = client.CustomObjectsApi()
     try:
@@ -59,6 +60,7 @@ def delete_workflow(namespace, name):
             namespace=namespace,
             plural='workflows',
             name=name,
+            **({'propagation_policy': 'Foreground'} if foreground else {}),
         )
         return True
     except ApiException as e:
@@ -73,6 +75,17 @@ def wait_until_workflow_deleted(namespace, name, timeout_seconds=30, interval_se
             return True
         time.sleep(interval_seconds)
     return not workflow_exists(namespace, name)
+
+
+def list_child_workflows(namespace, workflow):
+    """Only return children of this UID, excluding a previous use of the same name."""
+    if not workflow.get('metadata', {}).get('uid'):
+        return []
+    children = client.CustomObjectsApi().list_namespaced_custom_object(
+        group=ARGO_GROUP, version=ARGO_VERSION, namespace=namespace, plural='workflows',
+        label_selector=f"{PARENT_WORKFLOW_LABEL}={workflow['metadata']['name']}",
+    ).get('items') or []
+    return owned_children(workflow, children)
 
 
 def get_workflow(namespace, name):
@@ -90,3 +103,20 @@ def get_workflow(namespace, name):
         if e.status == 404:
             return None
         raise
+
+
+def get_workflow_with_children(namespace, name):
+    """Expand round nodes only for callers that render the workflow or its approvals."""
+    workflow = get_workflow(namespace, name)
+    if workflow and has_snapshot_sequences(workflow):
+        return merge_child_workflows(workflow, list_child_workflows(namespace, workflow))
+    return workflow
+
+
+def workflow_pod_selector(namespace, name):
+    """Include future rounds when the parent declares the shared pod label."""
+    workflow = get_workflow(namespace, name) or {}
+    label = 'migrations.opensearch.org/workflow'
+    if workflow.get('spec', {}).get('podMetadata', {}).get('labels', {}).get(label) == name:
+        return f"{label}={name}"
+    return f"workflows.argoproj.io/workflow={name}"

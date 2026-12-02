@@ -22,6 +22,9 @@ import org.opensearch.migrations.reindexer.tracing.RootDocumentMigrationContext;
 import com.beust.jcommander.ParameterException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import reactor.core.publisher.Mono;
 
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -509,11 +512,29 @@ class RfsMigrateDocumentsHelpersTest {
             "{\"regexCollectionRouting\": [{\"sourceIndex\": \"(.+)-\\\\d{4}\", \"collection\": \"$1\"}]}").orElseThrow();
         var target = new CollectionRoutedTarget(routing, collection -> false);
 
-        assertDoesNotThrow(() -> RfsMigrateDocuments.validateCollectionRouting(null, source, List.of()));
-        assertDoesNotThrow(() -> RfsMigrateDocuments.validateCollectionRouting(target, source, List.of("tenant-a-2024")));
+        assertDoesNotThrow(() -> RfsMigrateDocuments.validateCollectionRouting(null, source, List.of(), null));
+        assertDoesNotThrow(() -> RfsMigrateDocuments.validateCollectionRouting(target, source, List.of("tenant-a-2024"), null));
         var e = assertThrows(IllegalArgumentException.class,
-            () -> RfsMigrateDocuments.validateCollectionRouting(target, source, List.of()));
+            () -> RfsMigrateDocuments.validateCollectionRouting(target, source, List.of(), null));
         assertThat(e.getMessage(), equalTo("No collection routing entry matches source indices [unrouted]"));
+    }
+
+    @ParameterizedTest
+    @EnumSource(DeltaMode.class)
+    void validateCollectionRouting_deltaRequiresSourceIdsInEveryIncludedCollection(DeltaMode deltaMode) {
+        var source = mock(DocumentSource.class);
+        when(source.listCollections()).thenReturn(List.of("search-2024", "vector-2024", ".system"));
+        var routing = ServerlessCollectionRouting.fromJson(
+            "{\"regexCollectionRouting\": [{\"sourceIndex\": \"(.+)-\\\\d{4}\", \"collection\": \"$1\"}]}").orElseThrow();
+        var target = new CollectionRoutedTarget(routing, "vector"::equals);
+
+        assertDoesNotThrow(() -> RfsMigrateDocuments.validateCollectionRouting(target, source, List.of(), null));
+        assertDoesNotThrow(() -> RfsMigrateDocuments.validateCollectionRouting(
+            target, source, List.of("search-2024"), deltaMode));
+        var e = assertThrows(ParameterException.class,
+            () -> RfsMigrateDocuments.validateCollectionRouting(target, source, List.of(), deltaMode));
+        assertThat(e.getMessage(), equalTo(
+            "Delta migration requires source document IDs, but target collection 'vector' uses server-generated IDs."));
     }
 
     @Test
@@ -635,22 +656,53 @@ class RfsMigrateDocumentsHelpersTest {
     @Test
     void validateArgs_rejectsPreviousSnapshotWithoutDeltaMode() {
         var args = validEsArgs();
-        args.experimental.previousSnapshotName = "prev";
+        args.previousSnapshotName = "prev";
         // delta mode intentionally left null
         var thrown = assertThrows(ParameterException.class,
             () -> RfsMigrateDocuments.validateArgs(args));
-        assertThat(thrown.getMessage(), org.hamcrest.Matchers.containsString("--experimental-delta-mode"));
+        assertThat(thrown.getMessage(), org.hamcrest.Matchers.containsString("--delta-mode"));
     }
 
     @Test
     void validateArgs_rejectsDeltaModeWithoutPreviousSnapshot() {
         var args = validEsArgs();
-        args.experimental.experimentalDeltaMode = DeltaMode.values()[0];
+        args.deltaMode = DeltaMode.values()[0];
         // previousSnapshotName intentionally left null
         var thrown = assertThrows(ParameterException.class,
             () -> RfsMigrateDocuments.validateArgs(args));
         assertThat(thrown.getMessage(),
-            org.hamcrest.Matchers.containsString("--experimental-previous-snapshot-name"));
+            org.hamcrest.Matchers.containsString("--previous-snapshot-name"));
+    }
+
+    @Test
+    void deltaOptionsAcceptTheWorkflowInlineJsonAndCliFlags() {
+        var args = validEsArgs();
+        JsonCommandLineParser.newBuilder().addObject(args).build().parse(new String[] {
+            "---INLINE-JSON", "{\"previousSnapshotName\":\"baseline\", \"deltaMode\":\"UPDATES_AND_DELETES\"}"
+        });
+        assertThat(args.previousSnapshotName, equalTo("baseline"));
+        assertThat(args.deltaMode, equalTo(DeltaMode.UPDATES_AND_DELETES));
+        assertDoesNotThrow(() -> RfsMigrateDocuments.validateArgs(args));
+
+        var cli = validEsArgs();
+        JsonCommandLineParser.newBuilder().addObject(cli).build().parse(new String[] {
+            "--target-host", "http://localhost:9200",
+            "--previous-snapshot-name", "baseline", "--delta-mode", "UPDATES_AND_DELETES"
+        });
+        assertThat(cli.previousSnapshotName, equalTo("baseline"));
+        assertThat(cli.deltaMode, equalTo(DeltaMode.UPDATES_AND_DELETES));
+    }
+
+    @Test
+    void deltaValidationRejectsGeneratedIdsAndSourceReconstruction() {
+        var args = validEsArgs();
+        args.previousSnapshotName = "baseline";
+        args.deltaMode = DeltaMode.UPDATES_ONLY;
+        args.serverGeneratedIds = RfsMigrateDocuments.ServerGeneratedIdMode.ALWAYS;
+        assertThrows(ParameterException.class, () -> RfsMigrateDocuments.validateArgs(args));
+        args.serverGeneratedIds = RfsMigrateDocuments.ServerGeneratedIdMode.NEVER;
+        args.experimental.enableSourcelessMigrations = true;
+        assertThrows(ParameterException.class, () -> RfsMigrateDocuments.validateArgs(args));
     }
 
     @Test
@@ -664,6 +716,20 @@ class RfsMigrateDocumentsHelpersTest {
         var thrown = assertThrows(ParameterException.class,
             () -> RfsMigrateDocuments.validateArgs(args));
         assertThat(thrown.getMessage(), org.hamcrest.Matchers.containsString("--coordinator-host"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"baseline, ", ", UPDATES_AND_DELETES", "baseline, UPDATES_ONLY"})
+    void validateArgs_solr_rejectsDeltaOptions(String previousSnapshot, DeltaMode deltaMode) {
+        var args = validEsArgs();
+        args.sourceVersion = Version.fromString("SOLR_8.11");
+        args.coordinatorArgs.host = "http://localhost:9200";
+        args.previousSnapshotName = previousSnapshot;
+        args.deltaMode = deltaMode;
+
+        var thrown = assertThrows(ParameterException.class,
+            () -> RfsMigrateDocuments.validateArgs(args));
+        assertThat(thrown.getMessage(), org.hamcrest.Matchers.containsString("not supported for Solr"));
     }
 
     @Test

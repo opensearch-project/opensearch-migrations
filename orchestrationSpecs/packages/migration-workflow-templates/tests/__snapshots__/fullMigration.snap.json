@@ -24,6 +24,10 @@
           "value": "migration-image-config"
         },
         {
+          "name": "migrationParentWorkflowName",
+          "value": ""
+        },
+        {
           "name": "migrationRunNumber",
           "value": "0"
         },
@@ -304,6 +308,10 @@
             {
               "name": "WORKFLOW_NAME",
               "value": "{{workflow.name}}"
+            },
+            {
+              "name": "WORKFLOW_UID",
+              "value": "{{workflow.uid}}"
             },
             {
               "name": "WORKFLOW_SCRIPTS_ROOT",
@@ -993,7 +1001,7 @@
                   },
                   {
                     "name": "uniqueRunNonce",
-                    "value": "{{inputs.parameters.uniqueRunNonce}}"
+                    "value": "{{=((!(0 == len(sprig.dig('sequenceName', '', fromJSON(inputs.parameters.snapshotItemConfig))))) ? (fromJSON(inputs.parameters.snapshotItemConfig)['resourceUid']) : (inputs.parameters.uniqueRunNonce))}}"
                   },
                   {
                     "name": "configChecksum",
@@ -1105,7 +1113,7 @@
           [
             {
               "template": "createsinglesnapshot",
-              "withParam": "{{=fromJSON(inputs.parameters.snapshotsSourceConfig)['createSnapshotConfig']}}",
+              "withParam": "{{=filter(fromJSON(inputs.parameters.snapshotsSourceConfig)['createSnapshotConfig'], { !('sequenceName' in #) })}}",
               "arguments": {
                 "parameters": [
                   {
@@ -1441,24 +1449,6 @@
               },
               "name": "bulkLoadDocuments"
             }
-          ],
-          [
-            {
-              "templateRef": {
-                "template": "approvebackfill",
-                "name": "document-bulk-load"
-              },
-              "when": "{{=!(0 == len(inputs.parameters.documentBackfillConfig)) && !(fromJSON(inputs.parameters.documentBackfillConfig)['skipApproval'])}}",
-              "arguments": {
-                "parameters": [
-                  {
-                    "name": "name",
-                    "value": "{{='documentbackfill.'+inputs.parameters.crdName}}"
-                  }
-                ]
-              },
-              "name": "approveBackfill"
-            }
           ]
         ],
         "outputs": {
@@ -1614,6 +1604,24 @@
           ],
           [
             {
+              "templateRef": {
+                "template": "readdatasnapshotname",
+                "name": "resource-management"
+              },
+              "when": "{{=true && !(steps.reconcileSnapshotMigrationResource.outputs.parameters.currentConfigChecksum == inputs.parameters.configChecksum) && !(0 == len(sprig.dig('delta', 'previousSnapshotNameResolution', 'dataSnapshotResourceName', '', fromJSON(inputs.parameters.snapshotMigrationConfig))))}}",
+              "arguments": {
+                "parameters": [
+                  {
+                    "name": "resourceName",
+                    "value": "{{=sprig.dig('delta', 'previousSnapshotNameResolution', 'dataSnapshotResourceName', '', fromJSON(inputs.parameters.snapshotMigrationConfig))}}"
+                  }
+                ]
+              },
+              "name": "readPreviousSnapshotName"
+            }
+          ],
+          [
+            {
               "template": "migratefromsnapshot",
               "when": "{{=true && !(steps.reconcileSnapshotMigrationResource.outputs.parameters.currentConfigChecksum == inputs.parameters.configChecksum)}}",
               "arguments": {
@@ -1700,7 +1708,7 @@
                   },
                   {
                     "name": "documentBackfillConfig",
-                    "value": "{{=(('documentBackfillConfig' in fromJSON(inputs.parameters.snapshotMigrationConfig)) ? (toJSON(fromJSON(inputs.parameters.snapshotMigrationConfig)['documentBackfillConfig'])) : (''))}}"
+                    "value": "{{=(('documentBackfillConfig' in fromJSON(inputs.parameters.snapshotMigrationConfig)) ? ((('delta' in fromJSON(inputs.parameters.snapshotMigrationConfig)) ? (toJSON(sprig.merge(fromJSON(inputs.parameters.snapshotMigrationConfig)['documentBackfillConfig'], sprig.dict(\"previousSnapshotName\", ((!(0 == len(sprig.dig('delta', 'previousSnapshotNameResolution', 'externalSnapshotName', '', fromJSON(inputs.parameters.snapshotMigrationConfig))))) ? (sprig.dig('delta', 'previousSnapshotNameResolution', 'externalSnapshotName', '', fromJSON(inputs.parameters.snapshotMigrationConfig))) : (steps.readPreviousSnapshotName.outputs.parameters.snapshotName)), \"deltaMode\", 'UPDATES_AND_DELETES')))) : (toJSON(fromJSON(inputs.parameters.snapshotMigrationConfig)['documentBackfillConfig'])))) : (''))}}"
                   },
                   {
                     "name": "crdName",
@@ -1712,7 +1720,7 @@
                   },
                   {
                     "name": "checksumForReplayer",
-                    "value": "{{=sprig.dig('checksumForReplayer', '', fromJSON(inputs.parameters.snapshotMigrationConfig))}}"
+                    "value": "{{=(('sequenceName' in fromJSON(inputs.parameters.snapshotMigrationConfig)) ? ('') : (sprig.dig('checksumForReplayer', '', fromJSON(inputs.parameters.snapshotMigrationConfig))))}}"
                   },
                   {
                     "name": "workloadIdentityChecksum",
@@ -1725,6 +1733,42 @@
                 ]
               },
               "name": "migrateFromSnapshot"
+            }
+          ],
+          [
+            {
+              "templateRef": {
+                "template": "readsnapshotsequencecheckpoint",
+                "name": "resource-management"
+              },
+              "when": "{{='sequenceName' in fromJSON(inputs.parameters.snapshotMigrationConfig)}}",
+              "arguments": {
+                "parameters": [
+                  {
+                    "name": "resourceName",
+                    "value": "{{inputs.parameters.resourceName}}"
+                  }
+                ]
+              },
+              "name": "readCheckpoint"
+            }
+          ],
+          [
+            {
+              "templateRef": {
+                "template": "approvebackfill",
+                "name": "document-bulk-load"
+              },
+              "when": "{{='documentBackfillConfig' in fromJSON(inputs.parameters.snapshotMigrationConfig) && !(sprig.dig('documentBackfillConfig', 'skipApproval', false, fromJSON(inputs.parameters.snapshotMigrationConfig))) && true && !((('sequenceName' in fromJSON(inputs.parameters.snapshotMigrationConfig)) ? (sprig.dig('readCheckpoint', 'outputs', 'parameters', 'completedChecksum', '', steps)) : (steps.reconcileSnapshotMigrationResource.outputs.parameters.currentConfigChecksum)) == inputs.parameters.configChecksum)}}",
+              "arguments": {
+                "parameters": [
+                  {
+                    "name": "name",
+                    "value": "{{='documentbackfill.'+inputs.parameters.resourceName}}"
+                  }
+                ]
+              },
+              "name": "approveBackfill"
             }
           ],
           [
@@ -1750,14 +1794,359 @@
                   },
                   {
                     "name": "checksumForReplayer",
-                    "value": "{{=sprig.dig('checksumForReplayer', '', fromJSON(inputs.parameters.snapshotMigrationConfig))}}"
+                    "value": "{{=(('sequenceName' in fromJSON(inputs.parameters.snapshotMigrationConfig)) ? ('') : (sprig.dig('checksumForReplayer', '', fromJSON(inputs.parameters.snapshotMigrationConfig))))}}"
                   }
                 ]
               },
               "name": "patchSnapshotMigrationCompleted"
             }
+          ],
+          [
+            {
+              "templateRef": {
+                "template": "patchsnapshotsequencecheckpoint",
+                "name": "resource-management"
+              },
+              "when": "{{='sequenceName' in fromJSON(inputs.parameters.snapshotMigrationConfig) && true && !(sprig.dig('readCheckpoint', 'outputs', 'parameters', 'completedChecksum', '', steps) == inputs.parameters.configChecksum)}}",
+              "arguments": {
+                "parameters": [
+                  {
+                    "name": "resourceName",
+                    "value": "{{inputs.parameters.resourceName}}"
+                  },
+                  {
+                    "name": "phase",
+                    "value": "Completed"
+                  },
+                  {
+                    "name": "sequenceCompletionChecksum",
+                    "value": "{{inputs.parameters.configChecksum}}"
+                  },
+                  {
+                    "name": "checksumForReplayer",
+                    "value": "{{=sprig.dig('checksumForReplayer', '', fromJSON(inputs.parameters.snapshotMigrationConfig))}}"
+                  }
+                ]
+              },
+              "name": "saveCheckpoint"
+            }
           ]
         ],
+        "outputs": {
+          "parameters": []
+        }
+      },
+      {
+        "name": "runsnapshotround",
+        "inputs": {
+          "parameters": [
+            {
+              "name": "snapshotMigrationConfig"
+            },
+            {
+              "name": "snapshotCreationConfig"
+            },
+            {
+              "name": "uniqueRunNonce",
+              "description": "Workflow session nonce",
+              "value": "{{workflow.uid}}"
+            },
+            {
+              "name": "imageCaptureProxyLocation"
+            },
+            {
+              "name": "imageCaptureProxyPullPolicy"
+            },
+            {
+              "name": "imageTrafficReplayerLocation"
+            },
+            {
+              "name": "imageTrafficReplayerPullPolicy"
+            },
+            {
+              "name": "imageReindexFromSnapshotLocation"
+            },
+            {
+              "name": "imageReindexFromSnapshotPullPolicy"
+            },
+            {
+              "name": "imageMigrationConsoleLocation"
+            },
+            {
+              "name": "imageMigrationConsolePullPolicy"
+            },
+            {
+              "name": "imageCoordinatorClusterLocation"
+            },
+            {
+              "name": "imageCoordinatorClusterPullPolicy"
+            }
+          ]
+        },
+        "steps": [
+          [
+            {
+              "template": "createsinglesnapshot",
+              "withParam": "{{inputs.parameters.snapshotCreationConfig}}",
+              "arguments": {
+                "parameters": [
+                  {
+                    "name": "uniqueRunNonce",
+                    "value": "{{inputs.parameters.uniqueRunNonce}}"
+                  },
+                  {
+                    "name": "imageCaptureProxyLocation",
+                    "value": "{{inputs.parameters.imageCaptureProxyLocation}}"
+                  },
+                  {
+                    "name": "imageCaptureProxyPullPolicy",
+                    "value": "{{inputs.parameters.imageCaptureProxyPullPolicy}}"
+                  },
+                  {
+                    "name": "imageTrafficReplayerLocation",
+                    "value": "{{inputs.parameters.imageTrafficReplayerLocation}}"
+                  },
+                  {
+                    "name": "imageTrafficReplayerPullPolicy",
+                    "value": "{{inputs.parameters.imageTrafficReplayerPullPolicy}}"
+                  },
+                  {
+                    "name": "imageReindexFromSnapshotLocation",
+                    "value": "{{inputs.parameters.imageReindexFromSnapshotLocation}}"
+                  },
+                  {
+                    "name": "imageReindexFromSnapshotPullPolicy",
+                    "value": "{{inputs.parameters.imageReindexFromSnapshotPullPolicy}}"
+                  },
+                  {
+                    "name": "imageMigrationConsoleLocation",
+                    "value": "{{inputs.parameters.imageMigrationConsoleLocation}}"
+                  },
+                  {
+                    "name": "imageMigrationConsolePullPolicy",
+                    "value": "{{inputs.parameters.imageMigrationConsolePullPolicy}}"
+                  },
+                  {
+                    "name": "imageCoordinatorClusterLocation",
+                    "value": "{{inputs.parameters.imageCoordinatorClusterLocation}}"
+                  },
+                  {
+                    "name": "imageCoordinatorClusterPullPolicy",
+                    "value": "{{inputs.parameters.imageCoordinatorClusterPullPolicy}}"
+                  },
+                  {
+                    "name": "sourceConfig",
+                    "value": "{{=item['sourceConfig']}}"
+                  },
+                  {
+                    "name": "snapshotItemConfig",
+                    "value": "{{=item['snapshotItemConfig']}}"
+                  },
+                  {
+                    "name": "resourceName",
+                    "value": "{{=fromJSON(item['sourceConfig'])['label']+'-'+fromJSON(item['snapshotItemConfig'])['label']}}"
+                  },
+                  {
+                    "name": "configChecksum",
+                    "value": "{{=fromJSON(item['snapshotItemConfig'])['configChecksum']}}"
+                  }
+                ]
+              },
+              "name": "createSnapshot"
+            }
+          ],
+          [
+            {
+              "template": "runsinglesnapshotmigration",
+              "arguments": {
+                "parameters": [
+                  {
+                    "name": "snapshotMigrationConfig",
+                    "value": "{{inputs.parameters.snapshotMigrationConfig}}"
+                  },
+                  {
+                    "name": "uniqueRunNonce",
+                    "value": "{{inputs.parameters.uniqueRunNonce}}"
+                  },
+                  {
+                    "name": "imageCaptureProxyLocation",
+                    "value": "{{inputs.parameters.imageCaptureProxyLocation}}"
+                  },
+                  {
+                    "name": "imageCaptureProxyPullPolicy",
+                    "value": "{{inputs.parameters.imageCaptureProxyPullPolicy}}"
+                  },
+                  {
+                    "name": "imageTrafficReplayerLocation",
+                    "value": "{{inputs.parameters.imageTrafficReplayerLocation}}"
+                  },
+                  {
+                    "name": "imageTrafficReplayerPullPolicy",
+                    "value": "{{inputs.parameters.imageTrafficReplayerPullPolicy}}"
+                  },
+                  {
+                    "name": "imageReindexFromSnapshotLocation",
+                    "value": "{{inputs.parameters.imageReindexFromSnapshotLocation}}"
+                  },
+                  {
+                    "name": "imageReindexFromSnapshotPullPolicy",
+                    "value": "{{inputs.parameters.imageReindexFromSnapshotPullPolicy}}"
+                  },
+                  {
+                    "name": "imageMigrationConsoleLocation",
+                    "value": "{{inputs.parameters.imageMigrationConsoleLocation}}"
+                  },
+                  {
+                    "name": "imageMigrationConsolePullPolicy",
+                    "value": "{{inputs.parameters.imageMigrationConsolePullPolicy}}"
+                  },
+                  {
+                    "name": "imageCoordinatorClusterLocation",
+                    "value": "{{inputs.parameters.imageCoordinatorClusterLocation}}"
+                  },
+                  {
+                    "name": "imageCoordinatorClusterPullPolicy",
+                    "value": "{{inputs.parameters.imageCoordinatorClusterPullPolicy}}"
+                  },
+                  {
+                    "name": "resourceName",
+                    "value": "{{=fromJSON(inputs.parameters.snapshotMigrationConfig)['resourceName']}}"
+                  },
+                  {
+                    "name": "resourceUid",
+                    "value": "{{=fromJSON(inputs.parameters.snapshotMigrationConfig)['resourceUid']}}"
+                  },
+                  {
+                    "name": "configChecksum",
+                    "value": "{{=fromJSON(inputs.parameters.snapshotMigrationConfig)['configChecksum']}}"
+                  },
+                  {
+                    "name": "groupName_view",
+                    "value": "{{=fromJSON(inputs.parameters.snapshotMigrationConfig)['label']}}"
+                  }
+                ]
+              },
+              "name": "backfill"
+            }
+          ]
+        ],
+        "outputs": {
+          "parameters": []
+        }
+      },
+      {
+        "name": "runsnapshotsequence",
+        "inputs": {
+          "parameters": [
+            {
+              "name": "sequenceName"
+            },
+            {
+              "name": "roundTemplate",
+              "value": "full-migration/runsnapshotround"
+            },
+            {
+              "name": "uniqueRunNonce",
+              "description": "Workflow session nonce",
+              "value": "{{workflow.uid}}"
+            },
+            {
+              "name": "imageCaptureProxyLocation"
+            },
+            {
+              "name": "imageCaptureProxyPullPolicy"
+            },
+            {
+              "name": "imageTrafficReplayerLocation"
+            },
+            {
+              "name": "imageTrafficReplayerPullPolicy"
+            },
+            {
+              "name": "imageReindexFromSnapshotLocation"
+            },
+            {
+              "name": "imageReindexFromSnapshotPullPolicy"
+            },
+            {
+              "name": "imageMigrationConsoleLocation"
+            },
+            {
+              "name": "imageMigrationConsolePullPolicy"
+            },
+            {
+              "name": "imageCoordinatorClusterLocation"
+            },
+            {
+              "name": "imageCoordinatorClusterPullPolicy"
+            }
+          ]
+        },
+        "container": {
+          "env": [
+            {
+              "name": "WORKFLOW_NAME",
+              "value": "{{workflow.name}}"
+            },
+            {
+              "name": "WORKFLOW_UID",
+              "value": "{{workflow.uid}}"
+            },
+            {
+              "name": "SEQUENCE_NAME",
+              "value": "{{inputs.parameters.sequenceName}}"
+            },
+            {
+              "name": "ROUND_TEMPLATE",
+              "value": "{{inputs.parameters.roundTemplate}}"
+            },
+            {
+              "name": "ROUND_PARAMETERS",
+              "value": "{{=toJSON(sprig.dict(\"uniqueRunNonce\", inputs.parameters.uniqueRunNonce, \"imageCaptureProxyLocation\", inputs.parameters.imageCaptureProxyLocation, \"imageCaptureProxyPullPolicy\", inputs.parameters.imageCaptureProxyPullPolicy, \"imageTrafficReplayerLocation\", inputs.parameters.imageTrafficReplayerLocation, \"imageTrafficReplayerPullPolicy\", inputs.parameters.imageTrafficReplayerPullPolicy, \"imageReindexFromSnapshotLocation\", inputs.parameters.imageReindexFromSnapshotLocation, \"imageReindexFromSnapshotPullPolicy\", inputs.parameters.imageReindexFromSnapshotPullPolicy, \"imageMigrationConsoleLocation\", inputs.parameters.imageMigrationConsoleLocation, \"imageMigrationConsolePullPolicy\", inputs.parameters.imageMigrationConsolePullPolicy, \"imageCoordinatorClusterLocation\", inputs.parameters.imageCoordinatorClusterLocation, \"imageCoordinatorClusterPullPolicy\", inputs.parameters.imageCoordinatorClusterPullPolicy))}}"
+            },
+            {
+              "name": "WORKFLOW_PARAMETERS",
+              "value": "{{=toJSON(sprig.dict(\"s3SnapshotConfigMap\", workflow.parameters.s3SnapshotConfigMap, \"gcsSnapshotConfigMap\", workflow.parameters.gcsSnapshotConfigMap, \"imageConfigMapName\", workflow.parameters.imageConfigMapName, \"migrationParentWorkflowName\", workflow.parameters.migrationParentWorkflowName, \"migrationRunNumber\", workflow.parameters.migrationRunNumber, \"workflowScriptsRoot\", workflow.parameters.workflowScriptsRoot))}}"
+            },
+            {
+              "name": "WORKFLOW_SCRIPTS_ROOT",
+              "value": "{{workflow.parameters.workflowScriptsRoot}}"
+            }
+          ],
+          "image": "{{inputs.parameters.imageMigrationConsoleLocation}}",
+          "imagePullPolicy": "{{inputs.parameters.imageMigrationConsolePullPolicy}}",
+          "resources": {
+            "limits": {
+              "cpu": "500m",
+              "memory": "500Mi"
+            },
+            "requests": {
+              "cpu": "500m",
+              "memory": "500Mi"
+            }
+          },
+          "command": [
+            "python3"
+          ],
+          "args": [
+            "{{=workflow.parameters.workflowScriptsRoot+'/runSnapshotSequence.py'}}"
+          ]
+        },
+        "metadata": {
+          "annotations": {
+            "karpenter.sh/do-not-disrupt": "true"
+          }
+        },
+        "retryStrategy": {
+          "limit": "20",
+          "retryPolicy": "Always",
+          "backoff": {
+            "duration": "10",
+            "factor": "2",
+            "cap": "60"
+          },
+          "expression": "lastRetry.status == 'Error' || lastRetry.exitCode == '75'"
+        },
         "outputs": {
           "parameters": []
         }
@@ -2098,6 +2487,227 @@
                 ]
               },
               "name": "patchTrafficReplayReady"
+            }
+          ]
+        ],
+        "outputs": {
+          "parameters": []
+        }
+      },
+      {
+        "name": "runsnapshotsequenceandreplays",
+        "inputs": {
+          "parameters": [
+            {
+              "name": "config"
+            },
+            {
+              "name": "sequenceName"
+            },
+            {
+              "name": "replayIndices"
+            },
+            {
+              "name": "uniqueRunNonce",
+              "description": "Workflow session nonce",
+              "value": "{{workflow.uid}}"
+            },
+            {
+              "name": "imageCaptureProxyLocation"
+            },
+            {
+              "name": "imageCaptureProxyPullPolicy"
+            },
+            {
+              "name": "imageTrafficReplayerLocation"
+            },
+            {
+              "name": "imageTrafficReplayerPullPolicy"
+            },
+            {
+              "name": "imageReindexFromSnapshotLocation"
+            },
+            {
+              "name": "imageReindexFromSnapshotPullPolicy"
+            },
+            {
+              "name": "imageMigrationConsoleLocation"
+            },
+            {
+              "name": "imageMigrationConsolePullPolicy"
+            },
+            {
+              "name": "imageCoordinatorClusterLocation"
+            },
+            {
+              "name": "imageCoordinatorClusterPullPolicy"
+            }
+          ]
+        },
+        "steps": [
+          [
+            {
+              "template": "runsnapshotsequence",
+              "arguments": {
+                "parameters": [
+                  {
+                    "name": "sequenceName",
+                    "value": "{{inputs.parameters.sequenceName}}"
+                  },
+                  {
+                    "name": "uniqueRunNonce",
+                    "value": "{{inputs.parameters.uniqueRunNonce}}"
+                  },
+                  {
+                    "name": "imageCaptureProxyLocation",
+                    "value": "{{inputs.parameters.imageCaptureProxyLocation}}"
+                  },
+                  {
+                    "name": "imageCaptureProxyPullPolicy",
+                    "value": "{{inputs.parameters.imageCaptureProxyPullPolicy}}"
+                  },
+                  {
+                    "name": "imageTrafficReplayerLocation",
+                    "value": "{{inputs.parameters.imageTrafficReplayerLocation}}"
+                  },
+                  {
+                    "name": "imageTrafficReplayerPullPolicy",
+                    "value": "{{inputs.parameters.imageTrafficReplayerPullPolicy}}"
+                  },
+                  {
+                    "name": "imageReindexFromSnapshotLocation",
+                    "value": "{{inputs.parameters.imageReindexFromSnapshotLocation}}"
+                  },
+                  {
+                    "name": "imageReindexFromSnapshotPullPolicy",
+                    "value": "{{inputs.parameters.imageReindexFromSnapshotPullPolicy}}"
+                  },
+                  {
+                    "name": "imageMigrationConsoleLocation",
+                    "value": "{{inputs.parameters.imageMigrationConsoleLocation}}"
+                  },
+                  {
+                    "name": "imageMigrationConsolePullPolicy",
+                    "value": "{{inputs.parameters.imageMigrationConsolePullPolicy}}"
+                  },
+                  {
+                    "name": "imageCoordinatorClusterLocation",
+                    "value": "{{inputs.parameters.imageCoordinatorClusterLocation}}"
+                  },
+                  {
+                    "name": "imageCoordinatorClusterPullPolicy",
+                    "value": "{{inputs.parameters.imageCoordinatorClusterPullPolicy}}"
+                  }
+                ]
+              },
+              "name": "sequence"
+            }
+          ],
+          [
+            {
+              "template": "runsinglereplay",
+              "withParam": "{{inputs.parameters.replayIndices}}",
+              "arguments": {
+                "parameters": [
+                  {
+                    "name": "imageMigrationConsoleLocation",
+                    "value": "{{inputs.parameters.imageMigrationConsoleLocation}}"
+                  },
+                  {
+                    "name": "imageMigrationConsolePullPolicy",
+                    "value": "{{inputs.parameters.imageMigrationConsolePullPolicy}}"
+                  },
+                  {
+                    "name": "imageTrafficReplayerLocation",
+                    "value": "{{inputs.parameters.imageTrafficReplayerLocation}}"
+                  },
+                  {
+                    "name": "imageTrafficReplayerPullPolicy",
+                    "value": "{{inputs.parameters.imageTrafficReplayerPullPolicy}}"
+                  },
+                  {
+                    "name": "name",
+                    "value": "{{=jsonpath(toJSON(sprig.omit(fromJSON(inputs.parameters.config)['trafficReplays'][asInt(item)], 'snapshotSequenceName')), '$.name')}}"
+                  },
+                  {
+                    "name": "sourceLabel",
+                    "value": "{{=jsonpath(toJSON(sprig.omit(fromJSON(inputs.parameters.config)['trafficReplays'][asInt(item)], 'snapshotSequenceName')), '$.sourceLabel')}}"
+                  },
+                  {
+                    "name": "dependsOn",
+                    "value": "{{=jsonpath(toJSON(sprig.omit(fromJSON(inputs.parameters.config)['trafficReplays'][asInt(item)], 'snapshotSequenceName')), '$.dependsOn')}}"
+                  },
+                  {
+                    "name": "dependsOnSnapshotMigrations",
+                    "value": "{{=jsonpath(toJSON(sprig.omit(fromJSON(inputs.parameters.config)['trafficReplays'][asInt(item)], 'snapshotSequenceName')), '$.dependsOnSnapshotMigrations')}}"
+                  },
+                  {
+                    "name": "fromCapturedTraffic",
+                    "value": "{{=jsonpath(toJSON(sprig.omit(fromJSON(inputs.parameters.config)['trafficReplays'][asInt(item)], 'snapshotSequenceName')), '$.fromCapturedTraffic')}}"
+                  },
+                  {
+                    "name": "fromCapturedTrafficSourceKind",
+                    "value": "{{=jsonpath(toJSON(sprig.omit(fromJSON(inputs.parameters.config)['trafficReplays'][asInt(item)], 'snapshotSequenceName')), '$.fromCapturedTrafficSourceKind')}}"
+                  },
+                  {
+                    "name": "fromCapturedTrafficConfigChecksum",
+                    "value": "{{=jsonpath(toJSON(sprig.omit(fromJSON(inputs.parameters.config)['trafficReplays'][asInt(item)], 'snapshotSequenceName')), '$.fromCapturedTrafficConfigChecksum')}}"
+                  },
+                  {
+                    "name": "kafkaClusterName",
+                    "value": "{{=jsonpath(toJSON(sprig.omit(fromJSON(inputs.parameters.config)['trafficReplays'][asInt(item)], 'snapshotSequenceName')), '$.kafkaClusterName')}}"
+                  },
+                  {
+                    "name": "kafkaConfig",
+                    "value": "{{=jsonpath(toJSON(sprig.omit(fromJSON(inputs.parameters.config)['trafficReplays'][asInt(item)], 'snapshotSequenceName')), '$.kafkaConfig')}}"
+                  },
+                  {
+                    "name": "replayerConfig",
+                    "value": "{{=jsonpath(toJSON(sprig.omit(fromJSON(inputs.parameters.config)['trafficReplays'][asInt(item)], 'snapshotSequenceName')), '$.replayerConfig')}}"
+                  },
+                  {
+                    "name": "toTarget",
+                    "value": "{{=jsonpath(toJSON(sprig.omit(fromJSON(inputs.parameters.config)['trafficReplays'][asInt(item)], 'snapshotSequenceName')), '$.toTarget')}}"
+                  },
+                  {
+                    "name": "targetConnectionIdentity",
+                    "value": "{{=jsonpath(toJSON(sprig.omit(fromJSON(inputs.parameters.config)['trafficReplays'][asInt(item)], 'snapshotSequenceName')), '$.targetConnectionIdentity')}}"
+                  },
+                  {
+                    "name": "configChecksum",
+                    "value": "{{=jsonpath(toJSON(sprig.omit(fromJSON(inputs.parameters.config)['trafficReplays'][asInt(item)], 'snapshotSequenceName')), '$.configChecksum')}}"
+                  },
+                  {
+                    "name": "resourceUid",
+                    "value": "{{=jsonpath(toJSON(sprig.omit(fromJSON(inputs.parameters.config)['trafficReplays'][asInt(item)], 'snapshotSequenceName')), '$.resourceUid')}}"
+                  },
+                  {
+                    "name": "targetConfig",
+                    "value": "{{=toJSON(fromJSON(inputs.parameters.config)['trafficReplays'][asInt(item)]['toTarget'])}}"
+                  },
+                  {
+                    "name": "replayerOptions",
+                    "value": "{{=toJSON(fromJSON(inputs.parameters.config)['trafficReplays'][asInt(item)]['replayerConfig'])}}"
+                  },
+                  {
+                    "name": "resourceName",
+                    "value": "{{=fromJSON(inputs.parameters.config)['trafficReplays'][asInt(item)]['name']}}"
+                  },
+                  {
+                    "name": "useLocalStack",
+                    "value": "{{=sprig.dig('replayerConfig', 'useLocalStack', false, fromJSON(inputs.parameters.config)['trafficReplays'][asInt(item)])}}"
+                  },
+                  {
+                    "name": "groupName_view",
+                    "value": "{{=fromJSON(inputs.parameters.config)['trafficReplays'][asInt(item)]['fromCapturedTraffic']+' → '+sprig.dig('toTarget', 'label', '', fromJSON(inputs.parameters.config)['trafficReplays'][asInt(item)])}}"
+                  },
+                  {
+                    "name": "sortOrder_view",
+                    "value": "5"
+                  }
+                ]
+              },
+              "name": "replay"
             }
           ]
         ],
@@ -2502,7 +3112,7 @@
             },
             {
               "template": "runsinglesnapshotmigration",
-              "withParam": "{{=fromJSON(inputs.parameters.config)['snapshotMigrations']}}",
+              "withParam": "{{=filter(fromJSON(inputs.parameters.config)['snapshotMigrations'], { !('sequenceName' in #) })}}",
               "arguments": {
                 "parameters": [
                   {
@@ -2578,8 +3188,73 @@
               "name": "performSnapshotMigration"
             },
             {
+              "template": "runsnapshotsequenceandreplays",
+              "withParam": "{{=sprig.dig('snapshotSequences', [], fromJSON(inputs.parameters.config))}}",
+              "arguments": {
+                "parameters": [
+                  {
+                    "name": "config",
+                    "value": "{{inputs.parameters.config}}"
+                  },
+                  {
+                    "name": "uniqueRunNonce",
+                    "value": "{{inputs.parameters.uniqueRunNonce}}"
+                  },
+                  {
+                    "name": "imageCaptureProxyLocation",
+                    "value": "{{inputs.parameters.imageCaptureProxyLocation}}"
+                  },
+                  {
+                    "name": "imageCaptureProxyPullPolicy",
+                    "value": "{{inputs.parameters.imageCaptureProxyPullPolicy}}"
+                  },
+                  {
+                    "name": "imageTrafficReplayerLocation",
+                    "value": "{{inputs.parameters.imageTrafficReplayerLocation}}"
+                  },
+                  {
+                    "name": "imageTrafficReplayerPullPolicy",
+                    "value": "{{inputs.parameters.imageTrafficReplayerPullPolicy}}"
+                  },
+                  {
+                    "name": "imageReindexFromSnapshotLocation",
+                    "value": "{{inputs.parameters.imageReindexFromSnapshotLocation}}"
+                  },
+                  {
+                    "name": "imageReindexFromSnapshotPullPolicy",
+                    "value": "{{inputs.parameters.imageReindexFromSnapshotPullPolicy}}"
+                  },
+                  {
+                    "name": "imageMigrationConsoleLocation",
+                    "value": "{{inputs.parameters.imageMigrationConsoleLocation}}"
+                  },
+                  {
+                    "name": "imageMigrationConsolePullPolicy",
+                    "value": "{{inputs.parameters.imageMigrationConsolePullPolicy}}"
+                  },
+                  {
+                    "name": "imageCoordinatorClusterLocation",
+                    "value": "{{inputs.parameters.imageCoordinatorClusterLocation}}"
+                  },
+                  {
+                    "name": "imageCoordinatorClusterPullPolicy",
+                    "value": "{{inputs.parameters.imageCoordinatorClusterPullPolicy}}"
+                  },
+                  {
+                    "name": "sequenceName",
+                    "value": "{{=item['name']}}"
+                  },
+                  {
+                    "name": "replayIndices",
+                    "value": "{{=sprig.dig('replayIndices', toJSON([]), item)}}"
+                  }
+                ]
+              },
+              "name": "performSnapshotSequence"
+            },
+            {
               "template": "runsinglereplay",
-              "withParam": "{{=fromJSON(inputs.parameters.config)['trafficReplays']}}",
+              "withParam": "{{=filter(fromJSON(inputs.parameters.config)['trafficReplays'], { !('snapshotSequenceName' in #) })}}",
               "arguments": {
                 "parameters": [
                   {
@@ -2600,59 +3275,59 @@
                   },
                   {
                     "name": "name",
-                    "value": "{{=jsonpath(toJSON(item), '$.name')}}"
+                    "value": "{{=jsonpath(toJSON(sprig.omit(item, 'snapshotSequenceName')), '$.name')}}"
                   },
                   {
                     "name": "sourceLabel",
-                    "value": "{{=jsonpath(toJSON(item), '$.sourceLabel')}}"
+                    "value": "{{=jsonpath(toJSON(sprig.omit(item, 'snapshotSequenceName')), '$.sourceLabel')}}"
                   },
                   {
                     "name": "dependsOn",
-                    "value": "{{=jsonpath(toJSON(item), '$.dependsOn')}}"
+                    "value": "{{=jsonpath(toJSON(sprig.omit(item, 'snapshotSequenceName')), '$.dependsOn')}}"
                   },
                   {
                     "name": "dependsOnSnapshotMigrations",
-                    "value": "{{=jsonpath(toJSON(item), '$.dependsOnSnapshotMigrations')}}"
+                    "value": "{{=jsonpath(toJSON(sprig.omit(item, 'snapshotSequenceName')), '$.dependsOnSnapshotMigrations')}}"
                   },
                   {
                     "name": "fromCapturedTraffic",
-                    "value": "{{=jsonpath(toJSON(item), '$.fromCapturedTraffic')}}"
+                    "value": "{{=jsonpath(toJSON(sprig.omit(item, 'snapshotSequenceName')), '$.fromCapturedTraffic')}}"
                   },
                   {
                     "name": "fromCapturedTrafficSourceKind",
-                    "value": "{{=jsonpath(toJSON(item), '$.fromCapturedTrafficSourceKind')}}"
+                    "value": "{{=jsonpath(toJSON(sprig.omit(item, 'snapshotSequenceName')), '$.fromCapturedTrafficSourceKind')}}"
                   },
                   {
                     "name": "fromCapturedTrafficConfigChecksum",
-                    "value": "{{=jsonpath(toJSON(item), '$.fromCapturedTrafficConfigChecksum')}}"
+                    "value": "{{=jsonpath(toJSON(sprig.omit(item, 'snapshotSequenceName')), '$.fromCapturedTrafficConfigChecksum')}}"
                   },
                   {
                     "name": "kafkaClusterName",
-                    "value": "{{=jsonpath(toJSON(item), '$.kafkaClusterName')}}"
+                    "value": "{{=jsonpath(toJSON(sprig.omit(item, 'snapshotSequenceName')), '$.kafkaClusterName')}}"
                   },
                   {
                     "name": "kafkaConfig",
-                    "value": "{{=jsonpath(toJSON(item), '$.kafkaConfig')}}"
+                    "value": "{{=jsonpath(toJSON(sprig.omit(item, 'snapshotSequenceName')), '$.kafkaConfig')}}"
                   },
                   {
                     "name": "replayerConfig",
-                    "value": "{{=jsonpath(toJSON(item), '$.replayerConfig')}}"
+                    "value": "{{=jsonpath(toJSON(sprig.omit(item, 'snapshotSequenceName')), '$.replayerConfig')}}"
                   },
                   {
                     "name": "toTarget",
-                    "value": "{{=jsonpath(toJSON(item), '$.toTarget')}}"
+                    "value": "{{=jsonpath(toJSON(sprig.omit(item, 'snapshotSequenceName')), '$.toTarget')}}"
                   },
                   {
                     "name": "targetConnectionIdentity",
-                    "value": "{{=jsonpath(toJSON(item), '$.targetConnectionIdentity')}}"
+                    "value": "{{=jsonpath(toJSON(sprig.omit(item, 'snapshotSequenceName')), '$.targetConnectionIdentity')}}"
                   },
                   {
                     "name": "configChecksum",
-                    "value": "{{=jsonpath(toJSON(item), '$.configChecksum')}}"
+                    "value": "{{=jsonpath(toJSON(sprig.omit(item, 'snapshotSequenceName')), '$.configChecksum')}}"
                   },
                   {
                     "name": "resourceUid",
-                    "value": "{{=jsonpath(toJSON(item), '$.resourceUid')}}"
+                    "value": "{{=jsonpath(toJSON(sprig.omit(item, 'snapshotSequenceName')), '$.resourceUid')}}"
                   },
                   {
                     "name": "targetConfig",

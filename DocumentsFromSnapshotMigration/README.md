@@ -201,6 +201,25 @@ If a transformation causes exceptions on the target, either from existing docs o
 
 The migration will treat these conflicts as successful operations instead of recording them as non-retryable document failures.
 
+### Deleted and recreated source indices
+
+A delta migration compares immutable segment identities within each source index
+UUID and shard. If an index is deleted and recreated under the same name, its new UUID makes
+the old segments deletions and the new segments additions, even when segment names
+are reused or the shard count changes.
+
+The recreated index uses one coordinated work item. In `UPDATES_AND_DELETES` mode,
+all old document deletions must finish before new documents are written. Checkpoints
+resume this ordered stream after an interruption by rereading and skipping completed
+changes. RFS keeps the target index, preserving its settings, mappings and aliases.
+One worker reads each old shard against an empty current snapshot, then each new
+shard against an empty previous snapshot. Each shard is downloaded once per attempt;
+temporary files and downloaded caches are released before reading the next shard.
+
+This replacement behavior assumes target-managed internal versioning. Explicit
+external versioning still enforces the target's version checks; a recreated source
+index can reset document versions and cause conflicts.
+
 ### Document versioning
 
 RFS uses target-managed internal versioning by default. Bulk actions omit both

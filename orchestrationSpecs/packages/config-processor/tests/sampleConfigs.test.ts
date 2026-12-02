@@ -1,5 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import { promises as dns } from 'dns';
 import { parse } from 'yaml';
 import { MigrationConfigTransformer } from '../src/migrationConfigTransformer';
 import { formatInputValidationError, InputValidationError } from '../src/streamSchemaTransformer';
@@ -48,13 +49,27 @@ const samples = SAMPLE_DIRS.flatMap(dir => yamlFiles(dir).map(file => ({
 }))).filter(sample => isMigrationConfig(sample.data));
 
 describe('sample migration configs', () => {
+    // Cluster-local LocalStack endpoints in the samples are resolved by the deployed submitter.
+    beforeAll(() => jest.spyOn(dns, 'lookup').mockResolvedValue({address: '127.0.0.1', family: 4}));
+    afterAll(() => jest.restoreAllMocks());
+
     it.each(SAMPLE_DIRS)('finds migration configs in %s', dir => {
         expect(samples.some(sample => sample.dir === dir)).toBe(true);
     });
 
-    it.each(samples.map(s => [s.file, s.data]))('%s passes workflow configure validation', (_file, data) => {
+    it.each(samples.map(s => [s.file, s.data]))('%s passes workflow configure validation', async (_file, data) => {
         try {
-            new MigrationConfigTransformer().validateInput(data);
+            const transformer = new MigrationConfigTransformer();
+            const config = transformer.validateInput(data);
+            if (config.snapshotMigrationConfigs.some(migration => migration.backfill || migration.snapshotSequence)) {
+                return;
+            }
+            const output = transformer.validateOutput(await transformer.transform(config));
+            expect(output).not.toHaveProperty('snapshotSequences');
+            expect(output.snapshotMigrations.every(migration => migration.sequenceName === undefined)).toBe(true);
+            expect(output.snapshots.every(source => source.createSnapshotConfig.every(
+                snapshot => snapshot.sequenceName === undefined,
+            ))).toBe(true);
         } catch (error) {
             throw error instanceof InputValidationError ? new Error(formatInputValidationError(error)) : error;
         }

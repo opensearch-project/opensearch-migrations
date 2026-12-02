@@ -388,6 +388,7 @@ function makeProxyDeploymentManifest(args: {
                 metadata: {labels: {
                     [COMPONENT_LABEL]: COMPONENTS.CAPTURE_PROXY,
                     "workflows.argoproj.io/workflow": makeStringTypeProxy(args.workflowName),
+                    "migrations.opensearch.org/workflow": makeStringTypeProxy(args.workflowName),
                     "migrations.opensearch.org/source": makeStringTypeProxy(args.sourceK8sLabel),
                     "migrations.opensearch.org/task": makeStringTypeProxy(args.taskK8sLabel),
                     [MIGRATION_RESOURCE_UID_LABEL]: makeStringTypeProxy(args.ownerUid),

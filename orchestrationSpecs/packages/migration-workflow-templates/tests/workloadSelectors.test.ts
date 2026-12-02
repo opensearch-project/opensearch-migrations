@@ -16,6 +16,7 @@ import {
 
 const SHARED_POD_LABELS = [
     "workflows.argoproj.io/workflow",
+    "migrations.opensearch.org/workflow",
     "migrations.opensearch.org/task",
     COMPONENT_LABEL,
     MIGRATION_RESOURCE_UID_LABEL,
@@ -117,6 +118,7 @@ describe.each(CASES)("$component workload labels and selectors", c => {
         workloads.forEach(workload => {
             const podLabels = workload.spec.template.metadata.labels;
             [...SHARED_POD_LABELS, ...c.relationshipLabels].forEach(key => expect(podLabels).toHaveProperty([key]));
+            expect(podLabels["migrations.opensearch.org/workflow"]).toBe(podLabels["workflows.argoproj.io/workflow"]);
         });
     });
 });

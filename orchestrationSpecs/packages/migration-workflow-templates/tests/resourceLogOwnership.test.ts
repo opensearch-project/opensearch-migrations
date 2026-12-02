@@ -103,6 +103,7 @@ describe("migration resource log ownership", () => {
             )).toBe(3);
             expect(countOccurrences(script, '${COMPONENT_LABEL}: "${MONITOR_COMPONENT}"')).toBe(3);
             expect(countOccurrences(script, 'migrations.opensearch.org/task: "${MONITOR_TASK}"')).toBe(3);
+            expect(script).toContain('            migrations.opensearch.org/workflow: "${WORKFLOW_NAME}"');
         },
     );
 });

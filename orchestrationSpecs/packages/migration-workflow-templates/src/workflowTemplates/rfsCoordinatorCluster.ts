@@ -9,7 +9,7 @@ import {
     WorkflowBuilder
 } from "@opensearch-migrations/argo-workflow-builders";
 import {OwnerReference} from "@opensearch-migrations/k8s-types";
-import {CommonWorkflowParameters} from "./commonUtils/workflowParameters";
+import {migrationWorkflowName, CommonWorkflowParameters} from "./commonUtils/workflowParameters";
 import {
     K8S_INFRA_READY_TIMEOUT_SECONDS,
     K8S_RESOURCE_RETRY_STRATEGY,
@@ -108,7 +108,8 @@ function createRfsCoordinatorStatefulSetManifest(
 ) {
     const labels = {
         [COMPONENT_LABEL]: COMPONENTS.RFS_COORDINATOR,
-        "workflows.argoproj.io/workflow": makeStringTypeProxy(expr.getWorkflowValue("name")),
+        "workflows.argoproj.io/workflow": makeStringTypeProxy(migrationWorkflowName()),
+        "migrations.opensearch.org/workflow": makeStringTypeProxy(migrationWorkflowName()),
         "migrations.opensearch.org/source": makeStringTypeProxy(podLabelInputs.sourceK8sLabel),
         "migrations.opensearch.org/target": makeStringTypeProxy(podLabelInputs.targetK8sLabel),
         "migrations.opensearch.org/snapshot": makeStringTypeProxy(podLabelInputs.snapshotK8sLabel),

@@ -161,6 +161,11 @@ public class S3Repo implements SourceRepo, AutoCloseable {
         return fetch(fileFinder.getBlobFilePath(s3LocalDir, indexId, shardId, blobName));
     }
 
+    @Override
+    public void releaseShardFiles(String indexId, int shardId) {
+        SourceRepo.deleteCachedShard(s3LocalDir, getShardDirPath(indexId, shardId));
+    }
+
 
     public static class CannotFindSnapshotRepoRoot extends RfsException implements SnapshotReadFailure {
         public CannotFindSnapshotRepoRoot(String bucket, String prefix) {

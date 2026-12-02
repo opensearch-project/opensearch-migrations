@@ -290,6 +290,7 @@ export const ARGO_RFS_OPTIONS = makeOptionalDefaultedFieldsRequired(
         ...FILE_SOURCE_RESOLVED_FIELDS,
         ...COLLECTION_ROUTING_RESOLVED_FIELDS,
         skipApproval: z.boolean(),
+        previousSnapshotName: z.string().min(1).optional(),
     })
 );
 export const ARGO_RFS_WORKFLOW_OPTION_KEYS = [
@@ -434,6 +435,9 @@ export const SNAPSHOT_MIGRATION_CONFIG = z.object({
     label: z.string(), // from the record of the user config
     migrationLabel: z.string(),
     snapshotNameResolution: SNAPSHOT_NAME_RESOLUTION,
+    delta: z.object({previousSnapshotNameResolution: SNAPSHOT_NAME_RESOLUTION}).optional(),
+    sequenceName: z.string().optional(),
+    previousMigrationResourceName: z.string().optional(),
     snapshotConfigChecksum: z.string(),
     metadataMigrationConfig: ARGO_METADATA_OPTIONS.optional(),
     documentBackfillConfig: ARGO_RFS_OPTIONS.optional(),
@@ -490,6 +494,7 @@ export const DENORMALIZED_PROXY_SETUP_CONFIG = DENORMALIZED_PROXY_CONFIG.omit({
 export const PER_SOURCE_CREATE_SNAPSHOTS_CONFIG = z.object({
     label: z.string(),
     snapshotPrefix: z.string(),
+    sequenceName: z.string().optional(),
     sourceConnectionIdentity: SOURCE_CLUSTER_CONNECTION_IDENTITY,
     config: ARGO_CREATE_SNAPSHOT_OPTIONS,
     repo: DENORMALIZED_REPO_CONFIG,
@@ -525,6 +530,7 @@ export const DENORMALIZED_CREATE_SNAPSHOTS_CONFIG = z.object({
 
 export const DENORMALIZED_REPLAY_CONFIG = z.object({
     name: z.string(),
+    snapshotSequenceName: z.string().optional(),
     sourceLabel: z.string(),
     dependsOn: z.array(z.string()),
     dependsOnSnapshotMigrations: z.array(ENRICHED_SNAPSHOT_MIGRATION_FILTER),
@@ -566,6 +572,25 @@ function makeResourceUidOptional<
     });
 }
 
+export const RESOLVED_BACKFILL_REPEAT_POLICY = z.object({
+    maxRuns: z.number().int().min(1),
+    snapshotLagTargetSeconds: z.number().int().positive().optional(),
+});
+export const SNAPSHOT_SEQUENCE_PLAN = z.object({
+    name: z.string(),
+    // Index the canonical config arrays, which the initializer enriches with CR UIDs.
+    steps: z.array(z.object({
+        snapshotCreation: z.object({
+            sourceIndex: z.number().int().nonnegative(),
+            snapshotIndex: z.number().int().nonnegative(),
+        }).optional(),
+        migrationIndex: z.number().int().nonnegative(),
+    })).min(1),
+    repeat: RESOLVED_BACKFILL_REPEAT_POLICY.optional(),
+    materializationConfig: z.string().optional(),
+    replayIndices: z.array(z.number().int().nonnegative()).optional(),
+});
+
 export const ARGO_MIGRATION_CONFIG = z.object({
     requireBeginApproval: z.boolean(),
     kafkaClusters: z.array(NAMED_KAFKA_CLUSTER_CONFIG).min(1).optional(),
@@ -573,6 +598,7 @@ export const ARGO_MIGRATION_CONFIG = z.object({
     s3TrafficLoaders: z.array(DENORMALIZED_S3_TRAFFIC_LOADER_CONFIG).default([]),
     snapshots: z.array(DENORMALIZED_CREATE_SNAPSHOTS_CONFIG).default([]),
     snapshotMigrations: z.array(SNAPSHOT_MIGRATION_CONFIG).default([]),
+    snapshotSequences: z.array(SNAPSHOT_SEQUENCE_PLAN).optional(),
     trafficReplays: z.array(DENORMALIZED_REPLAY_CONFIG).default([]),
 });
 

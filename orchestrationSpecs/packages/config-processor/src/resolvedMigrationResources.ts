@@ -397,7 +397,7 @@ function dataSnapshotParameters(item: SnapshotItemConfig): Record<string, unknow
         mode: snapshotConfig.mode ?? "create",
         solrExternalBackupName: item.solrExternalBackupName ?? "",
         ...withEmptyStringDefaults(snapshotConfig, CREATE_SNAPSHOT_EMPTY_STRING_DEFAULT_FIELDS),
-        dependsOn: (item.dependsOnProxySetups ?? []).map(dep => dep.name),
+        dependsOn: item.dependsOn,
     };
 }
 
@@ -412,6 +412,11 @@ function snapshotMigrationParameters(migration: SnapshotMigrationConfig): Record
             ? snapshotNameResolution.externalSnapshotName
             : "";
     const repo = migration.snapshotConfig.repoConfig as Record<string, unknown>;
+    const previous = migration.delta?.previousSnapshotNameResolution;
+    const previousDataSnapshotResourceName = previous && "dataSnapshotResourceName" in previous
+        ? previous.dataSnapshotResourceName : "";
+    const previousExternalSnapshotName = previous && "externalSnapshotName" in previous
+        ? previous.externalSnapshotName : "";
     return {
         ...prefixFields("metadataMigration", migration.metadataMigrationConfig
             ? withEmptyStringDefaults(migration.metadataMigrationConfig as Record<string, unknown>, METADATA_EMPTY_STRING_DEFAULT_FIELDS)
@@ -419,7 +424,11 @@ function snapshotMigrationParameters(migration: SnapshotMigrationConfig): Record
         ...prefixFields("documentBackfill", migration.documentBackfillConfig
             ? withEmptyStringDefaults(migration.documentBackfillConfig as Record<string, unknown>, DOCUMENT_BACKFILL_EMPTY_STRING_DEFAULT_FIELDS)
             : undefined),
-        dependsOn: dataSnapshotResourceName ? [dataSnapshotResourceName] : [],
+        dependsOn: [
+            ...(dataSnapshotResourceName ? [dataSnapshotResourceName] : []),
+            ...(previousDataSnapshotResourceName ? [previousDataSnapshotResourceName] : []),
+            ...(migration.previousMigrationResourceName ? [migration.previousMigrationResourceName] : []),
+        ],
         migrationLabel: migration.migrationLabel,
         ...connectionIdentityParameters(
             "source",
@@ -434,6 +443,9 @@ function snapshotMigrationParameters(migration: SnapshotMigrationConfig): Record
         snapshotSourceType: snapshotSourceType(snapshotNameResolution),
         dataSnapshotResourceName,
         externalSnapshotName,
+        previousDataSnapshotResourceName,
+        previousExternalSnapshotName,
+        previousMigrationResourceName: migration.previousMigrationResourceName ?? "",
         ...repoIdentityParameters("snapshot", repo),
     };
 }
@@ -543,10 +555,10 @@ export function dryRunResourcePolicy(
     // generated VAP also allows initial spec population while old phase is
     // Created; historical comparisons are made after that initial population.
     for (const field of collectProjectedFields().filter(field => field.resourceKind === pending.kind)) {
-            const previousHasValue = hasPath(previous.parameters, field.specPath);
-            const pendingHasValue = hasPath(pending.parameters, field.specPath);
-            const previousValue = getPath(previous.parameters, field.specPath);
-            const pendingValue = getPath(pending.parameters, field.specPath);
+            const previousHasValue = field.crdDefault !== undefined || hasPath(previous.parameters, field.specPath);
+            const pendingHasValue = field.crdDefault !== undefined || hasPath(pending.parameters, field.specPath);
+            const previousValue = getPath(previous.parameters, field.specPath) ?? field.crdDefault;
+            const pendingValue = getPath(pending.parameters, field.specPath) ?? field.crdDefault;
             if (previousHasValue === pendingHasValue && stableEqual(previousValue, pendingValue)) {
                 continue;
             }

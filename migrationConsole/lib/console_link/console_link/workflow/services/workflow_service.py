@@ -6,10 +6,11 @@ making it reusable by CLI commands, REST APIs, or other interfaces.
 
 import logging
 import time
-from typing import Dict, Any, Optional, Tuple, TypedDict, List
+from typing import Dict, Any, Optional, Tuple, TypedDict, List, NotRequired
 
 import requests
 from kubernetes import client
+from ..child_workflows import PARENT_WORKFLOW_LABEL, has_snapshot_sequences, include_child_workflows
 
 
 logger = logging.getLogger(__name__)
@@ -76,6 +77,7 @@ class WorkflowStatusResult(TypedDict):
     steps: List[Dict[str, str]]  # Keep for backward compatibility
     step_tree: List[WorkflowNode]  # NEW: Hierarchical representation
     error: Optional[str]
+    workflow: NotRequired[Dict[str, Any]]
 
 
 class WorkflowService:
@@ -234,7 +236,10 @@ class WorkflowService:
 
             if response.status_code == 200:
                 result = response.json()
-                items = result.get("items", [])
+                items = [
+                    item for item in result.get("items", [])
+                    if PARENT_WORKFLOW_LABEL not in item.get('metadata', {}).get('labels', {})
+                ]
                 workflow_names = self._filter_workflows(items, exclude_completed, phase_filter)
 
                 logger.info(f"Found {len(workflow_names)} workflows in namespace {namespace}")
@@ -308,7 +313,7 @@ class WorkflowService:
                 logger.error(error_msg)
                 return self._create_error_status_result(workflow_name, namespace, error_msg)
 
-            workflow = response.json()
+            workflow = include_child_workflows(response.json(), argo_server, namespace, headers, insecure)
             status = workflow.get("status", {})
 
             phase = status.get("phase", "Unknown")
@@ -323,7 +328,7 @@ class WorkflowService:
             step_tree = self._build_workflow_tree(nodes_dict)
             step_tree = self._sort_nodes_intelligently(step_tree)
 
-            return WorkflowStatusResult(
+            result = WorkflowStatusResult(
                 success=True,
                 workflow_name=workflow_name,
                 namespace=namespace,
@@ -335,6 +340,9 @@ class WorkflowService:
                 step_tree=step_tree,
                 error=None
             )
+            if has_snapshot_sequences(workflow):
+                result['workflow'] = workflow
+            return result
 
         except Exception as e:
             error_msg = f"Error getting workflow status: {e}"
@@ -595,7 +603,7 @@ class WorkflowService:
 
         def resolver(ref: ArtifactRef) -> Optional[str]:
             return self.get_artifact_content(
-                workflow_name=workflow_name,
+                workflow_name=ref.workflow_name or workflow_name,
                 node_id=ref.node_id,
                 artifact_name=ref.artifact_name,
                 namespace=namespace,

@@ -1,6 +1,7 @@
 // Type-safe visitor pattern for conversion
 import {
     ArrayIndexExpression,
+    ArrayWithoutKeyExpression,
     ArrayMakeExpression,
     AsStringExpression,
     BaseExpression,
@@ -11,6 +12,7 @@ import {
     FunctionExpression,
     InfixExpression,
     LiteralExpression,
+    OptionalOutputExpression,
     RecordFieldSelectExpression, RecordGetExpression, UnquotedTypeWrapper,
     TaskDataExpression,
     TemplateReplacementExpression,
@@ -150,6 +152,11 @@ function formatExpression(expr: AnyExpr, useIdentifierMarkers: boolean, scopeTyp
         return formattedResult(`jsonpath(${source}, '${jsonPath}')`, true);
     }
 
+    if (expr instanceof ArrayWithoutKeyExpression) {
+        const arr = formatExpression(expr.array, useIdentifierMarkers, scopeType);
+        return formattedResult(`filter(${arr.text}, { !('${escapeGovaluateStringLiteral(expr.key)}' in #) })`, true);
+    }
+
     if (isArrayIndexExpression(expr)) {
         const ie = expr as ArrayIndexExpression<any, any, any>;
         const arr = formatExpression(ie.array, useIdentifierMarkers, scopeType);
@@ -174,6 +181,16 @@ function formatExpression(expr: AnyExpr, useIdentifierMarkers: boolean, scopeTyp
         const args = parts.join(", ");
         const text = parts.length ? `sprig.dict(${args})` : `sprig.dict()`;
         return formattedResult(text, true);
+    }
+
+    if (expr instanceof OptionalOutputExpression) {
+        const source = expr.source;
+        const scope = source.kind === "steps_output" ? "steps" : "tasks";
+        const name = source.kind === "steps_output" ? source.stepName : source.taskName;
+        const fallback = formatExpression(expr.defaultValue, useIdentifierMarkers, scopeType);
+        return formattedResult(
+            `sprig.dig('${escapeGovaluateStringLiteral(name)}', 'outputs', 'parameters', ` +
+            `'${escapeGovaluateStringLiteral(source.parameterName)}', ${fallback.text}, ${scope})`, true);
     }
 
     if (isParameterExpression(expr)) {
