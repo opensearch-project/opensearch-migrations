@@ -14,6 +14,14 @@ import {
 } from "../src";
 import {main as resolveMigrationResourcesMain} from "../src/resolveMigrationResources";
 
+
+// The sample authors the legacy nested form (slices keyed by name), which the
+// schema normalizes on parse; reach the authored backfill block for mutation.
+function sampleBackfillConfig(config: ReturnType<typeof sampleConfig>) {
+    const [migration] = config.snapshotMigrationConfigs! as Array<Record<string, any>>;
+    return migration.slices["slice-0"].documentBackfillConfig as Record<string, unknown>;
+}
+
 function sampleConfig(): z.infer<typeof OVERALL_MIGRATION_CONFIG> {
     return {
         sourceClusters: {
@@ -120,7 +128,7 @@ describe("resolved migration resources", () => {
         [{otelMetricsExportEnabled: false}, ""],
     ] as const)("routes tiered worker metrics with options %j", async (options, expected) => {
         const config = sampleConfig();
-        Object.assign(config.snapshotMigrationConfigs![0].perSnapshotConfig.snap1[0].documentBackfillConfig!,
+        Object.assign(sampleBackfillConfig(config),
             {memoryScaling: {maxMemory: "32Gi"}}, options);
         const {singleResource} = await transformAndResolve(config);
         expect(singleResource("SnapshotMigration").parameters.documentBackfillOtelMetricsCollectorEndpoint)
@@ -865,7 +873,7 @@ describe("memory tier transitions on a running SnapshotMigration", () => {
 
     it("resolves an omitted block and an explicit base ceiling to the same workflow config", async () => {
         const config = sampleConfig();
-        const backfill = config.snapshotMigrationConfigs![0].perSnapshotConfig.snap1[0].documentBackfillConfig!;
+        const backfill = sampleBackfillConfig(config);
         Object.assign(backfill, {resources: {requests: {memory: "2Gi"}, limits: {memory: "4Gi"}}});
         const before = await transformAndResolve(config);
         Object.assign(backfill, {memoryScaling: {maxMemory: "4096Mi"}});
@@ -876,7 +884,7 @@ describe("memory tier transitions on a running SnapshotMigration", () => {
     it("retains the workload identity when enabling tiers through the user configuration", async () => {
         const config = sampleConfig();
         const before = await transformAndResolve(config);
-        Object.assign(config.snapshotMigrationConfigs![0].perSnapshotConfig.snap1[0].documentBackfillConfig!,
+        Object.assign(sampleBackfillConfig(config),
             {memoryScaling: {maxMemory: "32Gi"}});
         const after = await transformAndResolve(config);
         const original = before.workflowConfig.snapshotMigrations[0];
