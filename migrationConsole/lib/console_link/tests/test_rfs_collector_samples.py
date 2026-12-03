@@ -125,9 +125,11 @@ def test_tier_sweeps_and_simultaneous_counter_writers(tmp_path, request):
 
 @pytest.mark.skipif(not shutil.which("helm") or not shutil.which("promtool"), reason="requires Helm and promtool")
 def test_fleet_memory_rules_under_worker_churn_and_inventory_outage(tmp_path):
+    stage_chart = REPO / "deployment/k8s/stageHelmChart.sh"
+    chart = Path(subprocess.check_output([stage_chart], text=True).strip())
     rendered = subprocess.check_output([
-        "helm", "template", "verify", str(CHART), "--namespace", "ma", "--kube-version", "1.35.0",
-        "-f", str(CHART / "valuesEks.yaml"),
+        "helm", "template", "verify", str(chart), "--namespace", "ma", "--kube-version", "1.35.0",
+        "-f", str(chart / "valuesEks.yaml"),
         "--set-string", "stageName=verify,aws.region=us-east-2,aws.account=123456789012,aws.eksClusterName=verify",
         "--show-only", "templates/childrenChartInstaller/installJob.yaml",
     ], text=True)
