@@ -52,8 +52,11 @@ record_check_error() {
     check_ops="$(jq -nc --arg e "$check_error" --arg t "$checked_at" \
         '[{op: "add", path: "/status/documentBackfill/checkError", value: $e},
           {op: "add", path: "/status/documentBackfill/checkedAt", value: $t}]')"
-    kubectl patch snapshotmigration "$SNAPSHOT_MIGRATION_NAME" \
-        --subresource=status --type=json -p "$check_ops" 2>/dev/null \
-    || replace_document_backfill "$(document_backfill "Unknown" "$check_error" \
-        | jq -c --arg e "$check_error" --arg t "$checked_at" '. + {checkError: $e, checkedAt: $t}')"
+    if ! kubectl patch snapshotmigration "$SNAPSHOT_MIGRATION_NAME" \
+        --subresource=status --type=json -p "$check_ops"; then
+        # Only initialize Unknown if the monitor saw no prior status. Otherwise retry on the next poll.
+        [ "${2:-null}" = "null" ] || return 1
+        replace_document_backfill "$(document_backfill "Unknown" "$check_error" \
+            | jq -c --arg e "$check_error" --arg t "$checked_at" '. + {checkError: $e, checkedAt: $t}')"
+    fi
 }

@@ -112,7 +112,17 @@ jobs:
           pipenv install --deploy --dev
           pipenv graph
 
+      - name: Install Prometheus rule checker for console tests
+        if: matrix.py-project == 'migrationConsole/lib/console_link'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends prometheus
+          helm version --short
+          promtool --version
+
       - name: Run tests (Pipfile)
+        env:
+          RFS_TEST_COLLECTOR: ${{ matrix.py-project == 'migrationConsole/lib/console_link' && '1' || '0' }}
         run: |
           pipenv run test
           pipenv run coverage xml

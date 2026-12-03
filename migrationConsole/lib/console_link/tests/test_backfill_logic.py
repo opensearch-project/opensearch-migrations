@@ -117,8 +117,11 @@ class _RecordingCluster:
         self.requests.append((getattr(method, "name", "GET"), path))
         body = json.loads(data) if data else {}
         aggs = body.get("aggs") or {}
-        if body.get("track_total_hits"):  # every progress query: 2 shards, so total == completed (finished)
-            result = {"hits": {"total": {"value": 2, "relation": "eq"}, "hits": []}, "_shards": {"failed": 0}}
+        if body.get("track_total_hits"):
+            from console_link.models.backfill_rfs import generate_progress_queries
+            queries = generate_progress_queries()
+            count = 2 if body in (queries["total"], queries["completed"]) else 0
+            result = {"hits": {"total": {"value": count, "relation": "eq"}, "hits": []}, "_shards": {"failed": 0}}
         elif "shards" in aggs:
             result = {"aggregations": {"shards": {"buckets": []}}, "_shards": {"failed": 0}}
         elif "non_retryable" in aggs:

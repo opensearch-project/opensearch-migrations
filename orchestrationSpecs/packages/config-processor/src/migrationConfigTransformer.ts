@@ -3,7 +3,9 @@ import {
     ARGO_REPLAYER_OPTIONS,
     ARGO_RFS_OPTIONS,
     DENORMALIZED_REPO_CONFIG,
+    DEFAULT_RESOURCES,
     DEFAULT_KAFKA_TOPIC_SPEC_OVERRIDES,
+    DEFAULT_OTEL_METRICS_COLLECTOR_ENDPOINT,
     OVERALL_MIGRATION_CONFIG,
     REPO_CONFIG,
     SOURCE_CLUSTER_REPOS_RECORD, USER_PER_INDICES_SNAPSHOT_MIGRATION_CONFIG,
@@ -14,11 +16,13 @@ import {
     USER_CREATE_SNAPSHOT_OPTIONS,
     USER_PROXY_PROCESS_OPTIONS, USER_PROXY_WORKFLOW_OPTIONS,
     USER_RFS_PROCESS_OPTIONS,
+    RFS_MEMORY_GROWTH_FACTOR,
     ARGO_PROXY_OPTIONS,
     TRANSFORM_PIPELINE,
     TRANSFORM_CONTEXT_VALUE,
     DEPLOYMENT_DEFAULTS_CONFIG,
     FAILED_DOCUMENT_STREAM_CONFIG,
+    parseK8sQuantity,
 } from '@opensearch-migrations/schemas';
 import {StreamSchemaTransformer} from './streamSchemaTransformer';
 import { z } from 'zod';
@@ -511,6 +515,60 @@ export function resolveFailedDocumentStreamS3(
     };
 }
 
+/**
+ * Precompute the memory-tier table for memory-tier scaling: [start, start×f, start×f², …] with the
+ * last entry clamped to exactly maxMemory, where start is the (already defaulted) RFS container
+ * memory. Computed here so neither Argo expressions nor bash ever do quantity arithmetic; workers
+ * and the fleet monitor only ever see the resolved per-tier quantities. A fixed-memory backfill
+ * uses its configured container limit as the only tier.
+ */
+export function resolveMemoryScalingTierTable(
+    memoryScaling: { growthFactor?: number; maxMemory: string } | undefined,
+    resources: { requests?: { memory?: string }; limits?: { memory?: string } } | undefined
+): string[] {
+    const startQuantity = resources?.requests?.memory;
+    const limitQuantity = resources?.limits?.memory;
+    const baseLimit = limitQuantity ?? startQuantity ?? DEFAULT_RESOURCES.RFS.limits.memory;
+    if (memoryScaling === undefined) {
+        return [baseLimit];
+    }
+    if (!startQuantity) {
+        throw new Error("memoryScaling requires resources.requests.memory as the tier-0 starting size.");
+    }
+    const startBytes = parseK8sQuantity(startQuantity);
+    if (startBytes <= 0) throw new Error("memoryScaling requires a positive starting memory size.");
+    const maxBytes = parseK8sQuantity(memoryScaling.maxMemory);
+    const growthFactor = RFS_MEMORY_GROWTH_FACTOR.parse(memoryScaling.growthFactor);
+    if (maxBytes === parseK8sQuantity(baseLimit)) return [baseLimit];
+    if (limitQuantity !== undefined && parseK8sQuantity(limitQuantity) !== startBytes) {
+        throw new Error(
+            `memoryScaling requires resources requests.memory (${startQuantity}) == limits.memory `
+            + `(${limitQuantity}); each tier sets both to the same tier value.`);
+    }
+    if (maxBytes < startBytes) {
+        throw new Error(
+            `memoryScaling.maxMemory (${memoryScaling.maxMemory}) must be at least the starting size `
+            + `resources.requests.memory (${startQuantity}).`);
+    }
+    const MEBI = 1024 * 1024;
+    // Keep the operator's quantities at both ends. Only intermediate tiers round up to whole Mi.
+    const tierTable: string[] = [startQuantity];
+    let lastBytes = startBytes;
+    for (let bytes = startBytes * growthFactor; bytes < maxBytes; bytes *= growthFactor) {
+        const mib = Math.ceil(bytes / MEBI);
+        const rounded = mib * MEBI;
+        if (rounded >= maxBytes) break;
+        if (rounded > lastBytes) {
+            tierTable.push(`${mib}Mi`);
+            lastBytes = rounded;
+        }
+    }
+    if (maxBytes > startBytes) {
+        tierTable.push(memoryScaling.maxMemory);
+    }
+    return tierTable;
+}
+
 function prepareDocumentBackfillConfig(
     config: z.infer<typeof USER_PER_INDICES_SNAPSHOT_MIGRATION_CONFIG>["documentBackfillConfig"],
     repoConfig: { awsRegion?: string; endpoint?: string } | undefined,
@@ -522,17 +580,21 @@ function prepareDocumentBackfillConfig(
         return undefined;
     }
 
-    const {documentTransforms, failedDocumentStream, ...rest} = config;
+    const {documentTransforms, failedDocumentStream, memoryScaling, ...rest} = config;
+    const memoryScalingTierTable = resolveMemoryScalingTierTable(memoryScaling, rest.resources);
     const fileSourceRegistry = new FileSourceRegistry();
     const generatedConfig = lowerTransformPipeline(documentTransforms, fileSourceRegistry);
     return ARGO_RFS_OPTIONS.parse({
         ...rest,
+        ...(memoryScalingTierTable.length > 1 && rest.otelMetricsCollectorEndpoint === DEFAULT_OTEL_METRICS_COLLECTOR_ENDPOINT
+            ? {otelMetricsCollectorEndpoint: "http://otel-collector-local:4317"} : {}),
         logLevels: {
             root: rest.logLevels?.root ?? "info",
             bulkRequestTrace: rest.logLevels?.bulkRequestTrace ?? "off",
             failedRequests: rest.logLevels?.failedRequests ?? "warn",
         },
         ...resolveFailedDocumentStreamS3(failedDocumentStream, repoConfig, deploymentDefaults),
+        memoryScalingTierTable,
         skipApproval: rest.skipApproval ?? skipApprovals,
         ...fileSourceRegistry.resolvedFields,
         ...collectionRoutingFields(collectionRouting),

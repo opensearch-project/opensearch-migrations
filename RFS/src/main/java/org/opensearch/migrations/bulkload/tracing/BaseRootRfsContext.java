@@ -25,21 +25,20 @@ public class BaseRootRfsContext extends RootOtelContext {
         deltaStreamInstruments = RfsContexts.DeltaStreamContext.makeMetrics(meter);
     }
 
-    /**
-     * Instruments for one target's bulk flow control, with gauges reading {@code budget} and {@code limit} (either
-     * may be null). Create once per process and target.
-     */
     public static final String WORKER_PHASE = "rfsWorkerPhase";
     public static final AttributeKey<String> PHASE = AttributeKey.stringKey("phase");
+    public static final AttributeKey<String> MEMORY_TIER = AttributeKey.stringKey("tier");
 
     /**
      * A gauge of this process's {@link WorkerPhase}: one series per phase, 1 for the current phase and 0 for the
-     * others, reported on every export, so a dashboard can count workers in each phase at any moment. Keep the
-     * returned handle for as long as the gauge should report.
+     * others, reported on every export, so a dashboard can count workers in each phase at any moment. The worker's
+     * memory tier is a dimension so dashboards can show fleet composition per tier (0 when memory scaling is off).
+     * Keep the returned handle for as long as the gauge should report.
      */
-    public AutoCloseable makeWorkerPhaseGauge() {
+    public AutoCloseable makeWorkerPhaseGauge(int memoryTier) {
+        var tier = Integer.toString(memoryTier);
         var phases = java.util.Arrays.stream(WorkerPhase.Phase.values())
-            .map(p -> java.util.Map.entry(p, Attributes.of(PHASE, p.label()))).toList();
+            .map(p -> java.util.Map.entry(p, Attributes.of(PHASE, p.label(), MEMORY_TIER, tier))).toList();
         return getMeterProvider().get(scopeName).gaugeBuilder(WORKER_PHASE).setUnit("count").ofLongs()
             .buildWithCallback(m -> {
                 var current = WorkerPhase.current();
@@ -47,6 +46,10 @@ public class BaseRootRfsContext extends RootOtelContext {
             });
     }
 
+    /**
+     * Instruments for one target's bulk flow control, with gauges reading {@code budget} and {@code limit} (either
+     * may be null). Create once per process and target.
+     */
     public BulkFlowInstruments makeBulkFlowInstruments(RetryBudget budget, AdaptiveLimit limit) {
         return new BulkFlowInstruments(getMeterProvider().get(scopeName), budget, limit);
     }

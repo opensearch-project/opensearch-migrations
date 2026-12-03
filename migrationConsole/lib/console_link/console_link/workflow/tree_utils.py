@@ -692,7 +692,7 @@ def _format_snapshot_migration_backfill_status(status: Dict[str, Any]) -> Option
     parts = [str(phase)] if phase else []
     if details:
         parts.append(f"({', '.join(details)})")
-    elif message:
+    if message and (not details or phase == "Paused"):
         parts.append(str(message))
 
     if not parts:

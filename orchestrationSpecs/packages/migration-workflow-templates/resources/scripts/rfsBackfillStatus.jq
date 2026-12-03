@@ -51,7 +51,8 @@ def shard_failures:
         shardsMigrated: (.shard_complete // 0),
         shardsInProgress: (.shard_in_progress // 0),
         shardsWaiting: (.shard_waiting // 0)
-    } + $counts),
+    } + (if .memory_scaling then {shardsBlockedByMaxMemory: .shards_blocked_by_max_memory,
+                                  maxMemory: .memory_scaling.tiers[-1]} else {} end) + $counts),
     failures: ($failures + {
         countError: .failed_documents_count_error,
         streamLocation: .failed_document_stream_location,

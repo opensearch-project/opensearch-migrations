@@ -71,6 +71,29 @@ def test_maps_progress_and_failed_document_counts():
     }
 
 
+def test_paused_status_keeps_the_memory_ceiling_recovery_action_and_failed_document_count():
+    from console_link.models.backfill_rfs import MemoryScalingBackfillStatus
+    from console_link.workflow.resource_tree import ResourceNode, format_live_status
+    from console_link.workflow.tree_utils import _format_snapshot_migration_backfill_status
+
+    message = "Backfill paused. Raise memoryScaling.maxMemory with workflow configure edit, then run workflow submit."
+    status = MemoryScalingBackfillStatus(status=StepStateWithPause.PAUSED, percentage_completed=60,
+                                         shard_total=5, shard_complete=3, shards_blocked_by_max_memory=2,
+                                         memory_scaling={"tiers": ["2Gi", "4Gi"]}, message=message,
+                                         documents_failed=1, documents_failed_non_retryable=1,
+                                         documents_failed_retries_exhausted=0)
+    backfill = document_backfill(status.model_dump(mode="json"), phase=status.status.value, message=status.message)
+    assert backfill["summary"]["shardsBlockedByMaxMemory"] == 2
+    assert backfill["summary"]["maxMemory"] == "4Gi"
+
+    resource = ResourceNode(name="sm-0", plural="snapshotmigrations", phase="Paused", depends_on=[], spec={},
+                            status={"documentBackfill": backfill})
+    resource_summary, _ = format_live_status(resource)
+    for summary in (resource_summary, _format_snapshot_migration_backfill_status(backfill)):
+        assert message in summary
+        assert "failed docs 1" in summary
+
+
 def test_keeps_the_20_shards_and_indices_with_the_most_failures_and_counts_all_of_them():
     shards = [ShardFailedDocuments(index=f"idx-{i % 30}", shard=i, non_retryable=100 - i, retries_exhausted=0)
               for i in range(45)]
@@ -315,6 +338,14 @@ def test_a_failed_check_with_no_status_yet_writes_unknown(tmp_path):
     written = patch_of(calls[-1])[1]["status"]["documentBackfill"]
     assert (written["phase"], written["checkError"]) == ("Unknown", "Error: coordinator unreachable")
     assert written["checkedAt"]
+
+
+def test_failed_check_patch_retries_without_replacing_a_known_pause(tmp_path):
+    calls = run_status_lib(tmp_path, """if record_check_error unreachable '{"phase":"Paused"}'; then exit 1; fi""",
+                           fail_json_patch=True)
+    assert len(calls) == 1
+    _, ops = patch_of(calls[0])
+    assert [op["path"] for op in ops] == ["/status/documentBackfill/checkError", "/status/documentBackfill/checkedAt"]
 
 
 def test_views_keep_the_last_status_and_say_the_check_after_it_failed():

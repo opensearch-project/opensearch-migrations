@@ -31,6 +31,7 @@ PHASE_SYMBOLS = {
     'Ready': ('✓', 'green'),
     'Completed': ('✓', 'green'),
     'Pending': ('○', 'cyan'),
+    'Paused': ('Ⅱ', 'yellow'),
     'Created': ('○', 'cyan'),
     'Deleting': ('⊘', 'yellow'),
     'Error': ('✗', 'red'),
@@ -465,6 +466,8 @@ def _format_backfill_status(backfill: Dict[str, Any]):
                     ("updated at", backfill.get('updatedAt')))
     if backfill.get('checkError'):
         details.append(f"last check failed at {backfill.get('checkedAt')}: {backfill['checkError']}")
+    if phase == 'Paused' and backfill.get('message'):
+        parts.append(backfill['message'])
     if parts:
         return f"Backfill status: {', '.join(parts)}", details
     return None
