@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 set -eu
+RFS_SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=rfsBackfillStatusLib.sh
+. "$RFS_SCRIPT_DIR/rfsBackfillStatusLib.sh"
 
 : "${CRONJOB_NAME:?}"
 : "${SESSION_NAME:?}"
@@ -33,6 +36,14 @@ WORKFLOW_UID_LABEL="${RFS_MONITOR_WORKFLOW_UID_LABEL}"
 SESSION_LABEL="${RFS_MONITOR_SESSION_LABEL}"
 RESOURCE_UID_LABEL="${MIGRATION_RESOURCE_UID_LABEL}"
 
+# Keep the quantities of already-numbered tiers, including a previously clamped ceiling.
+kubectl get configmap "$TIER_POLICY_CONFIGMAP" --ignore-not-found -o json > /tmp/previous-rfs-policy.json
+CONSOLE_CONFIG_BASE64="$(python3 "$WORKFLOW_SCRIPTS_ROOT/resolveRfsTierTable.py" \
+    /tmp/previous-rfs-policy.json /tmp/rfs-tier-policy.json)"
+# A single tier uses the worker's configured requests and limits verbatim.
+jq -c '.tiers | length as $count | to_entries | map({
+    tier: .key, memoryOverride: (if $count == 1 then "" else .value end)
+})' /tmp/rfs-tier-policy.json > /tmp/rfs-tier-entries.json
 
 render_cronjob_yaml() {
     cat <<YAML
@@ -107,6 +118,7 @@ spec:
                 - {name: CONSOLE_CONFIG_BASE64,      value: "${CONSOLE_CONFIG_BASE64}"}
                 - {name: WORKFLOW_SCRIPTS_ROOT,      value: "${WORKFLOW_SCRIPTS_ROOT}"}
                 - {name: RFS_MONITOR_WORKFLOW_UID_LABEL, value: "${RFS_MONITOR_WORKFLOW_UID_LABEL}"}
+                - {name: TIER_POLICY_CONFIGMAP, value: "${TIER_POLICY_CONFIGMAP}"}
                 # Phase 3 reads the failed document stream from S3 to tell Completed from
                 # CompletedWithErrors. Present only under LocalStack; on real AWS the Secret
                 # is absent and the pod's own credentials apply.
@@ -158,27 +170,9 @@ else
 fi
 
 # Seed the typed progress status so UI tooling has an authoritative CR status
-# field to read before the monitor's first scheduled poll.
-now="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
-seed_status_patch="$(jq -nc \
-    --arg updatedAt "$now" \
-    '{status:{documentBackfill:{
-        phase:"Pending",
-        updatedAt:$updatedAt,
-        message:"Backfill monitor is installed",
-        summary:{
-            percentageCompleted:0,
-            etaMs:null,
-            started:null,
-            finished:null,
-            shardsTotal:0,
-            shardsMigrated:0,
-            shardsInProgress:0,
-            shardsWaiting:0
-        }
-    }}}')"
-kubectl patch snapshotmigration "$SNAPSHOT_MIGRATION_NAME" \
-    --subresource=status --type=merge -p "$seed_status_patch"
+# field to read before the monitor's first scheduled poll. Replacing it whole
+# also clears anything an earlier run left there, such as its failure counts.
+replace_document_backfill "$(document_backfill "Pending" "Backfill monitor is installed")"
 
 # Read-back loop until labels and env converge.
 deadline=$(( $(date +%s) + 60 ))

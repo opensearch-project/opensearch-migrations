@@ -8,7 +8,7 @@ The snapshot the application extracts the documents from can be local or in S3. 
 
 ## How to use the tool
 
-You can kick off locally using Gradle. These worker are designed to be run multiple times to fully migrate a cluster.
+Run the worker locally with Gradle. The examples use an Elasticsearch 7.10 snapshot. Set `--source-version` to the version that created your snapshot.
 
 ### S3 Snapshot
 
@@ -16,14 +16,14 @@ From the root directory of the repo, run a CLI command like so:
 
 ```shell
 ./gradlew DocumentsFromSnapshotMigration:run --args="\
+  --source-version ES_7_10 \
   --snapshot-name reindex-from-snapshot \
   --s3-local-dir /tmp/s3_files \
   --s3-repo-uri s3://your-s3-uri \
   --s3-region us-fake-1 \
   --lucene-dir /tmp/lucene_files \
   --disable-failed-document-stream \
-  --target-host http://hostname:9200" \
-  || { exit_code=$?; [[ $exit_code -ne 3 ]] && echo "Command failed with exit code $exit_code. Consider rerunning the command."; }
+  --target-host http://hostname:9200"
 ```
 
 In order for this succeed, you'll need to make sure you have valid AWS Credentials in your key ring (~/.aws/credentials) with permission to operate on the S3 URI specified
@@ -34,12 +34,12 @@ From the root directory of the repo, run a CLI command like so:
 
 ```shell
 ./gradlew DocumentsFromSnapshotMigration:run --args="\
+  --source-version ES_7_10 \
   --snapshot-name reindex-from-snapshot \
   --snapshot-local-dir /snapshot \
   --lucene-dir /tmp/lucene_files \
   --disable-failed-document-stream \
-  --target-host http://hostname:9200" \
-  || { exit_code=$?; [[ $exit_code -ne 3 ]] && echo "Command failed with exit code $exit_code. Consider rerunning the command."; }
+  --target-host http://hostname:9200"
 ```
 
 ### Handling Auth
@@ -48,6 +48,7 @@ If your target cluster has basic auth enabled on it, you can supply those creden
 
 ```shell
 ./gradlew DocumentsFromSnapshotMigration:run --args="\
+  --source-version ES_7_10 \
   --snapshot-name reindex-from-snapshot \
   --s3-local-dir /tmp/s3_files \
   --s3-repo-uri s3://your-s3-uri \
@@ -56,8 +57,7 @@ If your target cluster has basic auth enabled on it, you can supply those creden
   --disable-failed-document-stream \
   --target-host http://hostname:9200 \
   --target-username <user> \
-  --target-password <pass>" \
-  || { exit_code=$?; [[ $exit_code -ne 3 ]] && echo "Command failed with exit code $exit_code. Consider rerunning the command."; }
+  --target-password <pass>"
 ```
 
 ### Limiting the amount of disk space used
@@ -77,6 +77,7 @@ To see the default shard size, use the `--help` CLI option:
 ## Arguments
 | Argument                          | Description                                                                                                                                              |
 |-----------------------------------|:---------------------------------------------------------------------------------------------------------------------------------------------------------|
+| --source-version                  | The version of the cluster that created the snapshot (for example, `ES_7_10`). |
 | --snapshot-name                   | The name of the snapshot to migrate                                                                                                                      |
 | --snapshot-local-dir              | The absolute path to the directory on local disk where the snapshot exists                                                                               |
 | --s3-local-dir                    | The absolute path to the directory on local disk to download S3 files to                                                                                 |
@@ -113,6 +114,7 @@ These arguments should be carefully considered before setting, can include exper
 | --max-connections           | `M`, the most bulk requests in flight to the target at once (and so the most connections used for them). The in-flight limit starts at 1 and stays within [1/32, `M`], pacing requests below 1; see [The in-flight limit](../RFS/docs/BULK_TRAFFIC_CONTROL.md#the-in-flight-limit). Default: 10 |
 | --target-insecure           | Flag to allow untrusted SSL certificates for target cluster. Default: false                                          |
 | --coordinator-host          | The coordinator cluster host and port (e.g. http://localhost:9200). When provided, work coordination uses this cluster instead of the target cluster |
+| --worker-instance-id        | Optional. A supervisor running one worker at a time on a dedicated hostname supplies a unique ID per launch to recover predecessor leases. Omit this when running independent workers on a shared host. |
 | --coordinator-username      | Username for coordinator cluster basic authentication                                                                |
 | --coordinator-password      | Password for coordinator cluster basic authentication                                                                |
 | --coordinator-insecure      | Flag to allow untrusted SSL certificates for coordinator cluster. Default: false                                     |
@@ -179,11 +181,15 @@ Common RFS worker outcomes:
 |-----------|---------|
 | `0` | Worker completed its current unit of work and exited normally. |
 | `2` | Worker exited from lease-timeout/handoff flow (`PROCESS_TIMED_OUT_EXIT_CODE`). This is expected in lease handoff scenarios. |
-| `3` | No work left (`NO_WORK_LEFT_EXIT_CODE`). |
-| `4` | Work exists but every item is leased to another worker (`NO_WORK_AVAILABLE_EXIT_CODE`). Keeps Kubernetes from restarting the pod in a tight loop. |
+| `3` | Worker ran out of memory (`OUT_OF_MEMORY_EXIT_CODE`). |
+| `4` | Unfinished work exists, but none is available to this worker (`NO_WORK_AVAILABLE_EXIT_CODE`). |
 | `5` | The snapshot couldn't be read: its repository, index or shard metadata, or a blob (`SNAPSHOT_READ_FAILED_EXIT_CODE`). Not retriable; the reason, path and context are logged at ERROR first. |
+| `6` | No unfinished work remains (`NO_WORK_LEFT_EXIT_CODE`). |
+| `7` | The worker's memory tier has reached its lease cap (`TIER_OVER_LEASE_CAP_EXIT_CODE`). |
+| `8` | A fatal JVM error other than out-of-memory ended the worker (`FATAL_ERROR_EXIT_CODE`). |
 
-In orchestrated runs, treat `2` as a recoverable handoff signal rather than terminal data-loss failure.
+In orchestrated runs, treat `2` as a recoverable lease handoff.
+Gradle's `run` task reports a nonzero worker exit as a build failure. For a script that branches on the worker's exit code, build the launcher with `./gradlew :DocumentsFromSnapshotMigration:installDist` and invoke `DocumentsFromSnapshotMigration/build/install/DocumentsFromSnapshotMigration/bin/DocumentsFromSnapshotMigration` directly.
 
 ### Example: Handling Target Conflicts
 
@@ -191,6 +197,7 @@ If a transformation causes exceptions on the target, either from existing docs o
 
 ```shell
 ./gradlew DocumentsFromSnapshotMigration:run --args="\
+  --source-version ES_7_10 \
   --snapshot-name reindex-from-snapshot \
   --snapshot-local-dir /snapshot \
   --lucene-dir /tmp/lucene_files \

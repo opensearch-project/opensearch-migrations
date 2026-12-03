@@ -847,6 +847,17 @@ class TestFormatLiveStatus:
         assert any('phase: Running' in d for d in details)
         assert any('shards in progress: 2' in d for d in details)
 
+    def test_paused_backfill_keeps_the_recovery_action_alongside_progress(self):
+        from console_link.workflow.tree_utils import _format_snapshot_migration_backfill_status
+        action = ('Backfill paused. Raise memoryScaling.maxMemory with workflow configure edit, '
+                  'then run workflow submit.')
+        backfill = {'phase': 'Paused', 'message': action, 'summary': {'shardsTotal': 4, 'shardsMigrated': 2}}
+        resource = make_resource('snapshotmigrations', status={'documentBackfill': backfill})
+        summary, _ = format_live_status(resource)
+        for rendered in [summary, _format_snapshot_migration_backfill_status(backfill)]:
+            assert action in rendered
+            assert 'shards 2/4' in rendered
+
     def test_backfill_completed(self):
         resource = make_resource('snapshotmigrations', status={
             'documentBackfill': {
@@ -1015,7 +1026,10 @@ class TestMarkNotConfiguredGroups:
 
 
 class TestPhaseSymbols:
-    RESOURCE_PHASES = ['Created', 'Pending', 'Ready', 'Completed', 'Deleting', 'Error']
+    # Long-lived and terminal phases from statusSchemaFor in
+    # orchestrationSpecs/packages/schemas/src/generateMigrationResources.ts.
+    # Approval gates are not rendered in the resource tree.
+    RESOURCE_PHASES = ['Created', 'Pending', 'Paused', 'Ready', 'Completed', 'Deleting', 'Error']
 
     def test_symbols_cover_resource_phases(self):
         assert set(self.RESOURCE_PHASES).issubset(PHASE_SYMBOLS)

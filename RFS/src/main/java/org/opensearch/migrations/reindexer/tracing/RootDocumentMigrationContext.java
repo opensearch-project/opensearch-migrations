@@ -1,10 +1,13 @@
 package org.opensearch.migrations.reindexer.tracing;
 
+import java.util.function.IntConsumer;
+
 import org.opensearch.migrations.bulkload.tracing.BaseRootRfsContext;
 import org.opensearch.migrations.bulkload.tracing.RootWorkCoordinationContext;
 import org.opensearch.migrations.tracing.IContextTracker;
 
 import io.opentelemetry.api.OpenTelemetry;
+import io.opentelemetry.api.common.Attributes;
 import lombok.Getter;
 
 public class RootDocumentMigrationContext extends BaseRootRfsContext implements IRootDocumentMigrationContext {
@@ -28,6 +31,22 @@ public class RootDocumentMigrationContext extends BaseRootRfsContext implements 
         shardSetupMetrics = DocumentMigrationContexts.ShardSetupAttemptContext.makeMetrics(meter);
         addShardWorkItemMetrics = DocumentMigrationContexts.AddShardWorkItemContext.makeMetrics(meter);
         pipelineInstruments = new PipelineInstruments(meter);
+    }
+
+    /** Records an applied escalation against the destination memory tier. */
+    public IntConsumer makeEscalationRecorder() {
+        return makeTierCounter("workItemsEscalated");
+    }
+
+    /** Records a released lease against the memory tier where it will be retried. */
+    public IntConsumer makeDirtyLeaseReleaseRecorder() {
+        return makeTierCounter("dirtyLeasesReleased");
+    }
+
+    private IntConsumer makeTierCounter(String metricName) {
+        var counter = getMeterProvider().get(SCOPE_NAME).counterBuilder(metricName)
+            .setUnit("count").build();
+        return tier -> counter.add(1, Attributes.of(MEMORY_TIER, Integer.toString(tier)));
     }
 
     @Override

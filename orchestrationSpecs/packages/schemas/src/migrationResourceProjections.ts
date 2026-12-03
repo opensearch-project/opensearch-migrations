@@ -19,7 +19,7 @@ import {
 
 export type ChangeRestriction = "safe" | "gated" | "impossible";
 export type ResourceLifecycle = "longRunning" | "terminal" | "approvalGate";
-export type FieldInvariant = "nonDecreasing";
+export type FieldInvariant = "nonDecreasing" | NonNullable<FieldMeta["invariant"]>;
 
 export interface ProjectedField {
     resourceKind: string;
@@ -261,6 +261,7 @@ export function collectProjectedFields(): ProjectedField[] {
                     sourcePath: [fieldName],
                     changeRestriction: meta?.changeRestriction ?? "safe",
                     checksumFor: meta?.checksumFor,
+                    invariant: meta?.invariant,
                     ...(meta?.gatedOnIncreaseOnly ? {gatedOnIncreaseOnly: true} : {}),
                 } satisfies ProjectedField;
             })

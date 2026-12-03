@@ -3,6 +3,7 @@ import {
     collectProjectedFields,
     DEFAULT_KAFKA_TOPIC_SPEC_OVERRIDES,
     ProjectedField,
+    parseK8sQuantity,
 } from "@opensearch-migrations/schemas";
 import {createHash} from "crypto";
 import {isDeepStrictEqual} from "util";
@@ -90,7 +91,7 @@ export interface VapDryRunChange {
     previousValue?: unknown;
     pendingValue?: unknown;
     changeRestriction: "safe" | "gated" | "impossible";
-    invariant?: "nonDecreasing";
+    invariant?: ProjectedField["invariant"];
     result: "allowed" | "approval-required" | "blocked";
     message: string;
 }
@@ -1804,6 +1805,17 @@ export async function buildLooseResolvedMigrationResources(
     }
 }
 
+function lastTierBytes(value: unknown): number | undefined {
+    if (!Array.isArray(value) || value.length === 0) return undefined;
+    return parseK8sQuantity(value[value.length - 1]);
+}
+
+function memoryCeilingDecreased(previous: unknown, pending: unknown): boolean {
+    const oldLimit = lastTierBytes(previous);
+    const newLimit = lastTierBytes(pending);
+    return oldLimit !== undefined && (newLimit === undefined || newLimit < oldLimit);
+}
+
 export function dryRunResourcePolicy(
     previous: Pick<ResolvedMigrationResource, "kind" | "name" | "parameters">,
     pending: Pick<ResolvedMigrationResource, "kind" | "name" | "parameters">,
@@ -1834,6 +1846,17 @@ export function dryRunResourcePolicy(
             }
 
             const path = field.specPath.join(".");
+            if (field.invariant === "nonDecreasingMemoryCeiling") {
+                const blocked = memoryCeilingDecreased(previousValue, pendingValue);
+                changes.push({
+                    path, previousValue, pendingValue,
+                    changeRestriction: field.changeRestriction,
+                    invariant: field.invariant,
+                    result: blocked ? "blocked" : "allowed",
+                    message: blocked ? "The backfill memory ceiling cannot decrease or be removed." : `${path} can be updated.`,
+                });
+                continue;
+            }
             // Non-decreasing invariants are emitted as their own CEL rule before
             // gated approval is considered, so approval cannot override a decrease.
             if (field.invariant === "nonDecreasing" && previousHasValue && pendingHasValue &&

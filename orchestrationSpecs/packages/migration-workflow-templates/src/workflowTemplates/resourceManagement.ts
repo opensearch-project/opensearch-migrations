@@ -481,6 +481,7 @@ function makeSnapshotMigrationManifest(
             documentBackfillJvmArgs: makeStringTypeProxy(expr.dig(config, ["documentBackfillConfig", "jvmArgs"], expr.literal(""))),
             documentBackfillLoggingConfigurationOverrideConfigMap: makeStringTypeProxy(expr.dig(config, ["documentBackfillConfig", "loggingConfigurationOverrideConfigMap"], expr.literal(""))),
             documentBackfillUseTargetClusterForWorkCoordination: makeDirectTypeProxy(expr.dig(config, ["documentBackfillConfig", "useTargetClusterForWorkCoordination"], false)),
+            documentBackfillMemoryScalingTierTable: makeDirectTypeProxy(expr.dig(config, ["documentBackfillConfig", "memoryScalingTierTable"], expr.literal([]))),
             documentBackfillResources: makeDirectTypeProxy(expr.dig(config, ["documentBackfillConfig", "resources"], expr.makeDict({}))),
             documentBackfillIndexAllowlist: makeDirectTypeProxy(expr.dig(config, ["documentBackfillConfig", "indexAllowlist"], expr.literal([]))),
             documentBackfillAllowLooseVersionMatching: makeDirectTypeProxy(expr.dig(config, ["documentBackfillConfig", "allowLooseVersionMatching"], true)),
@@ -1601,7 +1602,7 @@ export const ResourceManagement = WorkflowBuilder.create({
                         expr.literal(" == "),
                         b.inputs.configChecksum
                     ),
-                    failureCondition: "status.phase == Error"
+                    failureCondition: "status.phase in (Error, Failed)"
                 }
             })
             .addRetryParameters(K8S_INDEFINITE_RESOURCE_WAIT_RETRY_STRATEGY)

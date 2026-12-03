@@ -10,7 +10,6 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
@@ -394,13 +393,7 @@ public class FullTrafficReplayerTest {
                             .map(signal -> signal.failure().getCause())
                             .toList()
                 );
-                eventLoop.submit(() -> {}).sync();
-                intakeFence(replayer);
-                replayer.runSourceOnce();
-                Assertions.assertTrue(
-                    consumer.commitObserved.await(10, TimeUnit.SECONDS),
-                    "the durable tuple did not advance the Kafka commit"
-                );
+                consumer.driveSourceUntilCommitted(replayer, records.size());
                 eventLoop.submit(() -> {}).sync();
                 intakeFence(replayer);
                 replayCompleted = true;
@@ -542,11 +535,24 @@ public class FullTrafficReplayerTest {
 
     private static final class RecordingMockConsumer
         extends MockConsumer<String, byte[]> {
-        private final CountDownLatch commitObserved = new CountDownLatch(1);
         private Map<TopicPartition, OffsetAndMetadata> lastCommit = Map.of();
 
         private RecordingMockConsumer() {
             super(OffsetResetStrategy.EARLIEST);
+        }
+
+        private void driveSourceUntilCommitted(TrafficReplayerTopLevel<?, ?, ?> replayer, long expectedOffset)
+            throws InterruptedException {
+            // The test owns the Kafka loop. Tuple durability and release of the record reach it asynchronously.
+            var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            do {
+                replayer.runSourceOnce();
+                var committed = lastCommit.get(TOPIC_PARTITION);
+                if (committed != null && committed.offset() == expectedOffset) {
+                    return;
+                }
+            } while (replayer.sourceInputs().awaitInput(deadline - System.nanoTime()) && System.nanoTime() < deadline);
+            Assertions.fail("Expected Kafka commit at offset " + expectedOffset + ", observed " + lastCommit);
         }
 
         @Override
@@ -556,7 +562,6 @@ public class FullTrafficReplayerTest {
         ) {
             lastCommit = Map.copyOf(offsets);
             callback.onComplete(offsets, null);
-            commitObserved.countDown();
         }
     }
 }

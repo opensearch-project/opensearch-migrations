@@ -30,7 +30,12 @@ import {getSourceHttpAuthCreds, getTargetHttpAuthCreds} from "./commonUtils/basi
 
 export const CONSOLE_BACKFILL_INFO = z.object({
     sessionName: z.string(),
-    deploymentName: z.string()
+    deploymentName: z.string(),
+    // The Kubernetes monitor uses this table for both single- and multi-tier backfills.
+    memoryScaling: z.object({
+        tiers: z.array(z.string()),
+        max_total_pods: z.number().optional(),
+    }).optional(),
 });
 
 export const configComponentParameters = {
@@ -90,13 +95,23 @@ export const MigrationConsole = WorkflowBuilder.create({
                     ),
                     expr.ternary(expr.isEmpty(c.inputs.backfillSession), expr.makeDict({}), expr.makeDict({
                         "backfill": expr.makeDict({
-                            "reindex_from_snapshot": expr.makeDict({
-                                "k8s": expr.makeDict({
-                                    "namespace": expr.getWorkflowValue("namespace"),
-                                    "deployment_name": expr.get(expr.deserializeRecord(c.inputs.backfillSession), "deploymentName")
+                            "reindex_from_snapshot": expr.mergeDicts(
+                                expr.makeDict({
+                                    "k8s": expr.makeDict({
+                                        "namespace": expr.getWorkflowValue("namespace"),
+                                        "deployment_name": expr.get(expr.deserializeRecord(c.inputs.backfillSession), "deploymentName")
+                                    }),
+                                    "backfill_session_name": expr.get(expr.deserializeRecord(c.inputs.backfillSession), "sessionName")
                                 }),
-                                "backfill_session_name": expr.get(expr.deserializeRecord(c.inputs.backfillSession), "sessionName")
-                            })
+                                // A monitored RFS session supplies its complete tier table.
+                                expr.ternary(
+                                    expr.hasKey(expr.deserializeRecord(c.inputs.backfillSession), "memoryScaling"),
+                                    expr.makeDict({
+                                        "memory_scaling": expr.getLoose(
+                                            expr.deserializeRecord(c.inputs.backfillSession), "memoryScaling")
+                                    }),
+                                    expr.makeDict({}))
+                            )
                         })
                     }))
                 )

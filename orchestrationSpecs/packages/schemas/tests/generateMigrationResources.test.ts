@@ -111,9 +111,14 @@ describe("generated migration resources", () => {
         }
     });
 
-    test("lets every restricted field rule pass on its override annotation or the resource-wide one", () => {
+    test("allows restriction overrides except for the memory ceiling", () => {
         for (const field of collectRestrictedProjectedFields()) {
-            expect(vaps).toContain(`'${changeRestrictionOverrideFieldAnnotation(field)}' in object.metadata.annotations`);
+            const annotationCheck = `'${changeRestrictionOverrideFieldAnnotation(field)}' in object.metadata.annotations`;
+            if (field.invariant === "nonDecreasingMemoryCeiling") {
+                expect(vaps).not.toContain(annotationCheck);
+            } else {
+                expect(vaps).toContain(annotationCheck);
+            }
         }
         expect(vaps).toContain(`'${CHANGE_RESTRICTION_OVERRIDE_ALL_FIELDS_ANNOTATION}' in object.metadata.annotations`);
     });
@@ -181,7 +186,8 @@ describe("generated migration resources", () => {
         expect(vaps).toContain("resources: [\"datasnapshots\", \"snapshotmigrations\"]");
         expect(vaps).toContain("name: migrations-deleting-phase-guard-policy");
         expect(vaps).toContain("resources: [\"kafkaclusters\", \"capturedtraffics\", \"captureproxies\", \"datasnapshots\", \"snapshotmigrations\", \"trafficreplays\"]");
-        expect(crds).toContain("enum: [Created, Pending, Completed, Deleting, Error]");
+        expect(crds).toContain("enum: [Created, Pending, Completed, Failed, Deleting, Error, Paused]");
+        expect(crds).toContain("enum: [Created, Pending, Completed, Failed, Deleting, Error]");
         expect(crds).toContain("enum: [Created, Pending, Ready, Deleting, Error]");
         expect(vaps).toContain("oldObject.status.phase == 'Created'");
     });

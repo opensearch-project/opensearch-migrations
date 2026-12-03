@@ -393,6 +393,7 @@ export interface FieldMeta {
     checksumFor?: ChecksumDependency[];
     /** Change restriction category for VAP generation. Omit for 'safe'. */
     changeRestriction?: 'impossible' | 'gated';
+    invariant?: "nonDecreasingMemoryCeiling";
     /** With changeRestriction 'gated': only an increase needs approval; a decrease applies immediately. */
     gatedOnIncreaseOnly?: boolean;
     /** Optional field that should still appear in the first-pass guided editor. */
@@ -2009,11 +2010,13 @@ export const USER_METADATA_OPTIONS = withOtelExportOptions(z.object({
     ]);
 }));
 
+export const RFS_MEMORY_GROWTH_FACTOR = z.number().min(2).default(2);
+
 export const USER_RFS_WORKFLOW_OPTIONS = withScalableServiceValidation(z.object({
     ...scalableServiceWorkflowOptions(
         "RFS document backfill",
-        "Number of RFS worker pod replicas. Each replica independently acquires and processes snapshot shards in parallel —" +
-            " throughput scales linearly up to the total number of source shards."
+        "Initial number of RFS workers. After shard setup, the monitor trims surplus replicas as the remaining work declines." +
+            " An explicit maxTotalPods overrides this initial size."
     ).shape,
     podReplicas: scalableServiceWorkflowOptions(
         "RFS document backfill",
@@ -2064,8 +2067,62 @@ export const USER_RFS_WORKFLOW_OPTIONS = withScalableServiceValidation(z.object(
             "Ephemeral storage is auto-calculated from maxShardSizeBytes if not specified.")
         .default(DEFAULT_RESOURCES.RFS)
         .expert(),
+    memoryScaling: z.object({
+        growthFactor: RFS_MEMORY_GROWTH_FACTOR.optional()
+            .describe("[Expert] Multiplier between consecutive memory tiers (minimum and default 2). Tier n's memory is " +
+                "resources.requests.memory × growthFactor^n, with the last tier clamped to exactly maxMemory."),
+        maxMemory: MEMORY_QUANTITY
+            .describe("Upper bound on per-worker memory. Shards that OOM are retried on fleets with " +
+                "geometrically more memory up to this value. If a shard still cannot fit here, the " +
+                "backfill pauses after runnable shards finish. Raise maxMemory with workflow configure edit, then run " +
+                "workflow submit. Must be at least resources.requests.memory."),
+    }).optional()
+        .describe("Memory-tier scaling for shards that out-size the worker fleet: a worker killed by " +
+            "an out-of-memory condition has its shard escalated and re-run on a fleet with more memory, " +
+            "growing geometrically from resources.requests.memory by growthFactor up to maxMemory. " +
+            "Omitting this block or setting maxMemory to the worker limit uses a single tier. " +
+            "Raise the ceiling with workflow configure edit and workflow submit. The ceiling cannot decrease. " +
+            "Multiple tiers require equal memory requests and limits."),
+    maxTotalPods: z.number().int().min(1).optional()
+        .describe("Fleet-wide cap on RFS worker pods ACROSS ALL memory tiers (a maximum, not a constant). " +
+            "Pod count is the throughput budget: per-pod load on the target is memory-independent. " +
+            "When omitted, a single tier honors manual replica changes and multiple tiers share the podReplicas budget."),
 }))
     .describe("Kubernetes deployment-level options for the Reindex From Snapshot (RFS) document backfill.");
+
+export function validateMemoryScaling(
+    ctx: z.RefinementCtx,
+    data: {
+        memoryScaling?: {growthFactor?: number, maxMemory: string},
+        resources?: {requests?: {memory?: string}, limits?: {memory?: string}},
+    }
+) {
+    if (data.memoryScaling === undefined) {
+        return;
+    }
+    const requestMemory = data.resources?.requests?.memory;
+    const limitMemory = data.resources?.limits?.memory;
+    if (requestMemory !== undefined && limitMemory !== undefined
+        && parseK8sQuantity(data.memoryScaling.maxMemory) !== parseK8sQuantity(limitMemory)
+        && parseK8sQuantity(requestMemory) !== parseK8sQuantity(limitMemory)) {
+        ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: `memoryScaling requires resources requests.memory (${requestMemory}) == limits.memory `
+                + `(${limitMemory}): heap sizing follows the limit while scheduling follows the request, so `
+                + "letting them diverge would make each tier's memory ambiguous.",
+            path: ["memoryScaling"],
+        });
+    }
+    if (requestMemory !== undefined
+        && parseK8sQuantity(data.memoryScaling.maxMemory) < parseK8sQuantity(requestMemory)) {
+        ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: `memoryScaling.maxMemory (${data.memoryScaling.maxMemory}) must be at least the starting `
+                + `size resources.requests.memory (${requestMemory}).`,
+            path: ["memoryScaling", "maxMemory"],
+        });
+    }
+}
 
 export const FAILED_DOCUMENT_STREAM_CONFIG = z.discriminatedUnion("type", [
     z.object({
@@ -2280,6 +2337,7 @@ export const USER_RFS_OPTIONS = withOtelExportOptions(z.object({
     .superRefine((data, ctx) => {
         validateMinPodReplicas(ctx, data);
         validateMaxLeaseDuration(ctx, data);
+        validateMemoryScaling(ctx, data);
         validatePipelineRawConfigConflict(ctx, data, "documentTransforms", [
             "docTransformerConfig",
             "docTransformerConfigBase64",

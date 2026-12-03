@@ -1,0 +1,25 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{=toJSON(inputs.parameters.sessionName+'-rfs')}}
+  ownerReferences:
+    - apiVersion: migrations.opensearch.org/v1alpha1
+      kind: SnapshotMigration
+      name: {{=toJSON(inputs.parameters.crdName)}}
+      uid: {{=toJSON(inputs.parameters.crdUid)}}
+      controller: false
+      blockOwnerDeletion: true
+  labels:
+    migrations.opensearch.org/component: rfs-worker
+    workflows.argoproj.io/workflow: {{=toJSON(workflow.name)}}
+    migrations.opensearch.org/source: {{=toJSON(inputs.parameters.sourceK8sLabel)}}
+    migrations.opensearch.org/target: {{=toJSON(inputs.parameters.targetK8sLabel)}}
+    migrations.opensearch.org/snapshot: {{=toJSON(inputs.parameters.snapshotK8sLabel)}}
+    migrations.opensearch.org/from-snapshot-migration: {{=toJSON(inputs.parameters.fromSnapshotMigrationK8sLabel)}}
+    migrations.opensearch.org/task: {{=toJSON(inputs.parameters.taskK8sLabel)}}
+spec:
+  minAvailable: {{=fromJSON(inputs.parameters.minPodReplicas)}}
+  selector:
+    matchLabels:
+      migrations.opensearch.org/component: rfs-worker
+      migrations.opensearch.org/migration-resource-uid: {{=toJSON(inputs.parameters.crdUid)}}

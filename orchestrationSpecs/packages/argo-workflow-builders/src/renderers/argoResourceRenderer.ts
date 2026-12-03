@@ -173,22 +173,19 @@ function isEnvironmentVariableValueSource(
 }
 
 function formatContainerEnvs(envVars: Record<string, ExpressionOrConfigMapValue<string>>) {
-    const result: any[] = [];
-    Object.entries(envVars).forEach(([key, value]) => {
-        const transformedValue = transformExpressionsDeep(value);
-        let renderedValue: unknown = transformedValue;
+    return Object.entries(envVars).map(([name, value]) => {
+        if (typeof value === "object" && value !== null && "resourceManifest" in value) {
+            return {name, value: renderResourceManifest(value.resourceManifest)};
+        }
+        const rendered = transformExpressionsDeep(value);
         if (isEnvironmentVariableValueSource(value)) {
-            const {type: _type, ...valueFrom} = transformedValue as EnvironmentVariableValueSource<string> & {
+            const {type: _type, ...valueFrom} = rendered as EnvironmentVariableValueSource<string> & {
                 type?: unknown
             };
-            renderedValue = valueFrom;
+            return {name, valueFrom};
         }
-        const v = isEnvironmentVariableValueSource(value) ?
-            {valueFrom: renderedValue} :
-            {value: renderedValue};
-        result.push({name: key, ...v});
+        return {name, value: rendered};
     });
-    return result;
 }
 
 // Argo expression placeholder that must render as an unquoted YAML scalar.
@@ -221,6 +218,10 @@ export function unwrapPlaceholdersAndStringify(obj: any): string {
     return toSafeYamlOutput(markUnquotedNodes(obj));
 }
 
+function renderResourceManifest(manifest: object): string {
+    return unwrapPlaceholdersAndStringify(transformExpressionsDeep(manifest, true));
+}
+
 function formatBody(body: GenericScope) {
     if (body) {
         if (body.steps !== undefined) {
@@ -235,7 +236,7 @@ function formatBody(body: GenericScope) {
             const {manifest, ...rest} = resource;
             return {
                 resource: {
-                    manifest: unwrapPlaceholdersAndStringify(transformExpressionsDeep(manifest, true)),
+                    manifest: renderResourceManifest(manifest),
                     ...transformExpressionsDeep(rest)
                 },
                 ...transformExpressionsDeep(restOfBody)

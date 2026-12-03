@@ -62,7 +62,17 @@ public class OpenSearchWorkCoordinator_OS_2_11 extends OpenSearchWorkCoordinator
             + "     \"" + SUCCESSOR_ITEMS_FIELD_NAME + "\": {\n"
             + "       \"type\": \"keyword\",\n"
             + "        \"norms\": false\n"
-            + "      }\n"
+            + "      },\n"
+            + "      \"" + REQUIRED_MEMORY_TIER_FIELD_NAME + "\": {\n"
+            + "        \"type\": \"long\"\n"
+            + "      },\n"
+            + "      \"" + LEASE_ACQUIRED_AT_FIELD_NAME + "\": {\n"
+            + "        \"type\": \"long\"\n"
+            + "      },\n"
+            + "      \"" + LEASE_ABANDONED_FIELD_NAME + "\": {\n"
+            + "        \"type\": \"boolean\"\n"
+            + "      },\n"
+            + COMMITTED_METRICS_MAPPING
             + "    }\n"
             + "  }\n"
             + "}\n";
