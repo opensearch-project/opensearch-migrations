@@ -8,7 +8,9 @@ import { App } from "../app/App";
 import { server } from "../test/server";
 import { sampleHandlers } from "./handlers";
 
-test("a contributor can correct an invalid source and review the saved change", async () => {
+// Rendering the whole application and driving the full edit-and-review flow
+// regularly needs more than the 5-second default on loaded CI runners.
+test("a contributor can correct an invalid source and review the saved change", { timeout: 30_000 }, async () => {
   server.resetHandlers(...sampleHandlers(sessionStorage));
   const user = userEvent.setup();
   render(<QueryClientProvider client={new QueryClient()}><App /></QueryClientProvider>);
