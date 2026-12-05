@@ -1,4 +1,5 @@
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -383,3 +384,38 @@ def test_kubernetes_follow_bounds_only_the_connection_attempt():
     follow_request = core.log_requests[-1]
     assert follow_request["follow"] is True
     assert follow_request["_request_timeout"] == STREAMING_REQUEST_TIMEOUT
+
+
+def test_stopping_a_log_stream_forgets_its_session_and_is_idempotent():
+    source = _Source()
+    service = LogStreamService(source)
+    inventory = service.list_targets("resource:captureproxies:capture", "logs:captureproxies:p2")
+    stream = service.start(inventory.targets[0].id, tail_lines=4, follow=False)
+
+    first = service.stop(stream.id)
+    assert first.state == "stopped"
+    # The session is gone, so a page read reports the stream unavailable...
+    with pytest.raises(LogUnavailable):
+        service.page(stream.id)
+    # ...while a repeated stop (double click, race with the sweep) stays calm.
+    assert service.stop(stream.id).state == "stopped"
+
+
+def test_abandoned_log_sessions_expire_after_the_grace_period():
+    source = _Source()
+    service = LogStreamService(source, session_grace=120)
+    inventory = service.list_targets("resource:captureproxies:capture", "logs:captureproxies:p2")
+    kept = service.start(inventory.targets[0].id, tail_lines=4, follow=False)
+    abandoned = service.start(inventory.targets[0].id, tail_lines=4, follow=False)
+
+    now = time.monotonic()
+    with service._lock:
+        service._sessions[abandoned.id].last_activity = now - 121
+    # Reading a page is the client activity that keeps a session alive.
+    service.page(kept.id)
+
+    service.sweep_sessions(now)
+
+    assert service.status(kept.id).state == "ended"
+    with pytest.raises(LogUnavailable):
+        service.status(abandoned.id)

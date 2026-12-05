@@ -510,6 +510,7 @@ class _Session:
     condition: threading.Condition = field(default_factory=threading.Condition)
     responses: list = field(default_factory=list)
     worker: Optional[threading.Thread] = None
+    last_activity: float = field(default_factory=time.monotonic)
 
 
 class LogStreamService:
@@ -522,14 +523,18 @@ class LogStreamService:
         max_lines: int = DEFAULT_MAX_LINES,
         max_bytes: int = DEFAULT_MAX_BYTES,
         target_ttl: float = 600,
+        session_grace: float = 120,
     ):
         self.source = source
         self.max_lines = max_lines
         self.max_bytes = max_bytes
         self.target_ttl = target_ttl
+        self.session_grace = session_grace
         self._lock = threading.Lock()
         self._targets: Dict[str, _IssuedTarget] = {}
         self._sessions: Dict[str, _Session] = {}
+        self._shutdown = threading.Event()
+        self._sweeper: Optional[threading.Thread] = None
 
     def list_targets(
         self,
@@ -640,6 +645,7 @@ class LogStreamService:
         if follow and not issued.target.supports_follow:
             raise LogUnavailable("Previous container logs cannot be followed.")
 
+        self._ensure_sweeper()
         session_id = f"log-stream-{secrets.token_urlsafe(18)}"
         session = _Session(
             id=session_id,
@@ -763,7 +769,11 @@ class LogStreamService:
             )
 
     def stop(self, stream_id: str) -> LogStreamStatus:
-        session = self._session(stream_id)
+        with self._lock:
+            session = self._sessions.pop(stream_id, None)
+        if session is None:
+            # Stopping twice, or after the grace sweep, is not an error.
+            return LogStreamStatus(id=stream_id, state="stopped", message=None)
         with session.condition:
             session.state = "stopped"
             session.stop_event.set()
@@ -773,16 +783,22 @@ class LogStreamService:
             _close_response(response)
         if session.worker and session.worker is not threading.current_thread():
             session.worker.join(timeout=2)
-        return self.status(stream_id)
+        return LogStreamStatus(
+            id=session.id,
+            state=session.state,
+            message=session.message,
+        )
 
     def shutdown(self) -> None:
+        self._shutdown.set()
+        with self._lock:
+            sweeper = self._sweeper
+        if sweeper is not None:
+            sweeper.join(timeout=5)
         with self._lock:
             stream_ids = tuple(self._sessions)
         for stream_id in stream_ids:
-            try:
-                self.stop(stream_id)
-            except LogUnavailable:
-                pass
+            self.stop(stream_id)
 
     def _run_follow(self, session: _Session) -> None:
         try:
@@ -843,7 +859,43 @@ class LogStreamService:
             session = self._sessions.get(stream_id)
         if session is None:
             raise LogUnavailable("The log stream is unavailable.")
+        session.last_activity = time.monotonic()
         return session
+
+    def _expired_session_ids(self, now: float) -> Tuple[str, ...]:
+        with self._lock:
+            return tuple(
+                stream_id
+                for stream_id, session in self._sessions.items()
+                if session.last_activity + self.session_grace < now
+            )
+
+    def sweep_sessions(self, now: Optional[float] = None) -> None:
+        """Stop and forget sessions no client has touched within the grace period.
+
+        A closed tab never calls stop, so its follow thread would otherwise
+        stream into a buffer nobody reads for the life of the server. A live
+        tab keeps its session fresh through the event waits and page reads it
+        performs.
+        """
+        for stream_id in self._expired_session_ids(now or time.monotonic()):
+            self.stop(stream_id)
+
+    def _run_sweeper(self) -> None:
+        interval = max(1.0, min(self.session_grace / 4, 30.0))
+        while not self._shutdown.wait(interval):
+            self.sweep_sessions()
+
+    def _ensure_sweeper(self) -> None:
+        with self._lock:
+            if self._sweeper is not None or self._shutdown.is_set():
+                return
+            self._sweeper = threading.Thread(
+                target=self._run_sweeper,
+                name="log-session-sweeper",
+                daemon=True,
+            )
+            self._sweeper.start()
 
     def _prune_targets(self, now: float) -> None:
         expired = [
