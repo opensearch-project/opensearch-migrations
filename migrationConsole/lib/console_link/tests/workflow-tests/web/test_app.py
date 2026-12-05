@@ -2236,3 +2236,38 @@ def test_external_routes_without_a_resource_service_are_unavailable(tmp_path):
     assert response.json()["detail"] == (
         "External resource access is not configured"
     )
+
+
+@pytest.mark.parametrize("path", [
+    "/",
+    "/runtime-dashboard",
+    "/assets/app.js",
+    "/api/docs",
+    "/api/v1/system/health",
+])
+def test_every_response_forbids_framing(tmp_path, path):
+    app = create_app(
+        static_dir=_static_bundle(tmp_path),
+        coordinator=_Coordinator(Observation(snapshot=_snapshot())),
+    )
+
+    with TestClient(app) as client:
+        response = client.get(path)
+
+    assert response.status_code == 200
+    assert response.headers["Content-Security-Policy"] == "frame-ancestors 'none'"
+    assert response.headers["X-Frame-Options"] == "DENY"
+
+
+def test_event_stream_responses_forbid_framing(tmp_path):
+    app = create_app(
+        static_dir=_static_bundle(tmp_path),
+        coordinator=_Coordinator(Observation(snapshot=_snapshot())),
+    )
+
+    with TestClient(app) as client, client.stream(
+        "GET", "/api/v1/manage/events",
+    ) as response:
+        assert response.status_code == 200
+        assert response.headers["Content-Security-Policy"] == "frame-ancestors 'none'"
+        assert response.headers["X-Frame-Options"] == "DENY"

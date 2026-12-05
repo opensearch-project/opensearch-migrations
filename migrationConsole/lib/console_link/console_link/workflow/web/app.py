@@ -94,6 +94,7 @@ from .contracts import (
     StartConnectivityChecksRequestV1,
 )
 from .host_guard import LOOPBACK_HOSTS, LoopbackHostMiddleware
+from .frame_guard import FrameGuardMiddleware
 
 
 DEFAULT_STATIC_DIR = Path(__file__).with_name("static")
@@ -223,6 +224,7 @@ def create_app(
         LoopbackHostMiddleware,
         allowed_hosts=resolved_settings.allowed_hosts,
     )
+    app.add_middleware(FrameGuardMiddleware)
     for timeout_type in TIMEOUT_EXCEPTION_TYPES:
         app.add_exception_handler(timeout_type, _timeout_response)
     app.add_exception_handler(
