@@ -252,6 +252,7 @@ defaultBucketConfiguration:
   useLocalStack: true
   endpoint: localstack
   serviceAccountName: "migrations-service-account"
+  # renovate: depName=mirror.gcr.io/amazon/aws-cli
   bucketOperationImage: "amazon/aws-cli:2.25.11"
   bucketOperationImagePullPolicy: "IfNotPresent"
 
@@ -335,6 +336,7 @@ extraOtelConfiguration:
       - xray
 
 # Shared OTEL collector image used by the metrics and trace collectors.
+# renovate: depName=public.ecr.aws/aws-observability/aws-otel-collector
 otelCollectorImage: "public.ecr.aws/aws-observability/aws-otel-collector:v0.49.0"
 
 # For OTEL Operator
@@ -347,6 +349,8 @@ metrics:
     # Disable to keep Prometheus/Grafana metrics while suppressing CloudWatch
     # metric export and ACK-managed dashboards.
     enabled: true
+    # Show AWS/ES domain metrics alongside the target feedback reported by RFS.
+    showManagedTargetDomain: true
   metricsCollectorEndpoint: "http://otel-collector:4317"
   env: []
   collectorResources:
@@ -364,6 +368,10 @@ metrics:
         protocols:
           grpc:
             endpoint: 0.0.0.0:4317
+          # OTLP/JSON over HTTP for emitters without a gRPC stack (the python fleet monitor
+          # posts its per-sweep gauges here with plain requests).
+          http:
+            endpoint: 0.0.0.0:4318
       prometheus:
         config:
           scrape_configs:
@@ -515,7 +523,9 @@ awsPrivateCA:
 charts:
 
   cert-manager:
-    version: 1.17.4
+    # The chart publishes v-prefixed versions; the exact form matters for OCI
+    # mirrors (private ECR), which pull charts by tag.
+    version: v1.17.4
     repository: https://charts.jetstack.io
     values:
       crds:
@@ -578,7 +588,8 @@ charts:
           limits:   { cpu: 100m, memory: 128Mi }
 
   aws-privateca-issuer:
-    version: "1.4.1"
+    # v-prefixed to match the published chart version; see cert-manager note.
+    version: "v1.4.1"
     repository: "https://cert-manager.github.io/aws-privateca-issuer"
     dependsOn: cert-manager
     values:
@@ -620,6 +631,7 @@ charts:
           enabled: false # default
         collectorImage:
           repository: "public.ecr.aws/aws-observability/aws-otel-collector"
+          # renovate: depName=public.ecr.aws/aws-observability/aws-otel-collector
           tag: "v0.49.0"
 
 
@@ -751,8 +763,9 @@ charts:
     version: "0.58.3"
     repository: "https://fluent.github.io/helm-charts"
     values:
-      # Chart 0.58.3 defaults to 5.1.3; 5.2.0 has newer Debian security fixes. Keep in sync with the ECR manifest.
+      # Chart 0.58.3 defaults to 5.1.3; 5.2.0 has newer Debian security fixes.
       image:
+        # renovate: depName=cr.fluentbit.io/fluent/fluent-bit
         tag: "5.2.0"
       resources:
         requests: { cpu: 50m, memory: 32Mi }
@@ -972,6 +985,7 @@ charts:
           limits:   { cpu: 100m, memory: 32Mi }
       grafana:
         image:
+          # renovate: depName=mirror.gcr.io/grafana/grafana
           tag: "13.3.2-distroless"
         # Grafana 13 uses ~290Mi; a 256Mi limit OOM-kills it at startup.
         resources:
@@ -983,6 +997,7 @@ charts:
           image:
             # 1.30.11 never loads a dashboard: after loading the in-cluster config, its watches call
             # localhost:80. 2.14.1 loads them (checked on kind and EKS).
+            # renovate: depName=quay.io/kiwigrid/k8s-sidecar
             tag: 2.14.3
           dashboards:
             resources:
@@ -1035,6 +1050,7 @@ charts:
     values:
       image:
         repository: "localstack/localstack"
+        # renovate: depName=mirror.gcr.io/localstack/localstack
         tag: "4.3.0"
 
   grafana:
@@ -1042,6 +1058,7 @@ charts:
     repository: "https://grafana-community.github.io/helm-charts"
     values:
       image:
+        # renovate: depName=mirror.gcr.io/grafana/grafana
         tag: "13.3.2-distroless"
       testFramework:
         enabled: false  # never run by the installer; its bats image is not mirrored

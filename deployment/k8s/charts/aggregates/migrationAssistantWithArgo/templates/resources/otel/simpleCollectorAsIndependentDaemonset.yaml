@@ -12,6 +12,8 @@ spec:
       app: otel-collector
   template:
     metadata:
+      annotations:
+        checksum/config: {{ tpl .Values.metrics.collectorConfig . | sha256sum }}
       labels:
         app: otel-collector
     spec:
@@ -97,7 +99,23 @@ spec:
     - name: prometheus
       port: 8889
       targetPort: prometheus
-{{- if .Values.metrics.serviceMonitor.enabled }}
+---
+# Tier workers export cumulative counters. Keep each pod on a single delta converter for its
+# lifetime. During a collector restart the gRPC exporter reconnects on the same node.
+apiVersion: v1
+kind: Service
+metadata:
+  name: otel-collector-local
+  namespace: {{ .Release.Namespace }}
+spec:
+  internalTrafficPolicy: Local
+  selector:
+    app: otel-collector
+  ports:
+    - name: otlp-grpc
+      port: 4317
+      targetPort: otlp-grpc
+{{- if and .Values.metrics.serviceMonitor.enabled (or (get .Values.conditionalPackageInstalls "kube-prometheus-stack") (.Capabilities.APIVersions.Has "monitoring.coreos.com/v1/ServiceMonitor")) }}
 ---
 # ServiceMonitor CRD comes from kube-prometheus-stack, which is installed by the
 # pre-install chart installer job. Helm caches API discovery before running hooks,

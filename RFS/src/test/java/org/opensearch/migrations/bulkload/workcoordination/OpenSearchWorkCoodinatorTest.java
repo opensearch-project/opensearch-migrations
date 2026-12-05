@@ -109,6 +109,23 @@ class OpenSearchWorkCoodinatorTest {
     }
 
     @ParameterizedTest
+    @MethodSource("provideTestedVersions")
+    public void testCommittedMetricsFieldsTheConsoleSearchesAreMappedExplicitly(Version version) throws Exception {
+        var factory = new WorkCoordinatorFactory(version);
+        try (var workCoordinator = factory.get(new MockHttpClient(null), 2, "testWorker")) {
+            var committedMetrics = new ObjectMapper().readTree(workCoordinator.getCoordinationIndexSettingsBody())
+                .findValue(OpenSearchWorkCoordinator.COMMITTED_METRICS_FIELD_NAME).path("properties");
+            var failures = committedMetrics.path("metrics").path("properties").path("failures").path("properties");
+            Assertions.assertEquals(
+                List.of("keyword", "integer", "long", "long"),
+                List.of(committedMetrics.path(OpenSearchWorkCoordinator.INDEX_NAME_FIELD_NAME).path("type").asText(),
+                    committedMetrics.path("shardNumber").path("type").asText(),
+                    failures.path("nonRetryable").path("type").asText(),
+                    failures.path("retryableExhausted").path("type").asText()));
+        }
+    }
+
+    @ParameterizedTest
     @MethodSource("provideGetResultTestArgs")
     public void testWhenGetResult(Version version, DocumentModificationResult expectedResult, String responsePayload) throws Exception {
         var factory = new WorkCoordinatorFactory(version);

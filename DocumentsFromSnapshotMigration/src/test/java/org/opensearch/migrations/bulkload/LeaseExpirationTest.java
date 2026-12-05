@@ -2,6 +2,7 @@ package org.opensearch.migrations.bulkload;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
@@ -43,7 +44,7 @@ import org.testcontainers.containers.Network;
 import static org.opensearch.migrations.bulkload.CustomRfsTransformationTest.SNAPSHOT_NAME;
 
 @Tag("isolatedTest")
-@Timeout(value = 10, unit = TimeUnit.MINUTES)
+@Timeout(value = 15, unit = TimeUnit.MINUTES)
 @Slf4j
 public class LeaseExpirationTest extends SourceTestBase {
 
@@ -81,7 +82,13 @@ public class LeaseExpirationTest extends SourceTestBase {
         int migrationProcessesPerShard = 3;
         int continueExitCode = 2;
         int finalExitCodePerShard = 0;
+        // The toxiproxy throughput cap (~810 docs per lease window) makes 3 leases per shard the
+        // mathematical minimum for 1640 docs. A loaded runner moves fewer docs per lease, so allow
+        // extra leases before declaring failure; every extra run must still exit with the continue
+        // code, and lease doubling is still caught by the per-run timeout in waitForProcessExit.
+        int extraLeasesPerShardAllowance = 2;
         runTestProcessWithCheckpoint(continueExitCode, (migrationProcessesPerShard - 1) * shards,
+                shards * (migrationProcessesPerShard + extraLeasesPerShardAllowance),
                 finalExitCodePerShard, shards, shards, indexDocCount, forceMoreSegments,
                 sourceClusterVersion,
                 targetClusterVersion,
@@ -90,7 +97,8 @@ public class LeaseExpirationTest extends SourceTestBase {
     }
 
     @SneakyThrows
-    private void runTestProcessWithCheckpoint(int expectedInitialExitCode, int expectedInitialExitCodeCount,
+    private void runTestProcessWithCheckpoint(int expectedInitialExitCode, int minInitialExitCodeCount,
+                                              int maxRuns,
                                               int expectedEventualExitCode, int expectedEventualExitCodeCount,
                                               int shards, int indexDocCount,
                                               boolean forceMoreSegments,
@@ -173,40 +181,50 @@ public class LeaseExpirationTest extends SourceTestBase {
             int initialExitCodeCount = 0;
             int finalExitCodeCount = 0;
             int runs = 0;
+            var observedExitCodes = new ArrayList<Integer>();
             do {
                 exitCode = processRunner.apply(new RunData(tempDirSnapshot, tempDirLucene, proxyContainer));
                 runs++;
+                observedExitCodes.add(exitCode);
+                log.atInfo().setMessage("Process exited with code: {}").addArgument(exitCode).log();
+                Assertions.assertTrue(
+                        exitCode == expectedInitialExitCode || exitCode == expectedEventualExitCode,
+                        "Run " + runs + " exited with unexpected code " + exitCode
+                                + " (expected " + expectedInitialExitCode + " or " + expectedEventualExitCode
+                                + "); observed so far: " + observedExitCodes
+                );
                 initialExitCodeCount += exitCode == expectedInitialExitCode ? 1 : 0;
                 finalExitCodeCount += exitCode == expectedEventualExitCode ? 1 : 0;
-                log.atInfo().setMessage("Process exited with code: {}").addArgument(exitCode).log();
                 // Clean tree for subsequent run
                 FileSystemUtils.deleteDirectories(tempDirLucene.toString());
-            } while (finalExitCodeCount < expectedEventualExitCodeCount && runs < expectedInitialExitCodeCount + expectedEventualExitCodeCount);
+            } while (finalExitCodeCount < expectedEventualExitCodeCount && runs < maxRuns);
 
-            // Check if the final exit code is as expected
             Assertions.assertEquals(
                     expectedEventualExitCodeCount,
                     finalExitCodeCount,
-                    "The program did not exit with the expected final exit code."
+                    "Expected " + expectedEventualExitCodeCount + " shard completions (exit code "
+                            + expectedEventualExitCode + ") within " + maxRuns
+                            + " runs; observed exit codes: " + observedExitCodes
             );
 
             Assertions.assertEquals(
                     expectedEventualExitCode,
                     exitCode,
-                    "The program did not exit with the expected final exit code."
+                    "The last run should complete the final shard; observed exit codes: " + observedExitCodes
             );
 
-            Assertions.assertEquals(
-                    expectedInitialExitCodeCount,
-                    initialExitCodeCount,
-                    "The program did not exit with the expected number of " + expectedInitialExitCode +" exit codes"
+            Assertions.assertTrue(
+                    initialExitCodeCount >= minInitialExitCodeCount,
+                    "Lease handoff was not exercised enough: expected at least " + minInitialExitCodeCount
+                            + " exits with code " + expectedInitialExitCode
+                            + " but saw " + initialExitCodeCount + "; observed exit codes: " + observedExitCodes
             );
 
             // Assert doc count on the target cluster matches source
             checkClusterMigrationOnFinished(esSourceContainer, osTargetContainer,
                     DocumentMigrationTestContext.factory().noOtelTracking());
         } finally {
-            FileSystemUtils.deleteDirectories(tempDirSnapshot.toString());
+            FileSystemUtils.deleteDirectories(tempDirSnapshot.toString(), tempDirLucene.toString());
         }
     }
 

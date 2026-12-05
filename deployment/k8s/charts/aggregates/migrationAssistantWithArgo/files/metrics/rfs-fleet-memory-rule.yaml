@@ -1,0 +1,42 @@
+{{- $stack := index .Values.charts "kube-prometheus-stack" -}}
+{{- $monitorNamespace := $stack.namespace | default .Release.Namespace -}}
+{{- $ksm := printf `job="kube-state-metrics",namespace="%s"` $monitorNamespace -}}
+{{- $workers := printf `job="kube-state-metrics",namespace="%s",container="bulk-loader"` .Release.Namespace -}}
+{{- $memory := printf `container_memory_working_set_bytes{job="otel-collector",exported_job="cadvisor",namespace="%s",container="bulk-loader",image!=""}` .Release.Namespace -}}
+groups:
+  - name: rfs-fleet-memory
+    interval: 15s
+    rules:
+      - record: rfs_running_bulk_loader
+        expr: |
+          max by (namespace, pod, uid) (
+            (kube_pod_container_status_running{ {{ $workers }} } == 1)
+            and on (instance, job) (up{ {{ $ksm }} } == 1)
+          )
+      # Only a successful Kubernetes inventory can establish that the fleet is idle.
+      - record: rfs_fleet_idle_zero
+        labels:
+          namespace: {{ .Release.Namespace | quote }}
+        expr: |
+          (0 * max(up{ {{ $ksm }} } == 1)) unless on () rfs_running_bulk_loader{namespace="{{ .Release.Namespace }}"}
+      - record: rfs_fleet_memory_limit_gib
+        expr: |
+          sum by (namespace) (
+            max by (namespace, pod, uid) (kube_pod_container_resource_limits{ {{ $workers }},resource="memory",unit="byte" })
+            and on (namespace, pod, uid) rfs_running_bulk_loader{namespace="{{ .Release.Namespace }}"}
+          ) / 1073741824 or rfs_fleet_idle_zero{namespace="{{ .Release.Namespace }}"}
+      # Join the runtime container ID before summing. A fresh sample from the previous JVM's
+      # container can still be present after a container restart under the same pod name.
+      - record: rfs_fleet_memory_measured_gib
+        expr: |
+          sum by (namespace) (
+            max by (namespace, pod) (
+              ({{ $memory }} and (timestamp({{ $memory }}) > time() - 60))
+              and on (namespace, pod, name)
+              label_replace(
+                kube_pod_container_info{ {{ $workers }},container_id!="" }
+                and on (namespace, pod, uid) rfs_running_bulk_loader{namespace="{{ .Release.Namespace }}"},
+                "name", "$1", "container_id", "[^:]+://(.+)"
+              )
+            )
+          ) / 1073741824 or rfs_fleet_idle_zero{namespace="{{ .Release.Namespace }}"}

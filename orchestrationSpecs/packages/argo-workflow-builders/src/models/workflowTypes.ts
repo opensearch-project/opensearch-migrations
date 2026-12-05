@@ -59,7 +59,8 @@ export type ExpressionOrConfigMapValue<T extends PlainObject> =
         secretKeyRef?: never;
         type?: never;
     }
-    | EnvironmentVariableValueSource<T>;
+    | EnvironmentVariableValueSource<T>
+    | (T extends string ? {resourceManifest: object} : never);
 
 export type LowercaseOnly<S extends string> =
     S extends Lowercase<S> ? S : never;

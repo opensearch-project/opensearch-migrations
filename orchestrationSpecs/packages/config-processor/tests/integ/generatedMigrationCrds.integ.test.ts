@@ -427,7 +427,7 @@ describe("generated migration CRDs live compatibility", () => {
         await execOrThrow(container, patchSpec({documentBackfillMaxConnections: 20}), "raise maxConnections with approval");
     });
 
-    test("override annotations for the current run override field rules but not lifecycle guards", async () => {
+    test("current-run overrides respect lifecycle and memory scaling invariants", async () => {
         const namespace = "change-restriction-override";
         await installGeneratedMigrationPolicies(container, namespace);
 
@@ -456,6 +456,15 @@ describe("generated migration CRDs live compatibility", () => {
             documentBackfillAllowLooseVersionMatching: true,
             documentBackfillMaxShardSizeBytes: 100,
         }, "Pending");
+
+        const fixed = await create("SnapshotMigration", "fixed", {
+            documentBackfillMemoryScalingTierTable: ["4Gi"],
+        }, "Paused");
+        await execOrThrow(container, patchSpec(fixed, {
+            documentBackfillMemoryScalingTierTable: ["4096Mi", "8Gi"]}), "enable larger workers");
+        await annotate(fixed, allFieldsKey, "7");
+        expect(await execExpectFailure(container, patchSpec(fixed, {documentBackfillMemoryScalingTierTable: ["8000Mi"]}),
+            "lower the ceiling")).toContain("memory ceiling cannot decrease");
 
         // Impossible field: denied without an annotation, and with one for an earlier run.
         expect(await execExpectFailure(container, patchSpec(migration, {documentBackfillIndexAllowlist: ["a", "b"]}),

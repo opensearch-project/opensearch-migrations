@@ -2418,6 +2418,11 @@ exports[`test schemas matches expected argo schema matches expected 1`] = `
                       ],
                       "description": "Kubernetes resource limits and requests for the RFS container. Partial overrides are deep-merged with the built-in defaults. By default, limits equal requests, giving the pod 'Guaranteed' QoS (least likely to be evicted). Setting requests lower than limits results in 'Burstable' QoS. Ephemeral storage is auto-calculated from maxShardSizeBytes if not specified."
                     },
+                    "maxTotalPods": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "description": "Fleet-wide cap on RFS worker pods ACROSS ALL memory tiers (a maximum, not a constant). Pod count is the throughput budget: per-pod load on the target is memory-independent. When omitted, a single tier honors manual replica changes and multiple tiers share the podReplicas budget."
+                    },
                     "indexAllowlist": {
                       "type": "array",
                       "items": {
@@ -2550,6 +2555,17 @@ exports[`test schemas matches expected argo schema matches expected 1`] = `
                     "positionGapStopword": {
                       "type": "string",
                       "default": "a"
+                    },
+                    "memoryScalingTierTable": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "pattern": "^[0-9]+(([EPTGM])i?|Ki|k)$",
+                        "description": "Memory quantity in Kubernetes resource format with binary or decimal units (e.g. '512Mi', '2Gi', '4G')."
+                      },
+                      "description": "Worker memory tiers in order. The final quantity is the ceiling and cannot decrease.",
+                      "changeRestriction": "impossible",
+                      "invariant": "nonDecreasingMemoryCeiling"
                     },
                     "failedDocumentStreamS3Prefix": {
                       "type": "string",
@@ -5060,7 +5076,7 @@ exports[`test schemas matches expected argo user matches expected 1`] = `
                         "type": "integer",
                         "minimum": 0,
                         "default": 1,
-                        "description": "Number of RFS worker pod replicas. Each replica independently acquires and processes snapshot shards in parallel — throughput scales linearly up to the total number of source shards."
+                        "description": "Initial number of RFS workers. After shard setup, the monitor trims surplus replicas as the remaining work declines. An explicit maxTotalPods overrides this initial size."
                       },
                       "minPodReplicas": {
                         "type": "integer",
@@ -5205,6 +5221,31 @@ exports[`test schemas matches expected argo user matches expected 1`] = `
                           "requests"
                         ],
                         "description": "Kubernetes resource limits and requests for the RFS container. Partial overrides are deep-merged with the built-in defaults. By default, limits equal requests, giving the pod 'Guaranteed' QoS (least likely to be evicted). Setting requests lower than limits results in 'Burstable' QoS. Ephemeral storage is auto-calculated from maxShardSizeBytes if not specified."
+                      },
+                      "memoryScaling": {
+                        "type": "object",
+                        "properties": {
+                          "growthFactor": {
+                            "type": "number",
+                            "minimum": 2,
+                            "default": 2,
+                            "description": "[Expert] Multiplier between consecutive memory tiers (minimum and default 2). Tier n's memory is resources.requests.memory × growthFactor^n, with the last tier clamped to exactly maxMemory."
+                          },
+                          "maxMemory": {
+                            "type": "string",
+                            "pattern": "^[0-9]+(([EPTGM])i?|Ki|k)$",
+                            "description": "Upper bound on per-worker memory. Shards that OOM are retried on fleets with geometrically more memory up to this value. If a shard still cannot fit here, the backfill pauses after runnable shards finish. Raise maxMemory with workflow configure edit, then run workflow submit. Must be at least resources.requests.memory."
+                          }
+                        },
+                        "required": [
+                          "maxMemory"
+                        ],
+                        "description": "Memory-tier scaling for shards that out-size the worker fleet: a worker killed by an out-of-memory condition has its shard escalated and re-run on a fleet with more memory, growing geometrically from resources.requests.memory by growthFactor up to maxMemory. Omitting this block or setting maxMemory to the worker limit uses a single tier. Raise the ceiling with workflow configure edit and workflow submit. The ceiling cannot decrease. Multiple tiers require equal memory requests and limits."
+                      },
+                      "maxTotalPods": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Fleet-wide cap on RFS worker pods ACROSS ALL memory tiers (a maximum, not a constant). Pod count is the throughput budget: per-pod load on the target is memory-independent. When omitted, a single tier honors manual replica changes and multiple tiers share the podReplicas budget."
                       },
                       "indexAllowlist": {
                         "type": "array",

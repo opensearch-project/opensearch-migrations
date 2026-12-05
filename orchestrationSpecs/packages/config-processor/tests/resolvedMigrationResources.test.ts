@@ -104,6 +104,19 @@ async function transformAndResolve(config: z.infer<typeof OVERALL_MIGRATION_CONF
 }
 
 describe("resolved migration resources", () => {
+    it.each([
+        [{}, "http://otel-collector-local:4317"],
+        [{otelMetricsCollectorEndpoint: "http://custom:4317"}, "http://custom:4317"],
+        [{otelMetricsExportEnabled: false}, ""],
+    ] as const)("routes tiered worker metrics with options %j", async (options, expected) => {
+        const config = sampleConfig();
+        Object.assign(config.snapshotMigrationConfigs![0].perSnapshotConfig.snap1[0].documentBackfillConfig!,
+            {memoryScaling: {maxMemory: "32Gi"}}, options);
+        const {singleResource} = await transformAndResolve(config);
+        expect(singleResource("SnapshotMigration").parameters.documentBackfillOtelMetricsCollectorEndpoint)
+            .toBe(expected);
+    });
+
     it("extracts resolved resource parameters from transformed workflow config", async () => {
         const workflowConfig = await new MigrationConfigTransformer().processFromObject(sampleConfig());
         const resolvedMigrationResources = buildResolvedMigrationResources(workflowConfig, "workflow-a");
@@ -522,5 +535,49 @@ describe("resolved migration resources", () => {
                 changeRestriction: "gated",
             }),
         ]));
+    });
+});
+
+describe("memory tier transitions on a running SnapshotMigration", () => {
+    const migration = (tiers: string[]) => ({kind: "SnapshotMigration", name: "active",
+        parameters: {documentBackfillMemoryScalingTierTable: tiers}});
+
+    it("resolves an omitted block and an explicit base ceiling to the same workflow config", async () => {
+        const config = sampleConfig();
+        const backfill = config.snapshotMigrationConfigs![0].perSnapshotConfig.snap1[0].documentBackfillConfig!;
+        Object.assign(backfill, {resources: {requests: {memory: "2Gi"}, limits: {memory: "4Gi"}}});
+        const before = await transformAndResolve(config);
+        Object.assign(backfill, {memoryScaling: {maxMemory: "4096Mi"}});
+        const after = await transformAndResolve(config);
+        expect(after.workflowConfig.snapshotMigrations).toEqual(before.workflowConfig.snapshotMigrations);
+    });
+
+    it("retains the workload identity when enabling tiers through the user configuration", async () => {
+        const config = sampleConfig();
+        const before = await transformAndResolve(config);
+        Object.assign(config.snapshotMigrationConfigs![0].perSnapshotConfig.snap1[0].documentBackfillConfig!,
+            {memoryScaling: {maxMemory: "32Gi"}});
+        const after = await transformAndResolve(config);
+        const original = before.workflowConfig.snapshotMigrations[0];
+        const updated = after.workflowConfig.snapshotMigrations[0];
+        expect(updated.workloadIdentityChecksum).toBe(original.workloadIdentityChecksum);
+        expect(updated.configChecksum).not.toBe(original.configChecksum);
+        expect(dryRunResourcePolicy(before.singleResource("SnapshotMigration"),
+            after.singleResource("SnapshotMigration")).allowed).toBe(true);
+    });
+
+    it("allows an equivalent ceiling or a higher tier", () => {
+        const fixed = migration(["4Gi"]);
+        const equivalent = migration(["4096Mi"]);
+        const expanded = migration(["4Gi", "6Gi"]);
+        expect(dryRunResourcePolicy(fixed, equivalent).allowed).toBe(true);
+        expect(dryRunResourcePolicy(equivalent, expanded).allowed).toBe(true);
+    });
+
+    it("rejects lowering or removing the ceiling even with approval", () => {
+        const active = migration(["4Gi", "8Gi"]);
+        for (const next of [migration(["4Gi", "8000Mi"]), migration([])]) {
+            expect(dryRunResourcePolicy(active, next, {approved: true}).allowed).toBe(false);
+        }
     });
 });

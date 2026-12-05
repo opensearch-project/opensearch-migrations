@@ -7,6 +7,7 @@ import {
     KAFKA_CLUSTER_CREATION_CONFIG,
     KAFKA_CLUSTERS_MAP,
     NORMALIZED_COMPLETE_SNAPSHOT_CONFIG,
+    MEMORY_QUANTITY,
     OPTIONAL_HTTP_ENDPOINT_PATTERN,
     OTEL_EXPORT_CONTROL_FIELD_MASK,
     REPO_CONFIG,
@@ -263,8 +264,12 @@ export const ARGO_RFS_OPTIONS = makeOptionalDefaultedFieldsRequired(
     dropRefinements(USER_RFS_OPTIONS.in).omit({
         documentTransforms: true,
         failedDocumentStream: true,
+        memoryScaling: true,
         ...OTEL_EXPORT_CONTROL_FIELD_MASK,
     }).extend({
+        memoryScalingTierTable: z.array(MEMORY_QUANTITY).optional()
+            .describe("Worker memory tiers in order. The final quantity is the ceiling and cannot decrease.")
+            .meta({changeRestriction: "impossible", invariant: "nonDecreasingMemoryCeiling"}),
         // The user-facing failedDocumentStream union is lowered to the flat arguments consumed by RFS.
         failedDocumentStreamS3Prefix: z.string().default("rfs-failed-document-stream/").optional()
             .describe("Resolved S3 key prefix passed to RFS."),
@@ -303,6 +308,10 @@ export const ARGO_RFS_WORKFLOW_OPTION_KEYS = [
     "resources",
     "fileSourceVolumes",
     "fileSourceVolumeMounts",
+    // Memory-tier scaling is fleet policy, consumed by the workflow/monitor — the RFS process
+    // only ever receives its single opaque tier via RFS_WORKER_MEMORY_TIER.
+    "maxTotalPods",
+    "memoryScalingTierTable",
 ] as const satisfies readonly (keyof z.infer<typeof ARGO_RFS_OPTIONS>)[];
 
 // Fields config lowering adds on top of the user-facing proxy schema, named as a
