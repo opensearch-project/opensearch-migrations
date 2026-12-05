@@ -134,7 +134,11 @@ COPY lib /root/lib
 COPY cluster_tools /root/cluster_tools
 RUN rm -rf /root/cluster_tools/.venv
 COPY Pipfile Pipfile.lock /root/
-RUN pipenv install --deploy
+ENV PIP_DEFAULT_TIMEOUT=120
+ENV PIP_RETRIES=20
+RUN --mount=type=cache,target=/root/.cache/pip \
+    --mount=type=cache,target=/root/.cache/pipenv \
+    pipenv install --deploy && python -m pip check && python -c "import console_link.workflow.web.app"
 
 RUN mkdir -p /usr/share/bash-completion/completions && \
     _CONSOLE_COMPLETE=bash_source console > /usr/share/bash-completion/completions/console && \

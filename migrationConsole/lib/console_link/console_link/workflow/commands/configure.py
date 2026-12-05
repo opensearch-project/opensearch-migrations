@@ -291,8 +291,8 @@ def _show_managed_secret_names(ctx):
 
 def _missing_config_secret_names(ctx, result=None):
     names = _configured_secret_names(ctx, result)
-    existing = _credentials_secret_store(ctx).secrets_exist(names)
-    return [name for name in names if not existing.get(name)]
+    secret_store = _credentials_secret_store(ctx)
+    return [name for name in names if not secret_store.secret_resource_exists(name)]
 
 
 def _missing_azure_secret_names(ctx, result):
