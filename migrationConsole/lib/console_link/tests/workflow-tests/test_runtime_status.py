@@ -6,6 +6,7 @@ from kubernetes.client.exceptions import ApiException
 import pytest
 
 from console_link.workflow.application.runtime_status import (
+    BoundedConsoleRunner,
     ConsoleCommandResult,
     RuntimeStatusConsumerOffsets,
     RuntimeStatusMetrics,
@@ -450,3 +451,15 @@ def test_concurrent_kafka_requests_share_one_bounded_check():
 
     assert first_result == second_result
     assert len(console.calls) == 2
+
+
+def test_bounded_console_runner_stops_a_command_that_exceeds_its_timeout():
+    runner = BoundedConsoleRunner(
+        executable="/bin/sh",
+        timeout_seconds=1,
+    )
+
+    result = runner.run(["-c", "sleep 30"])
+
+    assert result.success is False
+    assert result.error == "Status command timed out after 1 seconds."

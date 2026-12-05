@@ -5,9 +5,6 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
-import os
-import signal
-import subprocess
 import threading
 import time
 from typing import Any, Callable, Dict, Mapping, Optional, Sequence, Tuple, Union
@@ -15,6 +12,7 @@ from typing import Any, Callable, Dict, Mapping, Optional, Sequence, Tuple, Unio
 from kubernetes.client.rest import ApiException
 
 from console_link.models.kafka import parse_consumer_group_describe
+from console_link.workflow.services.script_runner import CommandTimeout, _run_process
 
 
 CRD_GROUP = "migrations.opensearch.org"
@@ -146,37 +144,23 @@ class BoundedConsoleRunner:
         self.max_characters = max_characters
 
     def run(self, args: Sequence[str]) -> ConsoleCommandResult:
-        process = subprocess.Popen(
-            [self.executable, *args],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            env=self.env,
-            start_new_session=True,
-        )
         try:
-            stdout, stderr = process.communicate(
-                timeout=self.timeout_seconds,
+            completed = _run_process(
+                [self.executable, *args],
+                timeout_seconds=self.timeout_seconds,
+                label="Status command",
+                env=self.env,
             )
-        except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGTERM)
-            try:
-                stdout, stderr = process.communicate(timeout=2)
-            except subprocess.TimeoutExpired:
-                os.killpg(process.pid, signal.SIGKILL)
-                stdout, stderr = process.communicate()
+        except CommandTimeout as error:
             return ConsoleCommandResult(
                 success=False,
-                output=_bounded_text(stdout, self.max_characters),
-                error=(
-                    "Status command timed out after "
-                    f"{self.timeout_seconds} seconds."
-                ),
+                output="",
+                error=f"{error}.",
             )
         return ConsoleCommandResult(
-            success=process.returncode == 0,
-            output=_bounded_text(stdout, self.max_characters),
-            error=_bounded_text(stderr, self.max_characters) or None,
+            success=completed.returncode == 0,
+            output=_bounded_text(completed.stdout, self.max_characters),
+            error=_bounded_text(completed.stderr, self.max_characters) or None,
         )
 
 
