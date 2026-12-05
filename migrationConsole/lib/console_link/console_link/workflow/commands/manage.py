@@ -9,7 +9,6 @@ import sys
 import tempfile
 
 from kubernetes import client
-from textual_serve.server import Server
 
 # Internal imports
 from .autocomplete_workflows import DEFAULT_WORKFLOW_NAME, get_workflow_completions
@@ -108,42 +107,6 @@ def _quoted_command(args):
     return " ".join(shlex.quote(str(arg)) for arg in args)
 
 
-def _build_manage_app_command(workflow_name, argo_server, namespace, insecure, token, resource_view):
-    """Build the command textual-serve launches for each browser session."""
-    args = [
-        sys.executable,
-        "-m",
-        "console_link.workflow.cli",
-        "manage",
-        "--workflow-name",
-        workflow_name,
-        "--namespace",
-        namespace,
-    ]
-    if argo_server:
-        args.extend(["--argo-server", argo_server])
-    if insecure:
-        args.append("--insecure")
-    if token:
-        args.extend(["--token", token])
-    args.append("--resource-view" if resource_view else "--step-view")
-    return _quoted_command(args)
-
-
-def _serve_manage_app(workflow_name, argo_server, namespace, insecure, token,
-                      resource_view, serve_host, serve_port, serve_public_url, serve_debug):
-    public_url = serve_public_url or f"http://localhost:{serve_port}"
-    app_command = _build_manage_app_command(workflow_name, argo_server, namespace, insecure, token, resource_view)
-    server = Server(app_command,
-                    host=serve_host,
-                    port=serve_port,
-                    title=f"Workflow Manage: {workflow_name}",
-                    public_url=public_url)
-    click.echo(f"Serving workflow manage on {public_url}")
-    click.echo(f"Listening on {serve_host}:{serve_port}; press Ctrl+C to stop.")
-    server.serve(debug=serve_debug)
-
-
 def _serve_native_manage_app(
     workflow_name,
     argo_server,
@@ -190,18 +153,6 @@ def _serve_native_manage_app(
               help='Show the resource-centric view (--resource-view) or the current Argo '
                    "Workflow's step tree (--step-view). The step tree does not show "
                    'historical actions from prior runs.')
-@click.option('--serve', is_flag=True,
-              help='Serve the manage Textual UI over HTTP instead of running it in this terminal.')
-@click.option('--serve-host', default=MANAGE_SERVE_DEFAULT_HOST, show_default=True,
-              envvar='WORKFLOW_MANAGE_SERVE_HOST',
-              help='Host/interface for --serve to bind. Use 0.0.0.0 only when exposing without kubectl port-forward.')
-@click.option('--serve-port', default=MANAGE_SERVE_DEFAULT_PORT, show_default=True,
-              type=click.IntRange(1, 65535), envvar='WORKFLOW_MANAGE_SERVE_PORT',
-              help='Port for --serve to bind.')
-@click.option('--serve-public-url', default=None, envvar='WORKFLOW_MANAGE_SERVE_PUBLIC_URL',
-              help='Browser-facing URL used for links and websockets. Defaults to '
-                   'http://localhost:<port> for kubectl port-forward.')
-@click.option('--serve-debug', is_flag=True, hidden=True, envvar='WORKFLOW_MANAGE_SERVE_DEBUG')
 @click.option('--web', is_flag=True,
               help='Run the native workflow manage web application and API.')
 @click.option('--web-host', default=MANAGE_SERVE_DEFAULT_HOST, show_default=True,
@@ -217,10 +168,7 @@ def _serve_native_manage_app(
               envvar='WORKFLOW_MANAGE_WEB_REFRESH_INTERVAL', hidden=True)
 @click.pass_context
 def manage_command(ctx, workflow_name, argo_server, namespace, insecure, token, resource_view,
-                   serve, serve_host, serve_port, serve_public_url, serve_debug,
                    web, web_host, web_port, web_static_dir, web_refresh_interval):
-    if serve and web:
-        raise click.UsageError("--serve and --web cannot be used together")
     if not web:
         _configure_file_logging()  # Configure logging when the TUI command runs
     app = None
@@ -237,9 +185,6 @@ def manage_command(ctx, workflow_name, argo_server, namespace, insecure, token, 
                 web_static_dir,
                 web_refresh_interval,
             )
-        elif serve:
-            _serve_manage_app(workflow_name, argo_server, namespace, insecure, token,
-                              resource_view, serve_host, serve_port, serve_public_url, serve_debug)
         else:
             app = _make_workflow_tree_app(ctx, workflow_name, argo_server, namespace, insecure, token, resource_view)
             app.run()
@@ -247,7 +192,7 @@ def manage_command(ctx, workflow_name, argo_server, namespace, insecure, token, 
         click.echo(f"Error: {str(e)}", err=True)
         ctx.exit(ExitCode.FAILURE.value)
     finally:
-        if not serve and not web and not _running_under_textual_web_driver():
+        if not web and not _running_under_textual_web_driver():
             reset_terminal_mouse_reporting(sys.stdout)
 
     if app is not None:
