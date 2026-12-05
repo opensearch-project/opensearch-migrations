@@ -76,10 +76,11 @@ update them without touching the other setup with:
 - redeploy migrationConsole only:
 
 ```
-helm template ma ./charts/aggregates/migrationAssistantWithArgo \                                                                    
-    -n ma \       
-    --show-only templates/resources/migrationConsole.yaml \                                                                                            
-    -f <(envsubst < ./charts/aggregates/migrationAssistantWithArgo/valuesForLocalK8sWithEnvSubst.yaml) \
+ma_chart=$(./stageHelmChart.sh)
+helm template ma "$ma_chart" \
+    -n ma \
+    --show-only templates/resources/migrationConsole.yaml \
+    -f <(envsubst < "$ma_chart/valuesForLocalK8sWithEnvSubst.yaml") \
     | kubectl apply -n ma -f -
 ```
 

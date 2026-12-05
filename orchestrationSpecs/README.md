@@ -282,7 +282,7 @@ type-checking may yield errors and complaints because it wasn't able to
 fully define all the types, causing some to become `any` and cause other 
 type controls to fail.
 
-`npx jest` will run the (limited) tests that we have at the moment.
+Run `./gradlew :migrationConsole:testWorkflowTemplates` from the repository root to stage the Helm dashboards and run the workflow tests. Before running Jest directly in `packages/migration-workflow-templates`, stage the chart with `./gradlew :deployment:k8s:stageMigrationAssistantHelmChart` from the root.
 
 ## Argo-Workflows Builder 
 

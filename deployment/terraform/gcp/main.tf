@@ -345,10 +345,10 @@ resource "helm_release" "migration_assistant" {
   name             = "ma"
   namespace        = "ma"
   create_namespace = true
-  chart            = "${path.module}/../../k8s/charts/aggregates/migrationAssistantWithArgo"
+  chart            = "${path.module}/../../k8s/build/helm-staging/migrationAssistantWithArgo"
 
   values = [
-    file("${path.module}/../../k8s/charts/aggregates/migrationAssistantWithArgo/valuesGke.yaml")
+    file("${path.module}/../../k8s/build/helm-staging/migrationAssistantWithArgo/valuesGke.yaml")
   ]
 
   set = [

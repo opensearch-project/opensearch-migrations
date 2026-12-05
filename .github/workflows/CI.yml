@@ -316,6 +316,10 @@ jobs:
       - uses: ./.github/actions/setup-env
       - name: Install NPM dependencies
         run: npm ci
+      - name: Stage Helm chart for workflow template tests
+        if: matrix.npm-project == './orchestrationSpecs'
+        working-directory: .
+        run: ./gradlew :deployment:k8s:stageMigrationAssistantHelmChart
       - name: Run CDK Jest Tests (using mocked images)
         run: npm run test
       - name: Run orchestration CRD integration tests
@@ -381,6 +385,11 @@ jobs:
       - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:
           terraform_wrapper: false
+      - uses: ./.github/actions/setup-env
+        with:
+          gradle-cache-enabled: true
+      - name: Stage Migration Assistant Helm chart
+        run: ./gradlew :deployment:k8s:stageMigrationAssistantHelmChart
       - name: terraform test (GCP module)
         # Plan-time tests only; no cloud credentials required.
         working-directory: deployment/terraform/gcp

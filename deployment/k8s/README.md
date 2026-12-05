@@ -71,6 +71,14 @@ Run `kindTesting.sh` first — it expects the control plane and clusters to exis
 
 ## Quick Start
 
+Run the source-install examples below from `deployment/k8s`. Build the chart after changing a dashboard generator or chart source:
+
+```bash
+ma_chart=$(./stageHelmChart.sh)
+```
+
+This runs `:deployment:k8s:stageMigrationAssistantHelmChart` and prints the installable chart directory. Release users can pass the published `.tgz` directly to Helm.
+
 ### EKS
 
 If you're looking to use EKS as your Kubernetes cluster, follow the
@@ -88,14 +96,13 @@ If you're looking to use Google Kubernetes Engine (GKE) as your Kubernetes clust
 the [GCP Terraform module](../terraform/gcp/README.md) provisions a GKE cluster, a GCS bucket for snapshots, and the
 Google Service Account / Workload Identity bindings required by the migration workflows.
 
-After `terraform apply` succeeds and you've fetched cluster credentials with
-`gcloud container clusters get-credentials`, install the Helm chart using the GKE overlay
+Terraform installs the chart as part of `terraform apply`. For a direct Helm install on an existing GKE cluster, use the GKE overlay
 [valuesGke.yaml](charts/aggregates/migrationAssistantWithArgo/valuesGke.yaml):
 
 ```bash
 helm install --create-namespace -n ma ma \
-  charts/aggregates/migrationAssistantWithArgo \
-  --values charts/aggregates/migrationAssistantWithArgo/valuesGke.yaml \
+  "$ma_chart" \
+  --values "$ma_chart/valuesGke.yaml" \
   --set gcp.project=<your-gcp-project>
 ```
 
@@ -110,8 +117,8 @@ managed identity that Microsoft Entra Workload ID federates to the chart's servi
 
 ```bash
 helm install --create-namespace -n ma ma \
-  charts/aggregates/migrationAssistantWithArgo \
-  --values charts/aggregates/migrationAssistantWithArgo/valuesAks.yaml \
+  "$ma_chart" \
+  --values "$ma_chart/valuesAks.yaml" \
   --set azure.workloadIdentityClientId=<managed-identity-client-id> \
   --set azureStorageConfiguration.accountName=<storage-account>
 ```
@@ -128,9 +135,9 @@ kubectl create secret generic azure-monitor-logs-credentials -n ma \
   --from-file=clientSecret=<path-to-client-secret-file>
 
 helm install -n ma ma \
-  charts/aggregates/migrationAssistantWithArgo \
-  --values charts/aggregates/migrationAssistantWithArgo/valuesAks.yaml \
-  --values charts/aggregates/migrationAssistantWithArgo/valuesAksMonitor.yaml \
+  "$ma_chart" \
+  --values "$ma_chart/valuesAks.yaml" \
+  --values "$ma_chart/valuesAksMonitor.yaml" \
   --set azure.workloadIdentityClientId=<managed-identity-client-id> \
   --set azureStorageConfiguration.accountName=<storage-account> \
   --set azure.monitor.tenantId=<tenant-id> \
@@ -253,7 +260,8 @@ uses those generated files for workflow-config validation.
 Run this to install this chart to a new K8s namespace named 'ma'
 
 ```bash
-helm install --create-namespace -n ma ma charts/aggregates/migrationAssistantWithArgo
+ma_chart=$(./stageHelmChart.sh)
+helm install --create-namespace -n ma ma "$ma_chart"
 ```
 
 To see what has been installed, run
