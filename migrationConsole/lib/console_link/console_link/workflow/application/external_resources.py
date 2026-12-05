@@ -468,8 +468,8 @@ def _optional_string(value: Any) -> Optional[str]:
 
 
 def _field_is_sensitive(field: Dict[str, Any]) -> bool:
-    if "sensitive" in field:
-        return bool(field.get("sensitive"))
+    # Sensitivity derives from the input control, the same rule the browser
+    # applies; a schema test keeps every Secret-bound field on a masking control.
     return field.get("input") in {"password", "secretMultilineText"}
 
 

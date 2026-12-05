@@ -41,7 +41,6 @@ interface ExternalField {
   input: string;
   required?: boolean;
   default?: string;
-  sensitive?: boolean;
   options?: string[];
   validationIds?: string[];
   confirm?: boolean;
@@ -115,9 +114,6 @@ function createDescriptor(node: EditNode): CreateDescriptor | null {
       input: typeof field.input === "string" ? field.input : "text",
       required: field.required === true,
       default: typeof field.default === "string" ? field.default : undefined,
-      sensitive: typeof field.sensitive === "boolean"
-        ? field.sensitive
-        : undefined,
       options: Array.isArray(field.options)
         ? field.options.map(String)
         : undefined,
@@ -287,8 +283,9 @@ function ManualExternalResourceForm({
 }
 
 
+// A field is secret exactly when its control masks input; there is no
+// separate flag to forget when adding a new Secret-backed form.
 function sensitive(field: ExternalField): boolean {
-  if (field.sensitive !== undefined) return field.sensitive;
   return field.input === "password" || field.input === "secretMultilineText";
 }
 

@@ -319,7 +319,6 @@ export interface ExternalResourceFormField {
     input: 'name' | 'text' | 'password' | 'multilineText' | 'secretMultilineText' | 'select';
     required?: boolean;
     default?: string;
-    sensitive?: boolean;
     options?: string[];
     validationIds?: ExternalFormValidationId[];
     confirm?: boolean;
@@ -651,7 +650,6 @@ const TLS_SECRET_EXTERNAL_REF: ExternalRefHint = {
                 label: 'Private key PEM',
                 input: 'secretMultilineText',
                 required: true,
-                sensitive: true,
                 validationIds: ['non-empty', 'pem-private-key'],
                 confirm: true,
             },
@@ -710,7 +708,6 @@ const KAFKA_SCRAM_PASSWORD_EXTERNAL_REF: ExternalRefHint = {
                 label: 'Password',
                 input: 'password',
                 required: true,
-                sensitive: true,
                 validationIds: ['non-empty'],
                 confirm: true,
             },
@@ -2521,7 +2518,6 @@ export const HTTP_AUTH_BASIC = z.object({
                             label: 'Password',
                             input: 'password',
                             required: true,
-                            sensitive: true,
                             validationIds: ['non-empty'],
                             confirm: true,
                         },

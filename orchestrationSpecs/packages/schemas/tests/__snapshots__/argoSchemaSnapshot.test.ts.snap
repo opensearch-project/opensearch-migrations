@@ -222,7 +222,6 @@ exports[`test schemas matches expected argo schema matches expected 1`] = `
                                           "label": "Password",
                                           "input": "password",
                                           "required": true,
-                                          "sensitive": true,
                                           "validationIds": [
                                             "non-empty"
                                           ],
@@ -1566,7 +1565,6 @@ exports[`test schemas matches expected argo schema matches expected 1`] = `
                                           "label": "Private key PEM",
                                           "input": "secretMultilineText",
                                           "required": true,
-                                          "sensitive": true,
                                           "validationIds": [
                                             "non-empty",
                                             "pem-private-key"
@@ -1685,7 +1683,6 @@ exports[`test schemas matches expected argo schema matches expected 1`] = `
                                       "label": "Private key PEM",
                                       "input": "secretMultilineText",
                                       "required": true,
-                                      "sensitive": true,
                                       "validationIds": [
                                         "non-empty",
                                         "pem-private-key"
@@ -1876,7 +1873,6 @@ exports[`test schemas matches expected argo schema matches expected 1`] = `
                                           "label": "Private key PEM",
                                           "input": "secretMultilineText",
                                           "required": true,
-                                          "sensitive": true,
                                           "validationIds": [
                                             "non-empty",
                                             "pem-private-key"
@@ -2606,7 +2602,6 @@ exports[`test schemas matches expected argo schema matches expected 1`] = `
                                           "label": "Password",
                                           "input": "password",
                                           "required": true,
-                                          "sensitive": true,
                                           "validationIds": [
                                             "non-empty"
                                           ],
@@ -3784,7 +3779,6 @@ exports[`test schemas matches expected argo schema matches expected 1`] = `
                                           "label": "Password",
                                           "input": "password",
                                           "required": true,
-                                          "sensitive": true,
                                           "validationIds": [
                                             "non-empty"
                                           ],
@@ -4694,7 +4688,6 @@ exports[`test schemas matches expected argo schema matches expected 1`] = `
                                           "label": "Password",
                                           "input": "password",
                                           "required": true,
-                                          "sensitive": true,
                                           "validationIds": [
                                             "non-empty"
                                           ],
@@ -5006,7 +4999,6 @@ exports[`test schemas matches expected argo user matches expected 1`] = `
                                 "label": "Password",
                                 "input": "password",
                                 "required": true,
-                                "sensitive": true,
                                 "validationIds": [
                                   "non-empty"
                                 ],
@@ -5843,7 +5835,6 @@ exports[`test schemas matches expected argo user matches expected 1`] = `
                                 "label": "Password",
                                 "input": "password",
                                 "required": true,
-                                "sensitive": true,
                                 "validationIds": [
                                   "non-empty"
                                 ],
@@ -8662,7 +8653,6 @@ exports[`test schemas matches expected argo user matches expected 1`] = `
                                         "label": "Password",
                                         "input": "password",
                                         "required": true,
-                                        "sensitive": true,
                                         "validationIds": [
                                           "non-empty"
                                         ],
@@ -9600,7 +9590,6 @@ exports[`test schemas matches expected argo user matches expected 1`] = `
                                         "label": "Private key PEM",
                                         "input": "secretMultilineText",
                                         "required": true,
-                                        "sensitive": true,
                                         "validationIds": [
                                           "non-empty",
                                           "pem-private-key"
@@ -9719,7 +9708,6 @@ exports[`test schemas matches expected argo user matches expected 1`] = `
                                     "label": "Private key PEM",
                                     "input": "secretMultilineText",
                                     "required": true,
-                                    "sensitive": true,
                                     "validationIds": [
                                       "non-empty",
                                       "pem-private-key"
@@ -9910,7 +9898,6 @@ exports[`test schemas matches expected argo user matches expected 1`] = `
                                         "label": "Private key PEM",
                                         "input": "secretMultilineText",
                                         "required": true,
-                                        "sensitive": true,
                                         "validationIds": [
                                           "non-empty",
                                           "pem-private-key"
