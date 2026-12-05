@@ -34,6 +34,10 @@ import {
 } from "./dockPaneState";
 import type { ClusterCurlTarget } from "./clusterCurlTargets";
 import {
+  usePaneStorage,
+  type PaneStorage,
+} from "./paneStorage";
+import {
   CURL_WORKSPACE_STORAGE_KEY,
   notifyRuntimeDashboardChanged,
   PINNED_CURL_STORAGE_KEY,
@@ -123,59 +127,46 @@ function parseStoredExplorers(
 }
 
 
-function loadPinnedExplorers(): ClusterCurlExplorerState[] {
-  return parseStoredExplorers(
-    globalThis.localStorage?.getItem(PINNED_CURL_STORAGE_KEY) ?? null,
-    true,
-  );
+function loadPinnedExplorers(storage: PaneStorage): ClusterCurlExplorerState[] {
+  return parseStoredExplorers(storage.get(PINNED_CURL_STORAGE_KEY), true);
 }
 
 
-function loadWorkspaceExplorers(): ClusterCurlExplorerState[] {
-  return parseStoredExplorers(
-    globalThis.localStorage?.getItem(CURL_WORKSPACE_STORAGE_KEY) ?? null,
-    false,
-  );
+function loadWorkspaceExplorers(
+  storage: PaneStorage,
+): ClusterCurlExplorerState[] {
+  return parseStoredExplorers(storage.get(CURL_WORKSPACE_STORAGE_KEY), false);
 }
 
 
 function savePinnedExplorers(
+  storage: PaneStorage,
   explorers: ClusterCurlExplorerState[],
 ): void {
-  try {
-    const pinned = explorers.filter((explorer) => explorer.pinned);
-    if (pinned.length === 0) {
-      globalThis.localStorage?.removeItem(PINNED_CURL_STORAGE_KEY);
-      return;
-    }
-    globalThis.localStorage?.setItem(
-      PINNED_CURL_STORAGE_KEY,
-      JSON.stringify(pinned.map((explorer) => ({
-        ...explorer,
-        editing: false,
-      }))),
-    );
-  } catch {
-    // Browser storage is a convenience; curl execution remains available.
+  const pinned = explorers.filter((explorer) => explorer.pinned);
+  if (pinned.length === 0) {
+    storage.remove(PINNED_CURL_STORAGE_KEY);
+    return;
   }
+  storage.set(
+    PINNED_CURL_STORAGE_KEY,
+    JSON.stringify(pinned.map((explorer) => ({
+      ...explorer,
+      editing: false,
+    }))),
+  );
 }
 
 
 function saveWorkspaceExplorers(
+  storage: PaneStorage,
   explorers: ClusterCurlExplorerState[],
 ): void {
-  try {
-    if (explorers.length === 0) {
-      globalThis.localStorage?.removeItem(CURL_WORKSPACE_STORAGE_KEY);
-      return;
-    }
-    globalThis.localStorage?.setItem(
-      CURL_WORKSPACE_STORAGE_KEY,
-      JSON.stringify(explorers),
-    );
-  } catch {
-    // The workspace still functions if another tab cannot restore it.
+  if (explorers.length === 0) {
+    storage.remove(CURL_WORKSPACE_STORAGE_KEY);
+    return;
   }
+  storage.set(CURL_WORKSPACE_STORAGE_KEY, JSON.stringify(explorers));
 }
 
 
@@ -589,13 +580,16 @@ export function ClusterCurlDock({
   availableClusters: ClusterCurlTarget[];
   standalone?: boolean;
 }>) {
+  const storage = usePaneStorage();
   const [explorers, setExplorers] = useState<ClusterCurlExplorerState[]>(
     () => {
       const availableIds = new Set(
         availableClusters.map((cluster) => cluster.nodeId),
       );
       const restored = (
-        standalone ? loadWorkspaceExplorers() : loadPinnedExplorers()
+        standalone
+          ? loadWorkspaceExplorers(storage)
+          : loadPinnedExplorers(storage)
       ).filter((explorer) => availableIds.has(explorer.nodeId));
       if (
         activeCluster
@@ -622,12 +616,15 @@ export function ClusterCurlDock({
   );
 
   useEffect(() => {
-    savePinnedExplorers(explorers);
-    saveWorkspaceExplorers(explorers);
+    savePinnedExplorers(storage, explorers);
+    saveWorkspaceExplorers(storage, explorers);
     notifyRuntimeDashboardChanged();
-  }, [explorers]);
+  }, [explorers, storage]);
 
   useEffect(() => {
+    // Only shared browser storage emits cross-tab events; a dashboard tab's
+    // in-memory panes belong to that tab alone.
+    if (!storage.shared) return;
     const availableIds = new Set(
       availableClusters.map((cluster) => cluster.nodeId),
     );
@@ -640,7 +637,7 @@ export function ClusterCurlDock({
     };
     globalThis.addEventListener("storage", syncWorkspace);
     return () => globalThis.removeEventListener("storage", syncWorkspace);
-  }, [availableClusters]);
+  }, [availableClusters, storage]);
 
   const addExplorer = () => {
     const target = activeCluster

@@ -9,6 +9,11 @@ export const RUNTIME_STATUS_WORKSPACE_STORAGE_KEY =
 export const RUNTIME_DASHBOARD_CHANGE_EVENT =
   "workflow-manage-runtime-dashboard-change";
 
+import {
+  browserPaneStorage,
+  type PaneStorage,
+} from "./paneStorage";
+
 
 export interface RuntimeDashboardSnapshot {
   version: 1;
@@ -17,11 +22,9 @@ export interface RuntimeDashboardSnapshot {
 }
 
 
-function storedArray(key: string): unknown[] {
+function storedArray(storage: PaneStorage, key: string): unknown[] {
   try {
-    const value: unknown = JSON.parse(
-      globalThis.localStorage?.getItem(key) ?? "[]",
-    );
+    const value: unknown = JSON.parse(storage.get(key) ?? "[]");
     return Array.isArray(value) ? value : [];
   } catch {
     return [];
@@ -55,11 +58,11 @@ function decodeBase64Url(value: string): string {
 }
 
 
-function currentSnapshot(): RuntimeDashboardSnapshot {
+function currentSnapshot(storage: PaneStorage): RuntimeDashboardSnapshot {
   return {
     version: 1,
-    curlExplorers: storedArray(CURL_WORKSPACE_STORAGE_KEY),
-    runtimeStatuses: storedArray(RUNTIME_STATUS_WORKSPACE_STORAGE_KEY),
+    curlExplorers: storedArray(storage, CURL_WORKSPACE_STORAGE_KEY),
+    runtimeStatuses: storedArray(storage, RUNTIME_STATUS_WORKSPACE_STORAGE_KEY),
   };
 }
 
@@ -74,14 +77,16 @@ export function runtimeDashboardUrlFor(
 }
 
 
-export function runtimeDashboardUrl(): string {
-  return runtimeDashboardUrlFor(currentSnapshot());
+export function runtimeDashboardUrl(
+  storage: PaneStorage = browserPaneStorage,
+): string {
+  return runtimeDashboardUrlFor(currentSnapshot(storage));
 }
 
 
 export function openRuntimeDashboard(): void {
   globalThis.open(
-    runtimeDashboardUrl(),
+    runtimeDashboardUrl(browserPaneStorage),
     "_blank",
     "noopener,noreferrer",
   );
@@ -99,46 +104,57 @@ export function openRuntimeDashboardSnapshot(
 }
 
 
-export async function copyRuntimeDashboardUrl(): Promise<void> {
+export async function copyRuntimeDashboardUrl(
+  storage: PaneStorage = browserPaneStorage,
+): Promise<void> {
   try {
-    await globalThis.navigator.clipboard?.writeText(runtimeDashboardUrl());
+    await globalThis.navigator.clipboard?.writeText(
+      runtimeDashboardUrl(storage),
+    );
   } catch {
     // The address bar still contains the complete restorable dashboard URL.
   }
 }
 
 
-export function hydrateRuntimeDashboardFromHash(): void {
+// Builds the storage seed a dashboard tab starts from. A link's fragment
+// describes the whole dashboard; without one, the tab copies the browser's
+// saved workspace and is independent from then on. The browser's saved panes
+// are never written here, so opening a link cannot overwrite them.
+export function dashboardStorageSeed(): Record<string, string> {
+  const fallback = () => ({
+    [CURL_WORKSPACE_STORAGE_KEY]:
+      browserPaneStorage.get(CURL_WORKSPACE_STORAGE_KEY) ?? "[]",
+    [RUNTIME_STATUS_WORKSPACE_STORAGE_KEY]:
+      browserPaneStorage.get(RUNTIME_STATUS_WORKSPACE_STORAGE_KEY) ?? "[]",
+  });
   const match = /^#v1=(.+)$/.exec(globalThis.location.hash);
-  if (!match) return;
+  if (!match) return fallback();
   try {
     const snapshot = JSON.parse(
       decodeBase64Url(match[1]),
     ) as Partial<RuntimeDashboardSnapshot>;
-    if (snapshot.version !== 1) return;
+    if (snapshot.version !== 1) return fallback();
+    const seed: Record<string, string> = {};
     if (Array.isArray(snapshot.curlExplorers)) {
-      globalThis.localStorage?.setItem(
-        CURL_WORKSPACE_STORAGE_KEY,
-        JSON.stringify(snapshot.curlExplorers),
-      );
+      seed[CURL_WORKSPACE_STORAGE_KEY] =
+        JSON.stringify(snapshot.curlExplorers);
     }
     if (Array.isArray(snapshot.runtimeStatuses)) {
-      globalThis.localStorage?.setItem(
-        RUNTIME_STATUS_WORKSPACE_STORAGE_KEY,
-        JSON.stringify(snapshot.runtimeStatuses),
-      );
-      globalThis.localStorage?.setItem(
-        PINNED_RUNTIME_STATUS_STORAGE_KEY,
+      seed[RUNTIME_STATUS_WORKSPACE_STORAGE_KEY] =
+        JSON.stringify(snapshot.runtimeStatuses);
+      seed[PINNED_RUNTIME_STATUS_STORAGE_KEY] =
         JSON.stringify(snapshot.runtimeStatuses.filter((value) => (
           typeof value === "object"
           && value !== null
           && "pinned" in value
           && value.pinned === true
-        ))),
-      );
+        )));
     }
+    return seed;
   } catch {
     // An invalid fragment falls back to the browser's saved workspace.
+    return fallback();
   }
 }
 
@@ -148,8 +164,10 @@ export function notifyRuntimeDashboardChanged(): void {
 }
 
 
-export function syncRuntimeDashboardUrl(): void {
-  const url = new URL(runtimeDashboardUrl());
+export function syncRuntimeDashboardUrl(
+  storage: PaneStorage = browserPaneStorage,
+): void {
+  const url = new URL(runtimeDashboardUrl(storage));
   globalThis.history.replaceState(
     globalThis.history.state,
     "",

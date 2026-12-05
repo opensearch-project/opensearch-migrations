@@ -89,12 +89,17 @@ import {
 import { ResourceWorkspace } from "../features/workspace/ResourceWorkspace";
 import { ClusterCurlDock } from "../features/workspace/ClusterCurlDock";
 import {
+  memoryPaneStorage,
+  PaneStorageContext,
+  type PaneStorage,
+} from "../features/workspace/paneStorage";
+import {
   clusterCurlTargets,
 } from "../features/workspace/clusterCurlTargets";
 import { RuntimeStatusDock } from "../features/workspace/RuntimeStatusDock";
 import {
   copyRuntimeDashboardUrl,
-  hydrateRuntimeDashboardFromHash,
+  dashboardStorageSeed,
   RUNTIME_DASHBOARD_CHANGE_EVENT,
   syncRuntimeDashboardUrl,
 } from "../features/workspace/runtimeDashboardState";
@@ -1754,41 +1759,36 @@ function StandaloneLogs({ nodeId }: Readonly<{ nodeId: string }>) {
 
 
 function StandaloneRuntimeDashboard() {
-  const [hydrated, setHydrated] = useState(false);
-  useEffect(() => {
-    hydrateRuntimeDashboardFromHash();
-    setHydrated(true);
-  }, []);
-  if (!hydrated) {
-    return (
-      <main className="standalone-runtime-dashboard-page">
-        <div className="standalone-page-status">
-          <LoaderCircle aria-hidden="true" className="spin" />
-          Loading runtime dashboard
-        </div>
-      </main>
-    );
-  }
-  return <StandaloneRuntimeDashboardContent />;
+  // Each dashboard tab owns its panes: the opening link's fragment (or, for a
+  // plain visit, a copy of the browser's saved workspace) seeds tab-local
+  // storage, and the tab's own URL stays the record of its state. The
+  // browser's saved panes are never written from here, so opening a shared
+  // link cannot overwrite them, and dashboard tabs are independent.
+  const [storage] = useState(() => memoryPaneStorage(dashboardStorageSeed()));
+  return (
+    <PaneStorageContext.Provider value={storage}>
+      <StandaloneRuntimeDashboardContent storage={storage} />
+    </PaneStorageContext.Provider>
+  );
 }
 
 
-function StandaloneRuntimeDashboardContent() {
+function StandaloneRuntimeDashboardContent({ storage }: Readonly<{
+  storage: PaneStorage;
+}>) {
   const state = useQuery({
     queryKey: ["manage-state"],
     queryFn: getManageState,
   });
   const availableClusters = clusterCurlTargets(state.data?.nodes ?? {});
   useEffect(() => {
-    const syncUrl = () => syncRuntimeDashboardUrl();
+    const syncUrl = () => syncRuntimeDashboardUrl(storage);
     syncUrl();
     globalThis.addEventListener(RUNTIME_DASHBOARD_CHANGE_EVENT, syncUrl);
-    globalThis.addEventListener("storage", syncUrl);
     return () => {
       globalThis.removeEventListener(RUNTIME_DASHBOARD_CHANGE_EVENT, syncUrl);
-      globalThis.removeEventListener("storage", syncUrl);
     };
-  }, []);
+  }, [storage]);
   return (
     <main className="standalone-runtime-dashboard-page">
       <header className="runtime-dashboard-header">
@@ -1799,7 +1799,7 @@ function StandaloneRuntimeDashboardContent() {
         <button
           aria-label="Copy runtime dashboard link"
           className="icon-button"
-          onClick={() => void copyRuntimeDashboardUrl()}
+          onClick={() => void copyRuntimeDashboardUrl(storage)}
           title="Copy a link that restores this dashboard"
           type="button"
         >

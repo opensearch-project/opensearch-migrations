@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   CURL_WORKSPACE_STORAGE_KEY,
-  hydrateRuntimeDashboardFromHash,
+  dashboardStorageSeed,
   PINNED_RUNTIME_STATUS_STORAGE_KEY,
   runtimeDashboardUrl,
   RUNTIME_STATUS_WORKSPACE_STORAGE_KEY,
@@ -47,21 +47,31 @@ describe("runtime dashboard URL state", () => {
 
     globalThis.localStorage.clear();
     globalThis.history.replaceState({}, "", `${url.pathname}${url.hash}`);
-    hydrateRuntimeDashboardFromHash();
+    const seed = dashboardStorageSeed();
 
-    expect(JSON.parse(
-      globalThis.localStorage.getItem(CURL_WORKSPACE_STORAGE_KEY) ?? "[]",
-    )).toEqual(curl);
-    expect(JSON.parse(
-      globalThis.localStorage.getItem(
-        RUNTIME_STATUS_WORKSPACE_STORAGE_KEY,
-      ) ?? "[]",
-    )).toEqual(statuses);
-    expect(JSON.parse(
-      globalThis.localStorage.getItem(
-        PINNED_RUNTIME_STATUS_STORAGE_KEY,
-      ) ?? "[]",
-    )).toEqual(statuses);
+    expect(JSON.parse(seed[CURL_WORKSPACE_STORAGE_KEY])).toEqual(curl);
+    expect(JSON.parse(seed[RUNTIME_STATUS_WORKSPACE_STORAGE_KEY]))
+      .toEqual(statuses);
+    expect(JSON.parse(seed[PINNED_RUNTIME_STATUS_STORAGE_KEY]))
+      .toEqual(statuses);
+    // The browser's own saved workspace is untouched by reading a link.
+    expect(globalThis.localStorage.getItem(CURL_WORKSPACE_STORAGE_KEY))
+      .toBeNull();
+    globalThis.history.replaceState({}, "", "/");
+  });
+
+  it("seeds a plain dashboard visit from the browser's saved workspace", () => {
+    globalThis.localStorage.setItem(
+      CURL_WORKSPACE_STORAGE_KEY,
+      JSON.stringify([{ id: "curl-9" }]),
+    );
+    globalThis.history.replaceState({}, "", "/runtime-dashboard");
+
+    const seed = dashboardStorageSeed();
+
+    expect(JSON.parse(seed[CURL_WORKSPACE_STORAGE_KEY]))
+      .toEqual([{ id: "curl-9" }]);
+    globalThis.localStorage.clear();
     globalThis.history.replaceState({}, "", "/");
   });
 });

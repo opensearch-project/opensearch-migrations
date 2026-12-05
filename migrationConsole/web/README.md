@@ -151,7 +151,7 @@ configuration editor has its own deep reference,
 | `features/configuration/ExternalResourceEditor.tsx` | ConfigMap/Secret/key/issuer pickers | Never displays Secret values |
 | `features/tree/` | Resource tree: `resourceView.ts` (projection), `treeLayout.ts`, `ResourceTree.tsx` (rendering, keyboard model, inline add/rename) | Manual collapses survive polls; newly added resources still auto-reveal |
 | `features/activity/` | Workflow dependency graph (`workflowGraph.ts` model, `workflowRouting.ts` edge routing, `WorkflowDependencyGraph.tsx`) and activity panel | Approval actions live in the graph because unapproved gates block downstream progress |
-| `features/workspace/` | Selected-resource workspace, runtime status dock, cluster-curl dock, runtime dashboard state | Dashboard layout serializes into a browser-owned URL fragment, never sent to the server |
+| `features/workspace/` | Selected-resource workspace, runtime status dock, cluster-curl dock, runtime dashboard state | Each dashboard tab owns its panes in tab-local storage mirrored into its URL fragment (never sent to the server); the main workspace's pinned panes stay in browser storage |
 | `features/submission/SubmitConfigDialog.tsx` | Review + submit, pinned to one persisted revision | Submission names the exact revision reviewed; 409 means re-review |
 | `features/actions/` | Approvals (`approvals.ts`, `ApprovalCenterDialog`), reset/cleanup dialogs | Gate operations carry gate revisions; resets execute a version-bound plan |
 | `features/output/OutputPanel.tsx` | `workflow show` output with resource/stage/attempt context; approval review | — |

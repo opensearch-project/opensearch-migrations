@@ -13,7 +13,16 @@ import { describe, expect, it, vi } from "vitest";
 
 import { server } from "../../test/server";
 import { ClusterCurlDock } from "./ClusterCurlDock";
-import { hydrateRuntimeDashboardFromHash, runtimeDashboardUrlFor } from "./runtimeDashboardState";
+import {
+  browserPaneStorage,
+  memoryPaneStorage,
+  PaneStorageContext,
+  type PaneStorage,
+} from "./paneStorage";
+import {
+  dashboardStorageSeed,
+  runtimeDashboardUrlFor,
+} from "./runtimeDashboardState";
 
 
 const sourceCluster = {
@@ -30,6 +39,7 @@ const availableClusters = [sourceCluster, targetCluster];
 function renderDock(
   activeCluster: typeof sourceCluster | null = sourceCluster,
   standalone = false,
+  storage: PaneStorage = browserPaneStorage,
 ) {
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -38,11 +48,13 @@ function renderDock(
   });
   return render(
     <QueryClientProvider client={queryClient}>
+      <PaneStorageContext.Provider value={storage}>
       <ClusterCurlDock
         activeCluster={activeCluster}
         availableClusters={availableClusters}
         standalone={standalone}
       />
+      </PaneStorageContext.Provider>
     </QueryClientProvider>,
   );
 }
@@ -89,8 +101,7 @@ describe("cluster curl dock", () => {
           }],
         });
         globalThis.history.replaceState(null, "", url);
-        hydrateRuntimeDashboardFromHash();
-        renderDock(null, true);
+        renderDock(null, true, memoryPaneStorage(dashboardStorageSeed()));
         expect(screen.getByRole("status")).toHaveTextContent(`${method} /custom`);
         expect(screen.getByRole("status")).toHaveTextContent("can no longer run");
         await act(async () => {

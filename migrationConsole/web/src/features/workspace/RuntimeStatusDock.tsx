@@ -34,6 +34,10 @@ import {
   moveDockItemBy,
 } from "./dockPaneState";
 import {
+  usePaneStorage,
+  type PaneStorage,
+} from "./paneStorage";
+import {
   notifyRuntimeDashboardChanged,
   PINNED_RUNTIME_STATUS_STORAGE_KEY,
   RUNTIME_STATUS_WORKSPACE_STORAGE_KEY,
@@ -103,37 +107,37 @@ function parseStoredPanes(stored: string | null): RuntimeStatusPaneState[] {
 }
 
 
-function loadPanes(standalone: boolean): RuntimeStatusPaneState[] {
+function loadPanes(
+  storage: PaneStorage,
+  standalone: boolean,
+): RuntimeStatusPaneState[] {
   const key = standalone
     ? RUNTIME_STATUS_WORKSPACE_STORAGE_KEY
     : PINNED_RUNTIME_STATUS_STORAGE_KEY;
-  return parseStoredPanes(globalThis.localStorage?.getItem(key) ?? null);
+  return parseStoredPanes(storage.get(key));
 }
 
 
-function savePanes(panes: RuntimeStatusPaneState[]): void {
-  try {
-    if (panes.length === 0) {
-      globalThis.localStorage?.removeItem(RUNTIME_STATUS_WORKSPACE_STORAGE_KEY);
-    } else {
-      globalThis.localStorage?.setItem(
-        RUNTIME_STATUS_WORKSPACE_STORAGE_KEY,
-        JSON.stringify(panes),
-      );
-    }
-    const pinned = panes.filter((pane) => pane.pinned);
-    if (pinned.length === 0) {
-      globalThis.localStorage?.removeItem(
-        PINNED_RUNTIME_STATUS_STORAGE_KEY,
-      );
-    } else {
-      globalThis.localStorage?.setItem(
-        PINNED_RUNTIME_STATUS_STORAGE_KEY,
-        JSON.stringify(pinned),
-      );
-    }
-  } catch {
-    // Runtime status remains available without browser persistence.
+function savePanes(
+  storage: PaneStorage,
+  panes: RuntimeStatusPaneState[],
+): void {
+  if (panes.length === 0) {
+    storage.remove(RUNTIME_STATUS_WORKSPACE_STORAGE_KEY);
+  } else {
+    storage.set(
+      RUNTIME_STATUS_WORKSPACE_STORAGE_KEY,
+      JSON.stringify(panes),
+    );
+  }
+  const pinned = panes.filter((pane) => pane.pinned);
+  if (pinned.length === 0) {
+    storage.remove(PINNED_RUNTIME_STATUS_STORAGE_KEY);
+  } else {
+    storage.set(
+      PINNED_RUNTIME_STATUS_STORAGE_KEY,
+      JSON.stringify(pinned),
+    );
   }
 }
 
@@ -480,17 +484,21 @@ export function RuntimeStatusDock({
   nodes: Record<string, ManageNode>;
   standalone?: boolean;
 }>) {
+  const storage = usePaneStorage();
   const [panes, setPanes] = useState<RuntimeStatusPaneState[]>(
-    () => withActivePane(loadPanes(standalone), activeNode),
+    () => withActivePane(loadPanes(storage, standalone), activeNode),
   );
   const [draggedPaneId, setDraggedPaneId] = useState<string | null>(null);
 
   useEffect(() => {
-    savePanes(panes);
+    savePanes(storage, panes);
     notifyRuntimeDashboardChanged();
-  }, [panes]);
+  }, [panes, storage]);
 
   useEffect(() => {
+    // Only shared browser storage emits cross-tab events; a dashboard tab's
+    // in-memory panes belong to that tab alone.
+    if (!storage.shared) return;
     const key = standalone
       ? RUNTIME_STATUS_WORKSPACE_STORAGE_KEY
       : PINNED_RUNTIME_STATUS_STORAGE_KEY;
@@ -500,7 +508,7 @@ export function RuntimeStatusDock({
     };
     globalThis.addEventListener("storage", syncPanes);
     return () => globalThis.removeEventListener("storage", syncPanes);
-  }, [activeNode, standalone]);
+  }, [activeNode, standalone, storage]);
 
   const updatePane = (next: RuntimeStatusPaneState) => {
     setPanes((current) => current.map(
