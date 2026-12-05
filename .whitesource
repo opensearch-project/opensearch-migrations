@@ -110,6 +110,16 @@
         "packageNameTemplate": "{{#if ociRepo}}{{{ociRepo}}}/{{{depName}}}{{else}}{{{depName}}}{{/if}}",
         "datasourceTemplate": "{{#if ociRepo}}docker{{else}}helm{{/if}}",
         "depTypeTemplate": "helm-chart"
+      },
+      {
+        "customType": "regex",
+        "description": "OpenSearch chart installed at runtime by the workflow-managed test clusters",
+        "managerFilePatterns": ["/(^|/)testWorkflows/clusterWorkflows\\.yaml$/"],
+        "matchStrings": ["opensearch/opensearch --version (?<currentValue>[\\w.-]+)"],
+        "depNameTemplate": "opensearch",
+        "registryUrlTemplate": "https://opensearch-project.github.io/helm-charts/",
+        "datasourceTemplate": "helm",
+        "depTypeTemplate": "helm-chart"
       }
     ],
     "packageRules": [
