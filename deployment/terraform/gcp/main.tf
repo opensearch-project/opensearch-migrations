@@ -348,7 +348,7 @@ resource "helm_release" "migration_assistant" {
   chart            = "${path.module}/../../k8s/build/helm-staging/migrationAssistantWithArgo"
 
   values = [
-    file("${path.module}/../../k8s/build/helm-staging/migrationAssistantWithArgo/valuesGke.yaml")
+    file("${path.module}/../../k8s/charts/aggregates/migrationAssistantWithArgo/valuesGke.yaml")
   ]
 
   set = [
