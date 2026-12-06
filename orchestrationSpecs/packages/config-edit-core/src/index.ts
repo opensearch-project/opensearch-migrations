@@ -42,6 +42,12 @@ export type {
     SchemaEditContext,
 } from "./schemaEditModel";
 export {
+    jsonOptionalObjectNeedsToggle,
+    zodOptionalObjectNeedsToggle,
+    OPTIONAL_OBJECT_DISABLED,
+    OPTIONAL_OBJECT_ENABLED,
+} from "./schemaEditModel";
+export {
     formatInputValidationError,
     InputValidationElement,
     InputValidationError,

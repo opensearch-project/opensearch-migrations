@@ -88,6 +88,10 @@ import {
     jsonSchemaDiscriminator,
     jsonSchemaEnumValues,
     jsonSchemaForConfigPath,
+    jsonOptionalObjectNeedsToggle,
+    zodOptionalObjectNeedsToggle,
+    OPTIONAL_OBJECT_DISABLED,
+    OPTIONAL_OBJECT_ENABLED,
     jsonSchemaObjectUnionBranches,
     jsonSchemaType,
     jsonDiscriminatedUnionValueForVariant,
@@ -846,10 +850,10 @@ function snapshotMigrationNode(
     children.push(
         schemaFieldNodeFor(NORMALIZED_PARAMETERIZED_MIGRATION_CONFIG, rootPath, "skipApprovals", value),
         hasMetadata && !stageBlockedMessage
-            ? essentialSnapshotSliceBranch(schemaFieldNodeFor(NORMALIZED_PARAMETERIZED_MIGRATION_CONFIG, rootPath, "metadataMigrationConfig", value))
+            ? essentialSnapshotSliceBranch(schemaFieldNodeFor(NORMALIZED_PARAMETERIZED_MIGRATION_CONFIG, rootPath, "metadataMigrationConfig", value, undefined, undefined, false))
             : addSnapshotMigrationSliceBranch(rootPath, "metadataMigrationConfig", "metadata migration", stageBlockedMessage),
         hasBackfill && !stageBlockedMessage
-            ? essentialSnapshotSliceBranch(schemaFieldNodeFor(NORMALIZED_PARAMETERIZED_MIGRATION_CONFIG, rootPath, "documentBackfillConfig", value))
+            ? essentialSnapshotSliceBranch(schemaFieldNodeFor(NORMALIZED_PARAMETERIZED_MIGRATION_CONFIG, rootPath, "documentBackfillConfig", value, undefined, undefined, false))
             : addSnapshotMigrationSliceBranch(rootPath, "documentBackfillConfig", "document backfill", stageBlockedMessage),
     );
     const missingMigrationType = !hasMetadata && !hasBackfill;
@@ -1890,6 +1894,20 @@ function setAtPath(config: any, path: string[], value: unknown): void {
             parent[key] = next;
         }
         return;
+    }
+    if (value === OPTIONAL_OBJECT_DISABLED || value === OPTIONAL_OBJECT_ENABLED) {
+        const zodFieldSchema = schemaForConfigPath(path);
+        if (zodFieldSchema
+            ? zodOptionalObjectNeedsToggle(zodFieldSchema)
+            : jsonOptionalObjectNeedsToggle(jsonSchemaForConfigPath(path))) {
+            if (value === OPTIONAL_OBJECT_DISABLED) {
+                delete parent[key];
+            } else {
+                // Re-enabling restores whatever the block last held in this draft.
+                parent[key] = isPlainObject(parent[key]) ? parent[key] : {};
+            }
+            return;
+        }
     }
     const schema = schemaForConfigPath(path);
     if (schema && discriminatorForSchema(schema)) {

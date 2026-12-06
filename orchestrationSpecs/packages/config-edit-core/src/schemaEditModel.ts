@@ -1285,6 +1285,41 @@ function jsonSchemaFieldNode(
 
     const containerKind = jsonSchemaType(resolved) === "array" ? "array" : "object";
     const recordItemSchema = containerKind === "object" ? jsonSchemaAdditionalPropertiesSchema(resolved) : undefined;
+    if (
+        !userRequired
+        && !valueDefaulted
+        && (value === undefined || value === null || isPlainObject(value))
+        && jsonOptionalObjectNeedsToggle(resolved)
+    ) {
+        const enabled = isPlainObject(value);
+        return mark(finalizeNode({
+            id: `edit:${path.join(".")}`,
+            path,
+            label: `${displayKey}: < ${enabled ? OPTIONAL_OBJECT_ENABLED : OPTIONAL_OBJECT_DISABLED} >`,
+            value: enabled ? OPTIONAL_OBJECT_ENABLED : OPTIONAL_OBJECT_DISABLED,
+            valueKind: "union",
+            presence,
+            expert,
+            description,
+            status: "ok",
+            diagnostics: [],
+            variants: [
+                {
+                    label: OPTIONAL_OBJECT_DISABLED,
+                    value: OPTIONAL_OBJECT_DISABLED,
+                    description: "Omit this optional configuration block.",
+                },
+                {
+                    label: OPTIONAL_OBJECT_ENABLED,
+                    value: OPTIONAL_OBJECT_ENABLED,
+                    description: "Provide values for this configuration block.",
+                },
+            ],
+            children: enabled
+                ? jsonSchemaObjectChildren(path, resolved, value, authoredConfig[key], new Set(), context)
+                : [],
+        }));
+    }
     const childNodes = recordItemSchema
         ? jsonSchemaRecordChildren(path, resolved, value, context)
         : containerKind === "object"
@@ -1503,11 +1538,12 @@ export function schemaFieldNodeFor(
     value: unknown,
     referenceOptions?: EditInputHint["options"],
     context?: SchemaEditContext,
+    autoToggleOptionalObject = true,
 ): EditNode {
     const fieldSchema = schemaShape(parentSchema)?.[key];
     const config = isPlainObject(value) ? value : {};
     const node = fieldSchema
-        ? schemaFieldNode(rootPath, key, fieldSchema, config, config, context, referenceOptions)
+        ? schemaFieldNode(rootPath, key, fieldSchema, config, config, context, referenceOptions, autoToggleOptionalObject)
         : genericDisplayNode([...rootPath, key], key, config[key], "optional", false, "");
     return node;
 }
@@ -1629,6 +1665,43 @@ export function optionalSingleKeyUnionNode(
             ? schemaNestedObjectChildren(presentBranch.optionSchema, path, presentBranch.value, value, context)
             : unknown ? objectChildrenFromValue(path, value) : [],
     });
+}
+
+// Values committed by the automatic on/off control for optional objects that
+// demand required children. setAtPath translates them into omitting the block
+// or keeping (re-creating) it, so turning a block off never strands a draft
+// with unmet required fields.
+export const OPTIONAL_OBJECT_DISABLED = "not configured";
+export const OPTIONAL_OBJECT_ENABLED = "configured";
+
+// Zod twin of jsonOptionalObjectNeedsToggle for paths built from zod schemas.
+export function zodOptionalObjectNeedsToggle(schema: any): boolean {
+    if (defaultValueForSchema(schema) !== undefined) return false;
+    if (discriminatorForSchema(schema)) return false;
+    if (schemaOptions(schema).length > 0) return false;
+    const shape = schemaShape(schema);
+    if (!shape) return false;
+    // "Demands a value" means required with no default to fall back on.
+    return Object.values(shape).some(child =>
+        isRequiredSchema(child) && defaultValueForSchema(child) === undefined);
+}
+
+// An optional plain object whose schema demands children once the object
+// exists, with no default to satisfy them. Such a field must offer an explicit
+// off state: entering it is one keystroke, and without the off state nothing
+// in the editor can leave it again.
+export function jsonOptionalObjectNeedsToggle(
+    schema: JsonSchema | undefined,
+): boolean {
+    const resolved = resolveJsonSchemaRef(schema);
+    if (!resolved || resolved.default !== undefined) return false;
+    if (jsonSchemaBranches(resolved).length > 0) return false;
+    if (jsonSchemaEnumValues(resolved).length > 0) return false;
+    if (resolved.additionalProperties && typeof resolved.additionalProperties === "object") return false;
+    if (jsonSchemaType(resolved) !== "object") return false;
+    const properties = jsonSchemaProperties(resolved);
+    return [...jsonSchemaRequired(resolved)].some(name =>
+        resolveJsonSchemaRef(properties[name])?.default === undefined);
 }
 
 export function optionalObjectToggleNode(
@@ -2149,6 +2222,10 @@ export function schemaFieldNode(
     authoredConfig: Record<string, unknown> = config,
     context?: SchemaEditContext,
     referenceOptions?: EditInputHint["options"],
+    // Applies to this node only, never its descendants: bespoke builders that
+    // already provide their own add/remove affordances opt out of the
+    // automatic off/on control for optional objects.
+    autoToggleOptionalObject = true,
 ): EditNode {
     const path = [...rootPath, key];
     const description = schemaDescription(schema);
@@ -2218,6 +2295,43 @@ export function schemaFieldNode(
         return mark(objectRefNode(path, key, value, description, userRequired, externalRef));
     }
     if (schemaShape(schema)) {
+        if (
+            autoToggleOptionalObject
+            && !userRequired
+            && !valueDefaulted
+            && (value === undefined || value === null || isPlainObject(value))
+            && zodOptionalObjectNeedsToggle(schema)
+        ) {
+            const enabled = isPlainObject(value);
+            const children = enabled
+                ? zodObjectNode(path, key, schema, value as Record<string, unknown>, authoredValue, userRequired, description, expert, presence, context).children ?? []
+                : [];
+            return mark(finalizeNode({
+                id: `edit:${path.join(".")}`,
+                path,
+                label: `${key}: < ${enabled ? OPTIONAL_OBJECT_ENABLED : OPTIONAL_OBJECT_DISABLED} >`,
+                value: enabled ? OPTIONAL_OBJECT_ENABLED : OPTIONAL_OBJECT_DISABLED,
+                valueKind: "union",
+                presence,
+                expert,
+                description,
+                status: "ok",
+                diagnostics: [],
+                variants: [
+                    {
+                        label: OPTIONAL_OBJECT_DISABLED,
+                        value: OPTIONAL_OBJECT_DISABLED,
+                        description: "Omit this optional configuration block.",
+                    },
+                    {
+                        label: OPTIONAL_OBJECT_ENABLED,
+                        value: OPTIONAL_OBJECT_ENABLED,
+                        description: "Provide values for this configuration block.",
+                    },
+                ],
+                children,
+            }));
+        }
         if (isPlainObject(value)) {
             return mark(zodObjectNode(path, key, schema, value, authoredValue, userRequired, description, expert, presence, context));
         }
