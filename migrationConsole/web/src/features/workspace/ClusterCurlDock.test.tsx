@@ -301,6 +301,43 @@ describe("cluster curl dock", () => {
     })).not.toBeInTheDocument();
   });
 
+  it("adopts only another main tab's pinned explorers from a cross-tab update", async () => {
+    server.use(successfulCurlHandler([]));
+    renderDock();
+    const pinnedFromOtherTab = JSON.stringify([{
+      ...sourceCluster,
+      id: "other-tab",
+      method: "GET",
+      path: "/_cluster/health",
+      pinned: true,
+    }]);
+
+    // Another main-workspace tab saved its pinned set.
+    act(() => {
+      globalThis.dispatchEvent(new StorageEvent("storage", {
+        key: "workflow-manage-cluster-curl:pinned:v1",
+        newValue: pinnedFromOtherTab,
+      }));
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("region", { name: "Curl explorer 1" }))
+        .toHaveTextContent("/_cluster/health");
+    });
+
+    // The other tab's unpinned working panes are its own business.
+    act(() => {
+      globalThis.dispatchEvent(new StorageEvent("storage", {
+        key: "workflow-manage-cluster-curl:workspace:v1",
+        newValue: JSON.stringify([{
+          ...sourceCluster, id: "scratch", method: "GET", path: "/scratch",
+        }]),
+      }));
+    });
+    expect(screen.getByRole("region", { name: "Curl explorer 1" }))
+      .toHaveTextContent("/_cluster/health");
+    expect(screen.queryByText("/scratch")).not.toBeInTheDocument();
+  });
+
   it("reorders explorers without an additional dependency", async () => {
     server.use(successfulCurlHandler([]));
     const user = userEvent.setup();

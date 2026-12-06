@@ -623,21 +623,26 @@ export function ClusterCurlDock({
 
   useEffect(() => {
     // Only shared browser storage emits cross-tab events; a dashboard tab's
-    // in-memory panes belong to that tab alone.
+    // in-memory panes belong to that tab alone. Another main-workspace tab
+    // shares exactly the pinned set, mirroring how panes are loaded, so a
+    // cross-tab update can never introduce the other tab's unpinned panes.
     if (!storage.shared) return;
+    const sharedKey = standalone
+      ? CURL_WORKSPACE_STORAGE_KEY
+      : PINNED_CURL_STORAGE_KEY;
     const availableIds = new Set(
       availableClusters.map((cluster) => cluster.nodeId),
     );
-    const syncWorkspace = (event: StorageEvent) => {
-      if (event.key !== CURL_WORKSPACE_STORAGE_KEY) return;
+    const syncExplorers = (event: StorageEvent) => {
+      if (event.key !== sharedKey) return;
       setExplorers(
-        parseStoredExplorers(event.newValue, false)
+        parseStoredExplorers(event.newValue, !standalone)
           .filter((explorer) => availableIds.has(explorer.nodeId)),
       );
     };
-    globalThis.addEventListener("storage", syncWorkspace);
-    return () => globalThis.removeEventListener("storage", syncWorkspace);
-  }, [availableClusters, storage]);
+    globalThis.addEventListener("storage", syncExplorers);
+    return () => globalThis.removeEventListener("storage", syncExplorers);
+  }, [availableClusters, standalone, storage]);
 
   const addExplorer = () => {
     const target = activeCluster
