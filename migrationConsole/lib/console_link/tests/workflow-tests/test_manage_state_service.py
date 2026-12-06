@@ -1424,3 +1424,61 @@ def test_revisions_are_deterministic_and_change_only_for_node_and_ancestors():
         first.nodes["resource:trafficreplays:replay"].revision
         == third.nodes["resource:trafficreplays:replay"].revision
     )
+
+
+def _waiting_snapshot_sections(wait_target):
+    resource = ResourceNode(
+        name="source-snap1",
+        plural="datasnapshots",
+        phase="Created",
+        depends_on=["capture-proxy"],
+        spec={},
+        status={},
+        workflow_progress=[{
+            "id": "wait",
+            "display_name": "waitIndefinitelyForProxyDeps(0:name:capture-proxy)",
+            "phase": "Running",
+            "started_at": "2026-12-06T17:49:34Z",
+            "inputs": {"parameters": [
+                {"name": "resourceName", "value": wait_target},
+            ]},
+            "children": [],
+        }],
+    )
+    return [
+        ResourceSection(
+            name="Snapshot Migration",
+            groups=[
+                ResourceGroup(
+                    plural="datasnapshots",
+                    display_name="Snapshots",
+                    resources=[resource],
+                ),
+            ],
+        ),
+    ]
+
+
+def test_resource_blocked_on_another_resource_reads_as_waiting_not_running():
+    snapshot = _service({}).build_snapshot(
+        _waiting_snapshot_sections("capture-proxy"),
+    )
+
+    resource = _node(snapshot, "datasnapshots:source-snap1")
+    step = snapshot.nodes[resource.child_ids[0]]
+    assert step.label == "Waiting for: capture-proxy"
+    assert (step.phase, step.status) == ("Waiting", "pending")
+    assert resource.value_summary == "Waiting for capture-proxy"
+    # The running wait no longer rolls up into the resource as running.
+    assert resource.status == "pending"
+
+
+def test_resource_waiting_for_its_own_completion_still_reads_as_running():
+    snapshot = _service({}).build_snapshot(
+        _waiting_snapshot_sections("source-snap1"),
+    )
+
+    resource = _node(snapshot, "datasnapshots:source-snap1")
+    step = snapshot.nodes[resource.child_ids[0]]
+    assert (step.phase, step.status) == ("Running", "running")
+    assert resource.value_summary == "Created"

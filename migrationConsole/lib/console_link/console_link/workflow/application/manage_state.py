@@ -467,7 +467,11 @@ class ManageStateService:
             description=f"{resource.plural}/{resource.name}",
             phase=resource.phase,
             status=_resource_status(resource, diagnostics),
-            value_summary=_resource_value_summary(resource, comparisons),
+            value_summary=_resource_value_summary(
+                resource,
+                comparisons,
+                _dependency_wait_targets(resource),
+            ),
             created_at=resource.created_at,
             activity_at=_resource_activity_at(resource),
             diagnostics=diagnostics,
@@ -515,6 +519,8 @@ class ManageStateService:
         display_step = maybe_rewrite_wait_step(dict(step))
         label = str(display_step.get("display_name") or step_key)
         phase = get_node_phase(step)
+        if _dependency_wait_target(owner, step):
+            phase = "Waiting"
         external_target = _external_approval_target(owner, step)
         approval_failure = _approval_failure_diagnostic(owner, step)
         if approval_failure:
@@ -872,6 +878,37 @@ def _iter_workflow_steps(
     for step in steps:
         yield step
         yield from _iter_workflow_steps(step.get("children", []))
+
+
+def _dependency_wait_target(
+    owner: ResourceNode,
+    step: Mapping[str, Any],
+) -> Optional[str]:
+    """Name the other resource an active wait step is blocked on, if any.
+
+    A resource's wait for its own completion names the resource itself and is
+    real progress. A wait that names a different resource - a snapshot waiting
+    for its capture proxy, a replayer waiting for a snapshot migration - means
+    this resource has not started its own work yet.
+    """
+    if is_approval_node(dict(step)) or get_node_phase(step) not in ("Running", "Pending"):
+        return None
+    base_name = str(step.get("display_name") or "").split("(")[0].strip()
+    if not base_name.startswith("wait"):
+        return None
+    target = (get_node_input_parameter(dict(step), "resourceName") or "").strip()
+    if not target or target == owner.name:
+        return None
+    return target
+
+
+def _dependency_wait_targets(resource: ResourceNode) -> List[str]:
+    targets: List[str] = []
+    for step in _iter_workflow_steps(resource.workflow_progress or []):
+        target = _dependency_wait_target(resource, step)
+        if target and target not in targets:
+            targets.append(target)
+    return targets
 
 
 def _resource_workflow_diagnostics(
@@ -1280,6 +1317,7 @@ def _nested_value(source: Mapping[str, Any], path: str) -> Tuple[bool, Any]:
 def _resource_value_summary(
     resource: ResourceNode,
     comparisons: Sequence[ManageComparison],
+    waiting_for: Sequence[str] = (),
 ) -> str:
     presence = resource.config_presence or {}
     deployed = presence.get("deployed", True)
@@ -1300,6 +1338,8 @@ def _resource_value_summary(
         return f"{pending} change{'s' if pending != 1 else ''} to submit"
     if submitted:
         return f"{submitted} pending change{'s' if submitted != 1 else ''}"
+    if waiting_for:
+        return f"Waiting for {', '.join(waiting_for)}"
     return resource.phase
 
 
@@ -1348,6 +1388,7 @@ def _phase_status(phase: Optional[str]) -> str:
         "created",
         "deleting",
         "pending",
+        "waiting",
         "initialized",
         "pending config",
     }:
