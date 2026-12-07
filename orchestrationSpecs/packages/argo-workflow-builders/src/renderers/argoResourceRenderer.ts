@@ -23,7 +23,6 @@ import {
     YamlPlainSafeStringExpression
 } from "../models/expression";
 import {NamedTask} from "../models/sharedTypes";
-import * as _ from 'lodash';
 import {RawYaml, toSafeYamlOutput} from "../utils";
 import {SynchronizationConfig} from "../models/synchronization";
 
@@ -179,9 +178,13 @@ function formatContainerEnvs(envVars: Record<string, ExpressionOrConfigMapValue<
             return {name, value: renderResourceManifest(value.resourceManifest)};
         }
         const rendered = transformExpressionsDeep(value);
-        return isEnvironmentVariableValueSource(value)
-            ? {name, valueFrom: _.omit(rendered, "type")}
-            : {name, value: rendered};
+        if (isEnvironmentVariableValueSource(value)) {
+            const {type: _type, ...valueFrom} = rendered as EnvironmentVariableValueSource<string> & {
+                type?: unknown
+            };
+            return {name, valueFrom};
+        }
+        return {name, value: rendered};
     });
 }
 

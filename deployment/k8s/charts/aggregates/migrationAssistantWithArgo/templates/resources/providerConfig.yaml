@@ -6,6 +6,7 @@ metadata:
     # Necessary label for Argo to pull values from a configmap
     workflows.argoproj.io/configmap-type: Parameter
 data:
+  workflowWebClusterName: {{ .Values.cluster.displayName | default .Values.aws.eksClusterName | quote }}
   # The target cloud provider, used by workflow templates to select
   # cloud-specific behavior at runtime (e.g. the capture proxy's internal
   # load-balancer annotation). Rendered unconditionally with the key always

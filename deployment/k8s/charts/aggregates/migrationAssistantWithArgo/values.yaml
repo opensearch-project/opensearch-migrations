@@ -123,6 +123,9 @@ gcp:
 
 # EKS cluster configuration for Karpenter NodeClass
 cluster:
+  # Optional WebUI label. EKS defaults to aws.eksClusterName and workflowWeb.sh
+  # can supply the local cluster name. This name is only used for display.
+  displayName: ""
   # Set to true for EKS clusters with Karpenter, false for other cluster types
   dedicatedKarpenterNodePoolForMigrationConsole: false
   useCustomKarpenterNodePool: false
