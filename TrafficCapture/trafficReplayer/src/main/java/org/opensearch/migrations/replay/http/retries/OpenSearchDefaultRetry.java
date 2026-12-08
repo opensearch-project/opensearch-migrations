@@ -296,6 +296,9 @@ public final class OpenSearchDefaultRetry implements RequestReplayOwner.RetryPol
         if (isTargetThrottle(status.getAsInt(), targetResponse)) {
             return false;
         }
+        if (isExistingSourceGeneratedIdCreate(preparedRequest, status.getAsInt())) {
+            return false;
+        }
         if (preparedRequest.retryRequestKind()
             == NettyPacketToHttpConsumer.PreparedRequest.RetryRequestKind.BULK) {
             var code = status.getAsInt();
@@ -333,6 +336,9 @@ public final class OpenSearchDefaultRetry implements RequestReplayOwner.RetryPol
             return new RetryDecision.RetryRequired();
         }
         var targetStatus = status.getAsInt();
+        if (isExistingSourceGeneratedIdCreate(preparedRequest, targetStatus)) {
+            return new RetryDecision.TargetServerAttemptsFinished();
+        }
         if (preparedRequest.retryRequestKind()
             == NettyPacketToHttpConsumer.PreparedRequest.RetryRequestKind.BULK) {
             if (targetStatus == 429 || targetStatus / 100 == 5) {
@@ -405,6 +411,19 @@ public final class OpenSearchDefaultRetry implements RequestReplayOwner.RetryPol
                 responseBytes.release();
             }
         }
+    }
+
+    /**
+     * The ID is unique to the source write, so a 409 means the target already has this document, from the
+     * backfill or an earlier attempt. Retrying would get the same 409.
+     */
+    private static boolean isExistingSourceGeneratedIdCreate(
+        NettyPacketToHttpConsumer.PreparedRequest preparedRequest,
+        int targetStatus
+    ) {
+        return targetStatus == 409
+            && preparedRequest.retryRequestKind()
+                == NettyPacketToHttpConsumer.PreparedRequest.RetryRequestKind.SOURCE_GENERATED_ID_CREATE;
     }
 
     private static boolean retryIsUnnecessaryGivenStatusCode(int statusCode) {

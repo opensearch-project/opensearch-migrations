@@ -1917,7 +1917,8 @@ class TrafficReplayerTopLevelConstructionTest {
 
     private static RequestReplayOwner.RequestPreparer<
         HttpMessageAndTimestamp.Request,
-        NettyPacketToHttpConsumer.PreparedRequest
+        NettyPacketToHttpConsumer.PreparedRequest,
+        HttpMessageAndTimestamp.Response
     >
     filteredPreparer() {
         return (requestId, sourceRequest, replayContext) ->

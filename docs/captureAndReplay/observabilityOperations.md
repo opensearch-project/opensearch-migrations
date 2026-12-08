@@ -178,6 +178,36 @@ Use the age together with:
 The age is intentionally a tuple-durability signal rather than an object-key metric.
 Bucket and object key remain log-only identities.
 
+### Source-generated IDs
+
+These counters are recorded only with `--preserve-source-generated-ids`. Each selected
+request (`POST /<index>/_doc` without an ID, or `_bulk`) is counted once when it is
+prepared, so replaying the same capture again gives the same totals.
+
+| Instrument | Type / unit | Bounded attributes | Healthy expectation |
+|---|---|---|---|
+| `replaySourceGeneratedIdRequests` | counter / requests | `sourceGeneratedIdOutcome` | Mostly `REWRITTEN`; see below |
+| `replaySourceGeneratedIdBulkItems` | counter / items | `sourceGeneratedIdBulkItemOutcome` | `ID_ADDED` for auto-ID lines; see below |
+
+`sourceGeneratedIdOutcome` values:
+
+- `REWRITTEN`: the write was replayed with the source's ID.
+- `NOTHING_TO_REWRITE`: a bulk request with no line that could take an ID, replayed
+  unchanged. Expected for bulk requests whose lines all have IDs, and for clients that
+  filter `_id` out of bulk responses.
+- `SOURCE_STATUS_NOT_OK`: the source rejected the write, so it is replayed unchanged.
+- `SOURCE_RESPONSE_UNAVAILABLE`: no complete source response was captured in time. The
+  target generates its own ID. Should be zero or low.
+- `NO_ID_IN_RESPONSE`, `ITEM_COUNT_MISMATCH`, `PARSE_ERROR`: the source response
+  couldn't be used. Should be zero; investigate the replayer's DEBUG
+  `event=source_generated_id_unchanged` log lines and WARN parse failures.
+
+`sourceGeneratedIdBulkItemOutcome` values: `ID_ADDED`, `HAD_ID` (the line already had
+an ID), `NOT_INDEX_OR_CREATE` (`update` or `delete`), `SOURCE_ITEM_FAILED`, and
+`NO_ID_IN_ITEM`. A high `NO_ID_IN_ITEM` count means the client sends `filter_path`
+without `items.*._id`, as the Beats and Logstash Elasticsearch outputs do by default;
+those documents get new IDs on the target.
+
 ## Conservation checks
 
 Evaluate deltas over the same time window and include the current up-down value:

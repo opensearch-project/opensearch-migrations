@@ -58,6 +58,7 @@ public final class OutstandingOperationRegistry {
 
     public enum WaitReason {
         SUBMITTING,
+        WAITING_FOR_SOURCE_RESPONSE_BEFORE_PREPARATION,
         PREPARING,
         WAITING_FOR_PERMIT,
         WAITING_FOR_TARGET,

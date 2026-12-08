@@ -133,12 +133,27 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
     }
 
     @FunctionalInterface
-    public interface RequestPreparer<S, P> {
+    public interface RequestPreparer<S, P, F> {
         PreparationOperation<P> begin(
             ReplayRequestId requestId,
             S sourceRequest,
             IReplayContexts.IRequestTransformationContext replayContext
         );
+
+        /** Whether preparing this request needs its source response, such as an ID the source generated. */
+        default boolean requiresSourceResponse(S sourceRequest) {
+            return false;
+        }
+
+        /** Called instead of the three-argument form for requests that {@link #requiresSourceResponse} selects. */
+        default PreparationOperation<P> begin(
+            ReplayRequestId requestId,
+            S sourceRequest,
+            IReplayContexts.IRequestTransformationContext replayContext,
+            RetrySourceResponse<F> sourceResponse
+        ) {
+            return begin(requestId, sourceRequest, replayContext);
+        }
     }
 
     public interface RetryPolicy<P, R, F> {
@@ -208,11 +223,16 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
 
     private sealed interface PreparationState<P>
         permits PreparationState.Admitted,
+            PreparationState.WaitingForSourceResponse,
             PreparationState.Preparing,
             PreparationState.Ready,
             PreparationState.Cancelled {
 
         record Admitted<P>() implements PreparationState<P> {}
+
+        record WaitingForSourceResponse<P>(
+            OutstandingOperationRegistry.Registration registration
+        ) implements PreparationState<P> {}
 
         record Preparing<P>(
             PreparationOperation<P> operation,
@@ -358,7 +378,7 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
     private final EventLoop eventLoop;
     private final Clock clock;
     private final LongSupplier nanoTime;
-    private final RequestPreparer<S, P> preparer;
+    private final RequestPreparer<S, P, F> preparer;
     private final RetryPolicy<P, R, F> retryPolicy;
     private final int maximumResponseRetries;
     private final TargetChannelPort<P, R> targetChannel;
@@ -400,7 +420,7 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
         @NonNull EventLoop eventLoop,
         @NonNull Clock clock,
         @NonNull LongSupplier nanoTime,
-        @NonNull RequestPreparer<S, P> preparer,
+        @NonNull RequestPreparer<S, P, F> preparer,
         @NonNull RetryPolicy<P, R, F> retryPolicy,
         @NonNull TargetChannelPort<P, R> targetChannel,
         @NonNull TupleFactory<S, P, R, F, T> tupleFactory,
@@ -473,6 +493,39 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
             );
             return;
         }
+        final boolean needsSource;
+        try {
+            needsSource = preparer.requiresSourceResponse(sourceRequest);
+        } catch (Throwable failure) {
+            impossible("request preparation source-response requirement", failure);
+            return;
+        }
+        if (!needsSource) {
+            startPreparation(null);
+        } else if (retrySourceState instanceof RetrySourceState.Unresolved<F>) {
+            preparationState = new PreparationState.WaitingForSourceResponse<>(
+                operations.register(
+                    partitionGenerationId(),
+                    connectionProcessingId(),
+                    requestId(),
+                    OperationType.RETRY_SOURCE_RESPONSE_WAIT,
+                    nominalTargetTime,
+                    WaitReason.WAITING_FOR_SOURCE_RESPONSE_BEFORE_PREPARATION
+                )
+            );
+        } else {
+            startPreparation(retrySourceForPreparation());
+        }
+    }
+
+    private RetrySourceResponse<F> retrySourceForPreparation() {
+        return retrySourceState instanceof RetrySourceState.Complete<F> complete
+            ? new CompleteSourceResponseForRetry<>(complete.response())
+            : new SourceResponseUnavailableForRetry<>();
+    }
+
+    /** @param sourceResponse null when the preparer does not need the source response */
+    private void startPreparation(RetrySourceResponse<F> sourceResponse) {
         var registration = operations.register(
             partitionGenerationId(),
             connectionProcessingId(),
@@ -485,7 +538,9 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
         var transformationContext = replayContext.createTransformationContext();
         try {
             operation = Objects.requireNonNull(
-                preparer.begin(requestId(), sourceRequest, transformationContext),
+                sourceResponse == null
+                    ? preparer.begin(requestId(), sourceRequest, transformationContext)
+                    : preparer.begin(requestId(), sourceRequest, transformationContext, sourceResponse),
                 "request preparer returned no operation"
             );
             preparationState = new PreparationState.Preparing<>(
@@ -1296,6 +1351,11 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
     }
 
     private void sourceResponseChanged() {
+        if (preparationState instanceof PreparationState.WaitingForSourceResponse<P> waiting
+            && !(retrySourceState instanceof RetrySourceState.Unresolved<F>)) {
+            operations.complete(waiting.registration());
+            startPreparation(retrySourceForPreparation());
+        }
         if (targetServerState
             instanceof TargetServerState.WaitingForRetrySourceResponse<R> waiting) {
             operations.complete(waiting.registration());
@@ -1537,6 +1597,10 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
         switch (preparationState) {
             case PreparationState.Admitted<P> ignored ->
                 preparationState = new PreparationState.Cancelled<>(cause);
+            case PreparationState.WaitingForSourceResponse<P> waiting -> {
+                operations.complete(waiting.registration());
+                preparationState = new PreparationState.Cancelled<>(cause);
+            }
             case PreparationState.Preparing<P> preparing -> {
                 try {
                     preparing.operation().cancel(cause);

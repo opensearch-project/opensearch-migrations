@@ -332,7 +332,7 @@ public final class TargetConnectionOwner<S, P extends AutoCloseable, R, F, T> {
     private final Clock clock;
     private final LongSupplier nanoTime;
     private final Function<Instant, Instant> replayTimeMapper;
-    private final RequestReplayOwner.RequestPreparer<S, P> preparer;
+    private final RequestReplayOwner.RequestPreparer<S, P, F> preparer;
     private final RequestReplayOwner.RetryPolicy<P, R, F> retryPolicy;
     private final int maximumResponseRetries;
     private final TargetChannelPort<P, R> targetChannel;
@@ -371,7 +371,7 @@ public final class TargetConnectionOwner<S, P extends AutoCloseable, R, F, T> {
         @NonNull Clock clock,
         @NonNull LongSupplier nanoTime,
         @NonNull Function<Instant, Instant> replayTimeMapper,
-        @NonNull RequestReplayOwner.RequestPreparer<S, P> preparer,
+        @NonNull RequestReplayOwner.RequestPreparer<S, P, F> preparer,
         @NonNull RequestReplayOwner.RetryPolicy<P, R, F> retryPolicy,
         @NonNull TargetChannelPort<P, R> targetChannel,
         @NonNull TupleWriter<T> tupleWriter,
@@ -409,7 +409,7 @@ public final class TargetConnectionOwner<S, P extends AutoCloseable, R, F, T> {
         @NonNull Clock clock,
         @NonNull LongSupplier nanoTime,
         @NonNull Function<Instant, Instant> replayTimeMapper,
-        @NonNull RequestReplayOwner.RequestPreparer<S, P> preparer,
+        @NonNull RequestReplayOwner.RequestPreparer<S, P, F> preparer,
         @NonNull RequestReplayOwner.RetryPolicy<P, R, F> retryPolicy,
         @NonNull TargetChannelPort<P, R> targetChannel,
         @NonNull TupleWriter<T> tupleWriter,
@@ -448,7 +448,7 @@ public final class TargetConnectionOwner<S, P extends AutoCloseable, R, F, T> {
         @NonNull Clock clock,
         @NonNull LongSupplier nanoTime,
         @NonNull Function<Instant, Instant> replayTimeMapper,
-        @NonNull RequestReplayOwner.RequestPreparer<S, P> preparer,
+        @NonNull RequestReplayOwner.RequestPreparer<S, P, F> preparer,
         @NonNull RequestReplayOwner.RetryPolicy<P, R, F> retryPolicy,
         @NonNull TargetChannelPort<P, R> targetChannel,
         @NonNull TupleWriter<T> tupleWriter,

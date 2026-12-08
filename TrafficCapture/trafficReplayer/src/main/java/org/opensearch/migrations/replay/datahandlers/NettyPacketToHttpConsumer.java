@@ -78,7 +78,12 @@ public final class NettyPacketToHttpConsumer
     ) implements AutoCloseable {
         public enum RetryRequestKind {
             STANDARD,
-            BULK
+            BULK,
+            /**
+             * A single-document create whose ID came from the source's response. The ID is unique to that
+             * source write, so a 409 means the document is already on the target.
+             */
+            SOURCE_GENERATED_ID_CREATE
         }
 
         public PreparedRequest(
@@ -86,6 +91,18 @@ public final class NettyPacketToHttpConsumer
             @NonNull Duration packetInterval
         ) {
             this(request, packetInterval, classifyRetryRequest(request));
+        }
+
+        public PreparedRequest(
+            @NonNull OwnedPreparedRequest request,
+            @NonNull Duration packetInterval,
+            boolean sourceGeneratedIdCreate
+        ) {
+            this(
+                request,
+                packetInterval,
+                sourceGeneratedIdCreate ? RetryRequestKind.SOURCE_GENERATED_ID_CREATE : classifyRetryRequest(request)
+            );
         }
 
         public PreparedRequest {
