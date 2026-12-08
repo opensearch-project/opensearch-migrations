@@ -28,7 +28,7 @@ welcome feedback and contributions to optimize costs.
 | kindTesting.sh                    | (Re)deploys a local kind cluster and installs the migration assistant with a source and target  |
 | localTestingCommon.sh             | Contains shared code for kindTesting.sh and kindCleanup.sh                                      |
 | package-transoforms.sh            | Builds and pushes an OCI image containing user transform files                                  |
-| redeployMigrationConsole.sh       | Removes possible image cache in kind and calls `helm upgrade` to redeploy the migration console |
+| redeployMigrationConsole.sh       | Out of date and doesn't work with `kindTesting.sh` clusters; see [Testing a Code Change in a Local kind Cluster](#testing-a-code-change-in-a-local-kind-cluster) instead |
 | update_deps.sh                    | Updates dependencies of helm charts                                                             |
 | updateArgoWorkflowTemplate.sh     | Updates `clusterWorkflows.yaml` in case changes were made to it and need update in running argo |
 | workflowWeb.sh                    | Starts and port-forwards the packaged Workflow Web UI from the migration console                 |
@@ -209,6 +209,90 @@ them.
 If you want the kind cluster to run on OrbStack instead of Docker Desktop, switch the active Docker context before
 running the script so `docker` and
 `kind` target the same backend.
+
+Before running `kindTesting.sh` for the first time, check these requirements.
+
+* Use kind v0.31.0 or later. The chart requires Kubernetes 1.35 or later, and older kind releases create clusters
+  with an older Kubernetes version by default, so the chart install fails.
+* Raise the host's inotify limits. kind nodes share the host kernel's limits, and Fluent Bit crashes with
+  `Too many open files` when they are low.
+
+  ```bash
+  sudo sysctl -w fs.inotify.max_user_instances=512 fs.inotify.max_user_watches=524288
+  ```
+
+* Set up the migration console's Python environment. Building the migration console image generates the Workflow
+  Web UI's OpenAPI document, which needs a Python environment that can import `console_link`.
+
+  ```bash
+  cd migrationConsole && PIPENV_VENV_IN_PROJECT=1 pipenv install --deploy
+  ```
+
+## Testing a Code Change in a Local kind Cluster
+
+After `kindTesting.sh` has deployed the Migration Assistant, you don't need to rerun it for every change. Rebuild
+only the image you changed, push it to the local registry, and restart the pods that use it.
+
+`kindTesting.sh` installs every Migration Assistant image with the `latest` tag and `pullPolicy: Always`, and passes
+the same policy to the pods that workflows create. A pod pulls the newest `latest` image whenever it starts, so
+pods started after the push run your change. Pods that are already running keep the old image until they restart.
+
+### 1. Rebuild the image you changed
+
+Run the Gradle task for the changed image from the repository root.
+
+| Code you changed | Gradle task |
+|------------------|-------------|
+| Migration console (`migrationConsole`), the Workflow Web UI, or the workflow templates and config processor in `orchestrationSpecs` | `:buildKit_migrationConsole_amd64` |
+| Reindex-from-Snapshot (`DocumentsFromSnapshotMigration` and the libraries it uses) | `:buildKit_reindexFromSnapshot_amd64` |
+| Traffic replayer | `:TrafficCapture:trafficReplayer:jib_amd64` |
+| Capture proxy | `:TrafficCapture:trafficCaptureProxyServer:jib_amd64` |
+
+Pass the same builder and registry that `kindTesting.sh` uses. This example rebuilds the migration console.
+
+```bash
+./gradlew :buildKit_migrationConsole_amd64 -Pbuilder=builder-kind-ma -PregistryEndpoint=localhost:5001
+```
+
+On an arm64 machine, such as Apple Silicon, replace `_amd64` with `_arm64`. If you set `KIND_CLUSTER_NAME`,
+the builder is `builder-kind-<cluster name>`. Always pass `-Pbuilder`, because without it Gradle derives the
+builder name from your current kube context, which may point at a different cluster.
+
+Each task rebuilds the image and the base images it depends on, then pushes `latest` to the local registry. A
+migration console rebuild takes about a minute when nothing else has changed.
+
+### 2. Run the new image
+
+* **Migration console.** Restart the console so it pulls the new image.
+
+  ```bash
+  kubectl --context kind-ma -n ma rollout restart statefulset/migration-console
+  kubectl --context kind-ma -n ma rollout status statefulset/migration-console
+  ```
+
+* **Workflow templates.** The workflow templates are built into the migration console image, but a Helm hook
+  applies them to the cluster, so restarting the console does not update them. Run a Helm upgrade to apply them.
+  `--reuse-values` keeps the image settings that `kindTesting.sh` passed on its command line.
+
+  ```bash
+  cd deployment/k8s
+  helm --kube-context kind-ma -n ma upgrade ma charts/aggregates/migrationAssistantWithArgo --reuse-values --wait --timeout 10m
+  ```
+
+* **Reindex-from-Snapshot, traffic replayer and capture proxy.** Workflows create these pods, and new pods use the
+  new image. Submit a new workflow, or delete the running pods so their Deployments recreate them with the new
+  image.
+
+* **Helm chart changes.** Rerun `kindTesting.sh`. It reuses the existing cluster, rebuilds and pushes the images,
+  skipping build steps that are up to date, and upgrades both Helm releases with the right values. It doesn't
+  restart pods whose specification is unchanged, so if you also changed the migration console, restart it as
+  shown above.
+
+To confirm that a pod runs the new image, check that its image digest changes after the restart.
+
+```bash
+kubectl --context kind-ma -n ma get pod migration-console-0 -o jsonpath='{.status.containerStatuses[0].imageID}'
+```
 
 ## Deploying
 

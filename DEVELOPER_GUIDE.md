@@ -89,6 +89,9 @@ that up.
 ./gradlew :buildImages:buildImagesToRegistry
 ```
 
+To rebuild a single image after a code change and run it in a local kind cluster, see
+[Testing a Code Change in a Local kind Cluster](deployment/k8s/README.md#testing-a-code-change-in-a-local-kind-cluster).
+
 ## Running the Project
 
 * Running the project in [Kubernetes](deployment/k8s/README.md) 
