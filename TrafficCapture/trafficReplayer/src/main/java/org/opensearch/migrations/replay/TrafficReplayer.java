@@ -344,7 +344,8 @@ public class TrafficReplayer {
             names = { "--preserve-source-generated-ids" },
             arity = 0,
             description = "Replay writes that let the source generate the document ID with the ID the source "
-                + "generated. Selected requests wait for their source response before preparation.")
+                + "generated. Selected requests wait for their source response before preparation. A 409 on a "
+                + "rewritten single write finishes without a retry.")
         boolean preserveSourceGeneratedIds;
         @Parameter(
             required = false,

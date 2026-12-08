@@ -1,8 +1,18 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * The OpenSearch Contributors require contributions made to
+ * this file be licensed under the Apache-2.0 license or a
+ * compatible open source license.
+ */
 package org.opensearch.migrations.replay;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.Collection;
+import java.util.Map;
+import java.util.stream.Collectors;
 import java.util.zip.GZIPOutputStream;
 
 import org.opensearch.migrations.replay.lifecycle.RequestReplayOwner;
@@ -11,6 +21,10 @@ import org.opensearch.migrations.replay.tracing.SourceGeneratedIdMetrics.BulkIte
 import org.opensearch.migrations.replay.tracing.SourceGeneratedIdMetrics.Outcome;
 import org.opensearch.migrations.tracing.InMemoryInstrumentationBundle;
 
+import io.opentelemetry.api.OpenTelemetry;
+import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.sdk.metrics.data.LongPointData;
+import io.opentelemetry.sdk.metrics.data.MetricData;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -80,7 +94,7 @@ class SourceGeneratedIdPreparerTest {
     void selectsWritesThatCanLetTheSourceGenerateTheId(String methodAndTarget, boolean selected) {
         var preparer = new SourceGeneratedIdPreparer<>(
             (id, source, context) -> null,
-            new SourceGeneratedIdMetrics(io.opentelemetry.api.OpenTelemetry.noop().getMeter("test"))
+            new SourceGeneratedIdMetrics(OpenTelemetry.noop().getMeter("test"))
         );
         Assertions.assertEquals(
             selected,
@@ -199,7 +213,8 @@ class SourceGeneratedIdPreparerTest {
         + "{\"index\":{\"_index\":\"logs\",\"_id\":\"mine\",\"status\":200}},"
         + "{\"update\":{\"_index\":\"logs\",\"_id\":\"u1\",\"status\":200}},"
         + "{\"delete\":{\"_index\":\"logs\",\"_id\":\"d1\",\"status\":200}},"
-        + "{\"index\":{\"_index\":\"logs\",\"_id\":\"gen-6\",\"status\":400,\"error\":{\"type\":\"mapper_parsing_exception\"}}}"
+        + "{\"index\":{\"_index\":\"logs\",\"_id\":\"gen-6\",\"status\":400,"
+        + "\"error\":{\"type\":\"mapper_parsing_exception\"}}}"
         + "]}";
     private static final String BULK_BODY_WITH_IDS = String.join("\n",
         "{\"create\":{\"_index\":\"logs\",\"_id\":\"gen-1\"}}",
@@ -216,7 +231,8 @@ class SourceGeneratedIdPreparerTest {
         "");
 
     private static String bulkRequest(String target, String extraHeaders, String body) {
-        return "POST " + target + " HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/x-ndjson\r\n" + extraHeaders
+        return "POST " + target + " HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/x-ndjson\r\n"
+            + extraHeaders
             + "Content-Length: " + body.getBytes(StandardCharsets.UTF_8).length + "\r\n\r\n" + body;
     }
 
@@ -319,7 +335,7 @@ class SourceGeneratedIdPreparerTest {
             Outcome.ITEM_COUNT_MISMATCH,
             outcome(bulk, complete(jsonResponse(200, "{\"items\":[{\"index\":{\"_id\":\"x\",\"status\":201}}]}")))
         );
-        Assertions.assertEquals(Outcome.ITEM_COUNT_MISMATCH, outcome(bulk, complete(jsonResponse(200, "{}"))));
+        Assertions.assertEquals(Outcome.NO_ID_IN_RESPONSE, outcome(bulk, complete(jsonResponse(200, "{}"))));
         Assertions.assertEquals(
             Outcome.ITEM_COUNT_MISMATCH,
             outcome(
@@ -327,7 +343,10 @@ class SourceGeneratedIdPreparerTest {
                 complete(jsonResponse(200, "{\"items\":[{\"index\":{\"_id\":\"x\",\"status\":201}}]}"))
             )
         );
-        Assertions.assertEquals(Outcome.NOTHING_TO_REWRITE, outcome(beats, complete(jsonResponse(200, BEATS_BULK_RESPONSE))));
+        Assertions.assertEquals(
+            Outcome.NOTHING_TO_REWRITE,
+            outcome(beats, complete(jsonResponse(200, BEATS_BULK_RESPONSE)))
+        );
         Assertions.assertEquals(Outcome.PARSE_ERROR, outcome(single, complete(jsonResponse(201, "not json"))));
         Assertions.assertEquals(Outcome.PARSE_ERROR, outcome(bulk, complete(jsonResponse(200, "{"))));
         Assertions.assertEquals(
@@ -344,7 +363,7 @@ class SourceGeneratedIdPreparerTest {
         );
         Assertions.assertEquals(Outcome.REWRITTEN, result.outcome());
         Assertions.assertEquals(
-            java.util.Map.of(
+            Map.of(
                 BulkItemOutcome.ID_ADDED, 2L,
                 BulkItemOutcome.HAD_ID, 1L,
                 BulkItemOutcome.NOT_INDEX_OR_CREATE, 2L,
@@ -368,7 +387,7 @@ class SourceGeneratedIdPreparerTest {
         );
         Assertions.assertEquals(Outcome.NOTHING_TO_REWRITE, result.outcome());
         Assertions.assertSame(original, result.request());
-        Assertions.assertEquals(java.util.Map.of(BulkItemOutcome.NO_ID_IN_ITEM, 2L), result.bulkItems());
+        Assertions.assertEquals(Map.of(BulkItemOutcome.NO_ID_IN_ITEM, 2L), result.bulkItems());
     }
 
     @Test
@@ -390,32 +409,86 @@ class SourceGeneratedIdPreparerTest {
                 null,
                 complete(jsonResponse(201, "{\"_id\":\"a\"}"))
             );
+            // Not selected by this preparer, so not counted, even when it's given a source response.
+            preparer.begin(
+                null,
+                request("GET /logs/_search HTTP/1.1\r\n" + HEADERS + BODY),
+                null,
+                complete(jsonResponse(200, "{}"))
+            );
 
             var recorded = telemetry.getFinishedMetrics();
             Assertions.assertEquals(
-                java.util.Map.of("NOTHING_TO_REWRITE", 1L, "REWRITTEN", 1L),
+                Map.of("NOTHING_TO_REWRITE", 1L, "REWRITTEN", 1L),
                 sumsByAttribute(recorded, SourceGeneratedIdMetrics.MetricNames.REQUESTS,
                     SourceGeneratedIdMetrics.OUTCOME_ATTRIBUTE)
             );
             Assertions.assertEquals(
-                java.util.Map.of("NO_ID_IN_ITEM", 2L),
+                Map.of("NO_ID_IN_ITEM", 2L),
                 sumsByAttribute(recorded, SourceGeneratedIdMetrics.MetricNames.BULK_ITEMS,
                     SourceGeneratedIdMetrics.BULK_ITEM_OUTCOME_ATTRIBUTE)
             );
         }
     }
 
-    private static java.util.Map<String, Long> sumsByAttribute(
-        java.util.Collection<io.opentelemetry.sdk.metrics.data.MetricData> recorded,
+    private static Map<String, Long> sumsByAttribute(
+        Collection<MetricData> recorded,
         String metricName,
-        io.opentelemetry.api.common.AttributeKey<String> attribute
+        AttributeKey<String> attribute
     ) {
         return recorded.stream()
             .filter(metric -> metric.getName().equals(metricName))
             .flatMap(metric -> metric.getLongSumData().getPoints().stream())
-            .collect(java.util.stream.Collectors.groupingBy(
+            .collect(Collectors.groupingBy(
                 point -> point.getAttributes().get(attribute),
-                java.util.stream.Collectors.summingLong(io.opentelemetry.sdk.metrics.data.LongPointData::getValue)
+                Collectors.summingLong(LongPointData::getValue)
             ));
+    }
+
+    @Test
+    void bulkOverTheSizeLimitIsReplayedUnchanged() {
+        var line = "{\"index\":{\"_index\":\"logs\"}}\n{\"n\":\"" + "x".repeat(1024) + "\"}\n";
+        var body = line.repeat(SourceGeneratedIdPreparer.MAX_BULK_REQUEST_BYTES / line.length() + 1);
+        var original = request(bulkRequest("/_bulk", "", body));
+        var result = SourceGeneratedIdPreparer.withSourceGeneratedId(
+            original,
+            complete(jsonResponse(200, "{\"items\":[{\"index\":{\"_id\":\"x\",\"status\":201}}]}"))
+        );
+        Assertions.assertEquals(Outcome.REQUEST_TOO_LARGE, result.outcome());
+        Assertions.assertSame(original, result.request());
+    }
+
+    @Test
+    void smileBulkIsAParseError() {
+        var original = request(
+            bulkRequest("/_bulk", "", BULK_BODY).replace("application/x-ndjson", "application/smile")
+        );
+        var result = SourceGeneratedIdPreparer.withSourceGeneratedId(
+            original,
+            complete(jsonResponse(200, BULK_RESPONSE))
+        );
+        Assertions.assertEquals(Outcome.PARSE_ERROR, result.outcome());
+        Assertions.assertNotNull(result.failure());
+    }
+
+    @Test
+    void bulkKeepsCrlfLineEndingsAndActionMetadata() {
+        var body = "{\"delete\":{\"_index\":\"logs\",\"_id\":\"d1\"}}\r\n"
+            + "{\"index\":{\"_index\":\"logs\",\"routing\":\"r1\",\"pipeline\":\"p\"}}\r\n{\"n\":1}\r\n";
+        var response = "{\"errors\":false,\"items\":[{\"delete\":{\"_id\":\"d1\",\"status\":200}},"
+            + "{\"index\":{\"_id\":\"gen-1\",\"status\":201}}]}";
+        var result = SourceGeneratedIdPreparer.withSourceGeneratedId(
+            request(bulkRequest("/_bulk", "", body)),
+            complete(jsonResponse(200, response))
+        );
+        Assertions.assertEquals(Outcome.REWRITTEN, result.outcome());
+        Assertions.assertTrue(text(result.request()).endsWith("\r\n\r\n"
+            + "{\"delete\":{\"_index\":\"logs\",\"_id\":\"d1\"}}\r\n"
+            + "{\"create\":{\"_index\":\"logs\",\"routing\":\"r1\",\"pipeline\":\"p\",\"_id\":\"gen-1\"}}\r\n"
+            + "{\"n\":1}\r\n"), text(result.request()));
+        Assertions.assertEquals(
+            Map.of(BulkItemOutcome.NOT_INDEX_OR_CREATE, 1L, BulkItemOutcome.ID_ADDED, 1L),
+            result.bulkItems()
+        );
     }
 }

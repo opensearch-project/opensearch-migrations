@@ -12,6 +12,8 @@ import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CancellationException;
 
+import org.opensearch.migrations.replay.identity.CancellationDeadline;
+import org.opensearch.migrations.replay.identity.CancellationGrace;
 import org.opensearch.migrations.replay.lifecycle.OutstandingOperationRegistry.WaitReason;
 
 import org.junit.jupiter.api.Assertions;
@@ -126,6 +128,28 @@ class TargetConnectionOwnerSourceBeforePreparationTest {
             CONNECTION,
             GENERATION,
             new CancellationException("force while waiting for the source response")
+        ));
+        fixture.eventLoop.runUntilIdle();
+
+        Assertions.assertFalse(waitingBeforePreparation(fixture));
+        Assertions.assertTrue(fixture.preparer.begun.isEmpty());
+        Assertions.assertEquals(List.of("cleanup-finished"), fixture.lifecycleEvents);
+        Assertions.assertTrue(fixture.fatalFailures.isEmpty());
+    }
+
+    @Test
+    void gracefulRevocationWhileWaitingCancelsTheUnstartedRequest() {
+        var fixture = new TargetConnectionOwnerTestSupport.Fixture();
+        fixture.preparer.sourceRequestsNeedingResponse.add("source-7");
+        fixture.admit(7, Instant.EPOCH);
+        fixture.eventLoop.runUntilIdle();
+        Assertions.assertTrue(waitingBeforePreparation(fixture));
+
+        fixture.owner.submit(new TargetConnectionOwner.GracefulConnectionCancellation<>(
+            CONNECTION,
+            GENERATION,
+            new CancellationGrace.Revocation(new CancellationDeadline(Duration.ofSeconds(5).toNanos())),
+            new CancellationException("graceful revocation while waiting for the source response")
         ));
         fixture.eventLoop.runUntilIdle();
 

@@ -1,3 +1,10 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * The OpenSearch Contributors require contributions made to
+ * this file be licensed under the Apache-2.0 license or a
+ * compatible open source license.
+ */
 package org.opensearch.migrations.replay.e2etests;
 
 import java.net.URI;
@@ -11,6 +18,8 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 
 import org.opensearch.migrations.replay.AggregatedRawResponse;
@@ -69,7 +78,8 @@ class SourceGeneratedIdReplayE2ETest {
     private static final String DOC_BODY = "{\"field\":\"value\"}";
     private static final String INDEX_REQUEST = "POST /logs/_doc HTTP/1.1\r\nHost: source\r\n"
         + "Content-Type: application/json\r\nContent-Length: " + DOC_BODY.length() + "\r\n\r\n" + DOC_BODY;
-    private static final String CREATED_RESPONSE_BODY = "{\"_index\":\"logs\",\"_id\":\"src-id-1\",\"result\":\"created\"}";
+    private static final String CREATED_RESPONSE_BODY =
+        "{\"_index\":\"logs\",\"_id\":\"src-id-1\",\"result\":\"created\"}";
     private static final String CREATED_RESPONSE = "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\n"
         + "Content-Length: " + CREATED_RESPONSE_BODY.length() + "\r\n\r\n" + CREATED_RESPONSE_BODY;
     private static final String GET_REQUEST = "GET /other HTTP/1.1\r\nHost: source\r\n\r\n";
@@ -81,7 +91,7 @@ class SourceGeneratedIdReplayE2ETest {
     @Test
     void sourceIdFromALaterRecordIsUsedOnTheTarget() throws Exception {
         var seen = new CopyOnWriteArrayList<String>();
-        var targetReceivedNanos = new java.util.concurrent.atomic.AtomicLong();
+        var targetReceivedNanos = new AtomicLong();
         try (var server = SimpleNettyHttpServer.makeServer(false, recording(seen, request -> {
             targetReceivedNanos.set(System.nanoTime());
             return created();
@@ -137,14 +147,7 @@ class SourceGeneratedIdReplayE2ETest {
 
     /** The body of a request the test server received. */
     private static String body(HttpRequest request) {
-        try {
-            var field = request.getClass().getDeclaredField("request");
-            field.setAccessible(true);
-            return ((io.netty.handler.codec.http.FullHttpRequest) field.get(request)).content()
-                .toString(StandardCharsets.UTF_8);
-        } catch (ReflectiveOperationException e) {
-            throw new AssertionError(e);
-        }
+        return ((SimpleNettyHttpServer.RequestToAdapter) request).getBodyAsString();
     }
 
     /** A document the backfill already copied returns 409 to the rewritten create, which must not be retried. */
@@ -227,7 +230,10 @@ class SourceGeneratedIdReplayE2ETest {
             releaseOther.complete(null);
             harness.awaitTuples(3, COMPLETION_TIMEOUT);
 
-            Assertions.assertEquals(List.of("GET /other", "GET /other", "PUT /logs/_doc/src-id-1?op_type=create"), seen);
+            Assertions.assertEquals(
+                List.of("GET /other", "GET /other", "PUT /logs/_doc/src-id-1?op_type=create"),
+                seen
+            );
             Assertions.assertTrue(harness.fatalFailures.isEmpty());
             harness.closeOrderly();
         } finally {
@@ -297,7 +303,8 @@ class SourceGeneratedIdReplayE2ETest {
     ) {
         return request -> {
             var path = request.getPath();
-            seen.add(request.getVerb() + " " + path.getRawPath() + (path.getRawQuery() == null ? "" : "?" + path.getRawQuery()));
+            var query = path.getRawQuery() == null ? "" : "?" + path.getRawQuery();
+            seen.add(request.getVerb() + " " + path.getRawPath() + query);
             return respond.apply(request);
         };
     }
@@ -409,7 +416,9 @@ class SourceGeneratedIdReplayE2ETest {
                         1.0,
                         rootContext.getResourceOwnershipMetrics()
                     );
-                    return preserveSourceGeneratedIds ? new SourceGeneratedIdPreparer<>(preparer, rootContext.getSourceGeneratedIdMetrics()) : preparer;
+                    return preserveSourceGeneratedIds
+                        ? new SourceGeneratedIdPreparer<>(preparer, rootContext.getSourceGeneratedIdMetrics())
+                        : preparer;
                 },
                 new OpenSearchDefaultRetry(new BulkItemErrorClassifier()),
                 (connectionId, owner, connectionContext) -> {
@@ -509,7 +518,7 @@ class SourceGeneratedIdReplayE2ETest {
             awaitCondition(() -> tuples.size() >= count, timeout);
         }
 
-        void awaitCondition(java.util.function.BooleanSupplier condition, Duration timeout) throws Exception {
+        void awaitCondition(BooleanSupplier condition, Duration timeout) throws Exception {
             var deadline = System.nanoTime() + timeout.toNanos();
             while (!condition.getAsBoolean() && fatalFailures.isEmpty() && System.nanoTime() < deadline) {
                 pump();

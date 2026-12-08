@@ -6,6 +6,7 @@ import java.time.Instant;
 import java.util.AbstractMap;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import org.opensearch.migrations.replay.AggregatedRawResponse;
 import org.opensearch.migrations.replay.HttpMessageAndTimestamp;
@@ -357,43 +358,90 @@ class OpenSearchDefaultRetryTest {
         }
     }
 
+    private static final String CONFLICT = "HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\n\r\n";
+
     @Test
     void conflictOnASourceGeneratedIdCreateFinishesWithoutTheSourceResponse() {
         var policy = new OpenSearchDefaultRetry();
-        try (var prepared = prepared(
+        for (var request : List.of(
             "PUT /logs/_doc/gen-1?op_type=create HTTP/1.1\r\nHost: target\r\nContent-Length: 0\r\n\r\n",
-            true
+            "PUT /logs/_create/gen-1 HTTP/1.1\r\nHost: target\r\nContent-Length: 0\r\n\r\n",
+            "PUT /logs/_doc/a%2Fb?op_type=create HTTP/1.1\r\nHost: target\r\nContent-Length: 0\r\n\r\n"
+        )) {
+            try (var prepared = prepared(request, true)) {
+                Assertions.assertEquals(
+                    NettyPacketToHttpConsumer.PreparedRequest.RetryRequestKind.SOURCE_GENERATED_ID_CREATE,
+                    prepared.retryRequestKind()
+                );
+                var conflict = response(409, CONFLICT);
+                Assertions.assertFalse(policy.requiresSourceResponse(prepared, conflict));
+                Assertions.assertInstanceOf(
+                    RetryDecision.TargetServerAttemptsFinished.class,
+                    policy.decide(prepared, conflict, completeSourceResponse(201))
+                );
+                var unavailable = response(503, "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n");
+                Assertions.assertInstanceOf(
+                    RetryDecision.RetryRequired.class,
+                    policy.decide(prepared, unavailable, completeSourceResponse(201))
+                );
+            }
+        }
+    }
+
+    @Test
+    void conflictOnACreateWithAClientChosenIdStillComparesWithTheSource() {
+        var policy = new OpenSearchDefaultRetry();
+        try (var prepared = prepared(
+            "PUT /logs/_doc/mine?op_type=create HTTP/1.1\r\nHost: target\r\nContent-Length: 0\r\n\r\n"
         )) {
             Assertions.assertEquals(
-                NettyPacketToHttpConsumer.PreparedRequest.RetryRequestKind.SOURCE_GENERATED_ID_CREATE,
+                NettyPacketToHttpConsumer.PreparedRequest.RetryRequestKind.STANDARD,
                 prepared.retryRequestKind()
             );
-            var conflict = response(409, "HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\n\r\n");
-            Assertions.assertFalse(policy.requiresSourceResponse(prepared, conflict));
-            Assertions.assertInstanceOf(
-                RetryDecision.TargetServerAttemptsFinished.class,
-                policy.decide(prepared, conflict, completeSourceResponse(201))
-            );
-
-            var unavailable = response(503, "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n");
+            var conflict = response(409, CONFLICT);
+            Assertions.assertTrue(policy.requiresSourceResponse(prepared, conflict));
             Assertions.assertInstanceOf(
                 RetryDecision.RetryRequired.class,
-                policy.decide(prepared, unavailable, completeSourceResponse(201))
+                policy.decide(prepared, conflict, completeSourceResponse(201))
             );
         }
     }
 
     @Test
-    void conflictOnAnOrdinaryCreateStillComparesWithTheSource() {
+    void sourceGeneratedIdWriteThatIsNoLongerACreateIsStandard() {
         var policy = new OpenSearchDefaultRetry();
         try (var prepared = prepared(
-            "PUT /logs/_doc/mine?op_type=create HTTP/1.1\r\nHost: target\r\nContent-Length: 0\r\n\r\n"
+            "PUT /logs/_doc/gen-1?op_type=index HTTP/1.1\r\nHost: target\r\nContent-Length: 0\r\n\r\n",
+            true
         )) {
-            var conflict = response(409, "HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\n\r\n");
-            Assertions.assertTrue(policy.requiresSourceResponse(prepared, conflict));
+            Assertions.assertEquals(
+                NettyPacketToHttpConsumer.PreparedRequest.RetryRequestKind.STANDARD,
+                prepared.retryRequestKind()
+            );
             Assertions.assertInstanceOf(
                 RetryDecision.RetryRequired.class,
-                policy.decide(prepared, conflict, completeSourceResponse(201))
+                policy.decide(prepared, response(409, CONFLICT), completeSourceResponse(201))
+            );
+        }
+    }
+
+    @Test
+    void bulkConflictsStopRetryingOnlyWhileTheTypeIsNonRetryable() {
+        var customList = new OpenSearchDefaultRetry(
+            new BulkItemErrorClassifier(Set.of("mapper_parsing_exception")),
+            TargetRetryPacing.deterministic(Duration.ofMillis(100), Duration.ofSeconds(300))
+        );
+        try (var prepared = prepared("POST /_bulk HTTP/1.1\r\nHost: target\r\nContent-Length: 0\r\n\r\n")) {
+            var body = "{\"errors\":true,\"items\":[{\"create\":{\"_id\":\"gen-1\",\"status\":409,"
+                + "\"error\":{\"type\":\"version_conflict_engine_exception\"}}}]}";
+            var target = response(200, rawResponse(200, body));
+            Assertions.assertInstanceOf(
+                RetryDecision.TargetServerAttemptsFinished.class,
+                new OpenSearchDefaultRetry().decide(prepared, target, completeSourceResponse(200))
+            );
+            Assertions.assertInstanceOf(
+                RetryDecision.RetryRequired.class,
+                customList.decide(prepared, target, completeSourceResponse(200))
             );
         }
     }
@@ -433,7 +481,7 @@ class OpenSearchDefaultRetryTest {
         return prepared(request, false);
     }
 
-    private NettyPacketToHttpConsumer.PreparedRequest prepared(String request, boolean sourceGeneratedIdCreate) {
+    private NettyPacketToHttpConsumer.PreparedRequest prepared(String request, boolean hasSourceGeneratedId) {
         var bytes = Unpooled.copiedBuffer(request, StandardCharsets.UTF_8);
         var packets = new ByteBufList(bytes);
         bytes.release();
@@ -442,7 +490,7 @@ class OpenSearchDefaultRetryTest {
         return new NettyPacketToHttpConsumer.PreparedRequest(
             producer,
             Duration.ZERO,
-            sourceGeneratedIdCreate
+            hasSourceGeneratedId
         );
     }
 

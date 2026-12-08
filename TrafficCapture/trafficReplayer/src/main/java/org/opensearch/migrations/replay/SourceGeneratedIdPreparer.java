@@ -1,12 +1,22 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * The OpenSearch Contributors require contributions made to
+ * this file be licensed under the Apache-2.0 license or a
+ * compatible open source license.
+ */
 package org.opensearch.migrations.replay;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.EnumMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -22,6 +32,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.netty.handler.codec.http.FullHttpResponse;
+import io.netty.handler.codec.http.HttpHeaderNames;
 import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
 
@@ -43,8 +54,12 @@ public final class SourceGeneratedIdPreparer<P> implements RequestReplayOwner.Re
 > {
     // Index names can't start with '_', so this excludes endpoints such as /_bulk.
     private static final Pattern SINGLE_WRITE_PATH = Pattern.compile("^/[^/_][^/]*/_doc/?$");
+    // Typeless only, unlike the retry classifier's bulk pattern.
     private static final Pattern BULK_PATH = Pattern.compile("^(/[^/_][^/]*)?/_bulk/?$");
     private static final int MAX_SOURCE_RESPONSE_BYTES = 1024 * 1024;
+    // Bulk rewriting runs on the target event loop, so larger requests are replayed unchanged.
+    static final int MAX_BULK_REQUEST_BYTES = 10 * 1024 * 1024;
+    private static final int MAX_DECODED_BULK_BYTES = 4 * MAX_BULK_REQUEST_BYTES;
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
 
     private final RequestReplayOwner.RequestPreparer<
@@ -66,6 +81,13 @@ public final class SourceGeneratedIdPreparer<P> implements RequestReplayOwner.Re
         this.metrics = metrics;
     }
 
+    /** A single write whose ID this preparer added, so the retry policy can tell it from a client-chosen ID. */
+    public static final class SingleWriteWithSourceId extends HttpMessageAndTimestamp.Request {
+        SingleWriteWithSourceId(Instant firstPacketTimestamp) {
+            super(firstPacketTimestamp);
+        }
+    }
+
     record RequestLine(String method, String path, String query, String version, int length) {
         boolean isSingleWrite() {
             return "POST".equals(method) && SINGLE_WRITE_PATH.matcher(path).matches();
@@ -76,23 +98,27 @@ public final class SourceGeneratedIdPreparer<P> implements RequestReplayOwner.Re
         }
     }
 
-    /** A single write rewritten to create the document with the source's ID, so the retry policy can tell. */
-    public static final class SingleWriteWithSourceId extends HttpMessageAndTimestamp.Request {
-        SingleWriteWithSourceId(java.time.Instant firstPacketTimestamp) {
-            super(firstPacketTimestamp);
-        }
-    }
-
-    /** The request to replay, why, and for bulk requests how each action line fared. */
-    record Result(HttpMessageAndTimestamp.Request request, Outcome outcome, Map<BulkItemOutcome, Long> bulkItems) {
+    record Result(
+        HttpMessageAndTimestamp.Request request,
+        Outcome outcome,
+        Map<BulkItemOutcome, Long> bulkItems,
+        Throwable failure
+    ) {
         static Result unchanged(HttpMessageAndTimestamp.Request request, Outcome outcome) {
-            return new Result(request, outcome, Map.of());
+            return new Result(request, outcome, Map.of(), null);
+        }
+
+        static Result parseError(HttpMessageAndTimestamp.Request request, Throwable failure) {
+            return new Result(request, Outcome.PARSE_ERROR, Map.of(), failure);
         }
     }
 
     @Override
     public boolean requiresSourceResponse(HttpMessageAndTimestamp.Request sourceRequest) {
-        var line = parseRequestLine(sourceRequest);
+        return isSelected(parseRequestLine(sourceRequest)) || delegate.requiresSourceResponse(sourceRequest);
+    }
+
+    private static boolean isSelected(RequestLine line) {
         return line != null && (line.isSingleWrite() || line.isBulk());
     }
 
@@ -112,16 +138,21 @@ public final class SourceGeneratedIdPreparer<P> implements RequestReplayOwner.Re
         IReplayContexts.IRequestTransformationContext replayContext,
         RequestReplayOwner.RetrySourceResponse<HttpMessageAndTimestamp.Response> sourceResponse
     ) {
+        // The delegate may also have asked for the source response; only requests this preparer selected count.
+        if (!isSelected(parseRequestLine(sourceRequest))) {
+            return delegate.begin(requestId, sourceRequest, replayContext, sourceResponse);
+        }
         var result = withSourceGeneratedId(sourceRequest, sourceResponse);
         metrics.request(result.outcome());
         result.bulkItems().forEach(metrics::bulkItems);
         if (result.outcome() != Outcome.REWRITTEN) {
-            log.atDebug().setMessage("event=source_generated_id_unchanged request={} outcome={}")
+            log.atDebug().setCause(result.failure())
+                .setMessage("event=source_generated_id_unchanged request={} outcome={}")
                 .addArgument(requestId)
                 .addArgument(result.outcome())
                 .log();
         }
-        return delegate.begin(requestId, result.request(), replayContext);
+        return delegate.begin(requestId, result.request(), replayContext, sourceResponse);
     }
 
     static Result withSourceGeneratedId(
@@ -154,11 +185,11 @@ public final class SourceGeneratedIdPreparer<P> implements RequestReplayOwner.Re
             return new Result(
                 rewriteRequestLine(sourceRequest, line, rewrittenRequestLine(line, id.asText())),
                 Outcome.REWRITTEN,
-                Map.of()
+                Map.of(),
+                null
             );
         } catch (Exception e) {
-            log.atWarn().setCause(e).setMessage("Could not read a document ID from the source response").log();
-            return Result.unchanged(sourceRequest, Outcome.PARSE_ERROR);
+            return Result.parseError(sourceRequest, e);
         }
     }
 
@@ -174,29 +205,46 @@ public final class SourceGeneratedIdPreparer<P> implements RequestReplayOwner.Re
         RequestLine line,
         HttpMessageAndTimestamp.Response sourceResponse
     ) {
+        if (sourceRequest.packetBytes.stream().mapToLong(packet -> packet.length).sum() > MAX_BULK_REQUEST_BYTES) {
+            return Result.unchanged(sourceRequest, Outcome.REQUEST_TOO_LARGE);
+        }
         try {
-            var responseBody = successfulBody(sourceResponse, Integer.MAX_VALUE, 200);
+            var responseBody = successfulBody(sourceResponse, MAX_DECODED_BULK_BYTES, 200);
             if (responseBody == null) {
                 return Result.unchanged(sourceRequest, Outcome.SOURCE_STATUS_NOT_OK);
             }
+            if (responseBody.length >= MAX_DECODED_BULK_BYTES) {
+                return Result.unchanged(sourceRequest, Outcome.REQUEST_TOO_LARGE);
+            }
             var items = OBJECT_MAPPER.readTree(responseBody).get("items");
             if (items == null || !items.isArray()) {
-                return Result.unchanged(sourceRequest, Outcome.ITEM_COUNT_MISMATCH);
+                return Result.unchanged(sourceRequest, Outcome.NO_ID_IN_RESPONSE);
+            }
+            // With no _id in the response, as when filter_path removes it, there's nothing to add.
+            if (!anyItemHasId(items)) {
+                return new Result(sourceRequest, Outcome.NOTHING_TO_REWRITE, outcomesFromResponseOnly(items), null);
             }
             var parsed = HttpByteBufFormatter.parseHttpRequestFromBufs(
                 Stream.of(sourceRequest.asByteBuf()),
-                Integer.MAX_VALUE
+                MAX_DECODED_BULK_BYTES
             );
             if (parsed == null) {
-                return Result.unchanged(sourceRequest, Outcome.PARSE_ERROR);
+                return Result.parseError(sourceRequest, new IOException("the source request could not be parsed"));
             }
             try {
+                if (parsed.content().readableBytes() >= MAX_DECODED_BULK_BYTES) {
+                    return Result.unchanged(sourceRequest, Outcome.REQUEST_TOO_LARGE);
+                }
+                var contentType = parsed.headers().get(HttpHeaderNames.CONTENT_TYPE);
+                if (!isNdjson(contentType)) {
+                    return Result.parseError(sourceRequest, new IOException("bulk body is " + contentType));
+                }
                 var rewrite = bulkBodyWithIds(parsed.content().toString(StandardCharsets.UTF_8), items);
                 if (rewrite == null) {
                     return Result.unchanged(sourceRequest, Outcome.ITEM_COUNT_MISMATCH);
                 }
                 if (rewrite.itemOutcomes().getOrDefault(BulkItemOutcome.ID_ADDED, 0L) == 0) {
-                    return new Result(sourceRequest, Outcome.NOTHING_TO_REWRITE, rewrite.itemOutcomes());
+                    return new Result(sourceRequest, Outcome.NOTHING_TO_REWRITE, rewrite.itemOutcomes(), null);
                 }
                 var head = new StringBuilder(line.method() + " " + line.path()
                     + (line.query().isEmpty() ? "" : "?" + line.query()) + " " + line.version() + "\r\n");
@@ -214,14 +262,42 @@ public final class SourceGeneratedIdPreparer<P> implements RequestReplayOwner.Re
                 rewritten.setLastPacketTimestamp(sourceRequest.getLastPacketTimestamp());
                 rewritten.add(head.toString().getBytes(StandardCharsets.ISO_8859_1));
                 rewritten.add(bodyBytes);
-                return new Result(rewritten, Outcome.REWRITTEN, rewrite.itemOutcomes());
+                return new Result(rewritten, Outcome.REWRITTEN, rewrite.itemOutcomes(), null);
             } finally {
                 parsed.release();
             }
         } catch (Exception e) {
-            log.atWarn().setCause(e).setMessage("Could not add source-generated IDs to a bulk request").log();
-            return Result.unchanged(sourceRequest, Outcome.PARSE_ERROR);
+            return Result.parseError(sourceRequest, e);
         }
+    }
+
+    /** Bulk bodies are NDJSON; SMILE and CBOR bulks can't be rewritten line by line. */
+    private static boolean isNdjson(String contentType) {
+        if (contentType == null) {
+            return true;
+        }
+        var type = contentType.toLowerCase(Locale.ROOT);
+        return !type.contains("smile") && !type.contains("cbor");
+    }
+
+    private static boolean anyItemHasId(JsonNode items) {
+        for (var item : items) {
+            var result = item.elements().hasNext() ? item.elements().next() : null;
+            if (result != null && result.path("_id").isTextual()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static Map<BulkItemOutcome, Long> outcomesFromResponseOnly(JsonNode items) {
+        var outcomes = new EnumMap<BulkItemOutcome, Long>(BulkItemOutcome.class);
+        for (var item : items) {
+            var result = item.elements().hasNext() ? item.elements().next() : null;
+            var failed = result == null || result.path("status").asInt(500) >= 300;
+            outcomes.merge(failed ? BulkItemOutcome.SOURCE_ITEM_FAILED : BulkItemOutcome.NO_ID_IN_ITEM, 1L, Long::sum);
+        }
+        return outcomes;
     }
 
     /** The response body if its status is one of {@code okStatuses}, otherwise null. */
@@ -230,7 +306,8 @@ public final class SourceGeneratedIdPreparer<P> implements RequestReplayOwner.Re
         int maxBytes,
         int... okStatuses
     ) throws IOException {
-        FullHttpResponse parsed = HttpByteBufFormatter.parseHttpResponseFromBufs(Stream.of(response.asByteBuf()), maxBytes);
+        FullHttpResponse parsed =
+            HttpByteBufFormatter.parseHttpResponseFromBufs(Stream.of(response.asByteBuf()), maxBytes);
         if (parsed == null) {
             throw new IOException("the source response could not be parsed");
         }
@@ -331,7 +408,7 @@ public final class SourceGeneratedIdPreparer<P> implements RequestReplayOwner.Re
 
     /** Parses the request line, which may span packets. Returns null if it isn't complete or well formed. */
     static RequestLine parseRequestLine(HttpMessageAndTimestamp.Request request) {
-        var bytes = new java.io.ByteArrayOutputStream();
+        var bytes = new ByteArrayOutputStream();
         for (var packet : request.packetBytes) {
             for (var b : packet) {
                 if (b == '\n') {
@@ -356,7 +433,7 @@ public final class SourceGeneratedIdPreparer<P> implements RequestReplayOwner.Re
         return new RequestLine(parts[0], path, query, parts[2], lengthIncludingNewline);
     }
 
-    /** Copies the request with a new request line, keeping its headers, body, packet count and timestamps. */
+    /** Copies the request with a new request line, keeping its headers, body and timestamps. */
     private static SingleWriteWithSourceId rewriteRequestLine(
         HttpMessageAndTimestamp.Request request,
         RequestLine original,

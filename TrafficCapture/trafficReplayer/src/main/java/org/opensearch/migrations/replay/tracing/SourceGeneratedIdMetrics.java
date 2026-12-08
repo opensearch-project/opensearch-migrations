@@ -1,3 +1,10 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * The OpenSearch Contributors require contributions made to
+ * this file be licensed under the Apache-2.0 license or a
+ * compatible open source license.
+ */
 package org.opensearch.migrations.replay.tracing;
 
 import io.opentelemetry.api.common.AttributeKey;
@@ -25,11 +32,14 @@ public final class SourceGeneratedIdMetrics {
         SOURCE_RESPONSE_UNAVAILABLE,
         /** A single write that wasn't 200 or 201, or a bulk request that wasn't 200. */
         SOURCE_STATUS_NOT_OK,
+        /** A single write with no {@code _id} in its response, or a bulk response with no {@code items}. */
         NO_ID_IN_RESPONSE,
         /** The bulk actions and response items don't line up, or an action line isn't a one-key object. */
         ITEM_COUNT_MISMATCH,
-        /** The bulk request lined up with its response, but no line could take an ID. */
+        /** No line of the bulk request could take an ID, for example because the response has no {@code _id}. */
         NOTHING_TO_REWRITE,
+        /** A bulk request or response too large to rewrite on the target event loop. */
+        REQUEST_TOO_LARGE,
         PARSE_ERROR
     }
 
@@ -46,8 +56,14 @@ public final class SourceGeneratedIdMetrics {
     private final LongCounter bulkItems;
 
     public SourceGeneratedIdMetrics(@NonNull Meter meter) {
-        requests = meter.counterBuilder(MetricNames.REQUESTS).setUnit("requests").build();
-        bulkItems = meter.counterBuilder(MetricNames.BULK_ITEMS).setUnit("items").build();
+        requests = meter.counterBuilder(MetricNames.REQUESTS)
+            .setUnit("requests")
+            .setDescription("Writes selected by --preserve-source-generated-ids, by outcome")
+            .build();
+        bulkItems = meter.counterBuilder(MetricNames.BULK_ITEMS)
+            .setUnit("items")
+            .setDescription("Action lines of selected bulk requests, by outcome")
+            .build();
     }
 
     public void request(@NonNull Outcome outcome) {

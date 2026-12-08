@@ -47,7 +47,9 @@ import io.netty.channel.ChannelPipeline;
 import io.netty.channel.EventLoop;
 import io.netty.channel.socket.nio.NioSocketChannel;
 import io.netty.handler.codec.http.HttpMessage;
+import io.netty.handler.codec.http.HttpMethod;
 import io.netty.handler.codec.http.HttpResponseDecoder;
+import io.netty.handler.codec.http.QueryStringDecoder;
 import io.netty.handler.logging.LogLevel;
 import io.netty.handler.logging.LoggingHandler;
 import io.netty.handler.ssl.SslContext;
@@ -70,6 +72,8 @@ public final class NettyPacketToHttpConsumer
     > {
     private static final Pattern BULK_PATH =
         Pattern.compile("^(/[^/]*)?/_bulk(/.*)?$");
+    private static final Pattern CREATE_PATH = Pattern.compile("^/[^/]+/_create/[^/]+$");
+    private static final Pattern DOC_WITH_ID_PATH = Pattern.compile("^/[^/]+/_doc/[^/]+$");
 
     public record PreparedRequest(
         @NonNull OwnedPreparedRequest request,
@@ -79,10 +83,7 @@ public final class NettyPacketToHttpConsumer
         public enum RetryRequestKind {
             STANDARD,
             BULK,
-            /**
-             * A single-document create whose ID came from the source's response. The ID is unique to that
-             * source write, so a 409 means the document is already on the target.
-             */
+            /** A single-document create whose ID the replayer added from the source's response. */
             SOURCE_GENERATED_ID_CREATE
         }
 
@@ -90,19 +91,16 @@ public final class NettyPacketToHttpConsumer
             @NonNull OwnedPreparedRequest request,
             @NonNull Duration packetInterval
         ) {
-            this(request, packetInterval, classifyRetryRequest(request));
+            this(request, packetInterval, false);
         }
 
+        /** @param hasSourceGeneratedId the replayer added the document ID from the source's response */
         public PreparedRequest(
             @NonNull OwnedPreparedRequest request,
             @NonNull Duration packetInterval,
-            boolean sourceGeneratedIdCreate
+            boolean hasSourceGeneratedId
         ) {
-            this(
-                request,
-                packetInterval,
-                sourceGeneratedIdCreate ? RetryRequestKind.SOURCE_GENERATED_ID_CREATE : classifyRetryRequest(request)
-            );
+            this(request, packetInterval, classifyRetryRequest(request, hasSourceGeneratedId));
         }
 
         public PreparedRequest {
@@ -118,17 +116,36 @@ public final class NettyPacketToHttpConsumer
     }
 
     private static PreparedRequest.RetryRequestKind classifyRetryRequest(
-        OwnedPreparedRequest request
+        OwnedPreparedRequest request,
+        boolean hasSourceGeneratedId
     ) {
         try (var diagnostic = request.retainDiagnosticCopy()) {
             var parsed = HttpByteBufFormatter.parseHttpRequestFromBufs(
                 diagnostic.packets().streamUnretained(),
                 0
             );
-            return parsed != null && BULK_PATH.matcher(parsed.uri()).matches()
-                ? PreparedRequest.RetryRequestKind.BULK
+            if (parsed == null) {
+                return PreparedRequest.RetryRequestKind.STANDARD;
+            }
+            if (BULK_PATH.matcher(parsed.uri()).matches()) {
+                return PreparedRequest.RetryRequestKind.BULK;
+            }
+            // Checked after transformation, which may have changed the rewritten create.
+            return hasSourceGeneratedId && isSingleDocumentCreate(parsed.method(), new QueryStringDecoder(parsed.uri()))
+                ? PreparedRequest.RetryRequestKind.SOURCE_GENERATED_ID_CREATE
                 : PreparedRequest.RetryRequestKind.STANDARD;
         }
+    }
+
+    private static boolean isSingleDocumentCreate(HttpMethod method, QueryStringDecoder uri) {
+        if (!HttpMethod.PUT.equals(method) && !HttpMethod.POST.equals(method)) {
+            return false;
+        }
+        if (CREATE_PATH.matcher(uri.rawPath()).matches()) {
+            return true;
+        }
+        return DOC_WITH_ID_PATH.matcher(uri.rawPath()).matches()
+            && uri.parameters().getOrDefault("op_type", List.of()).contains("create");
     }
 
     /**

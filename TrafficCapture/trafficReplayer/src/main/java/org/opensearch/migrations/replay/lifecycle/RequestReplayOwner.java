@@ -140,12 +140,18 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
             IReplayContexts.IRequestTransformationContext replayContext
         );
 
-        /** Whether preparing this request needs its source response, such as an ID the source generated. */
+        /**
+         * Whether preparing this request needs its source response, such as an ID the source generated. A preparer
+         * that returns true should also override the four-argument {@code begin}, which receives the response.
+         */
         default boolean requiresSourceResponse(S sourceRequest) {
             return false;
         }
 
-        /** Called instead of the three-argument form for requests that {@link #requiresSourceResponse} selects. */
+        /**
+         * Called instead of the three-argument form for requests that {@link #requiresSourceResponse} selects, once
+         * their source response is resolved. The default ignores the response.
+         */
         default PreparationOperation<P> begin(
             ReplayRequestId requestId,
             S sourceRequest,
