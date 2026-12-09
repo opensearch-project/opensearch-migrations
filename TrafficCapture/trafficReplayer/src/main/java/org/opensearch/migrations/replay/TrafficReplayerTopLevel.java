@@ -1002,8 +1002,7 @@ public final class TrafficReplayerTopLevel<P extends AutoCloseable, R, T>
                 public Object get() {
                     if (!loaded) {
                         try {
-                            if (sourceResponse.get() instanceof HttpMessageAndTimestamp.Response response
-                                && !response.packetBytes.isEmpty()) {
+                            if (sourceResponse.get() instanceof HttpMessageAndTimestamp.Response response) {
                                 value = ParsedHttpMessagesAsDicts.parseResponse(replayContext, response.packetBytes,
                                     response.getRequestForwardedTimestamp(), response.getFirstDataTimestamp(),
                                     response.getLastPacketTimestamp());

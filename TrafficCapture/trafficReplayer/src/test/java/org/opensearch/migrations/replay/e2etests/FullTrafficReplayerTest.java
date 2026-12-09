@@ -123,7 +123,7 @@ public class FullTrafficReplayerTest {
 
     @ParameterizedTest
     @CsvSource({"true,true,false,false", "true,true,true,false", "true,false,false,false",
-        "false,true,false,false", "true,false,false,true"})
+        "false,true,false,false", "false,false,false,false", "true,false,false,true"})
     void javascriptRequestCanUseCapturedSourceResponse(
         boolean readsSourceResponse,
         boolean sourceResponds,
@@ -159,6 +159,9 @@ public class FullTrafficReplayerTest {
                 const response = request.sourceResponse;
                 const id = response?.payload?.inlinedJsonBody?._id ?? 'missing';
                 request.URI += '/' + id + suffix;
+                if (response?.Exception === 'Response not received') {
+                  request.URI += '/response-not-received';
+                }
               } catch (e) {
                 // The replayer must still observe the access fault if the script catches it.
               }
@@ -184,8 +187,15 @@ public class FullTrafficReplayerTest {
                     }
                 });
             var targetPath = "/orders/_doc/" + (readsSourceResponse ? (sourceResponds && !sourceExpires ? "source-id" : "missing") : "early")
-                + (readsRequestBody ? "/order" : "");
+                + (readsRequestBody ? "/order" : "")
+                + (readsSourceResponse && !sourceResponds && !sourceExpires ? "/response-not-received" : "");
             Assertions.assertEquals(List.of(targetPath), targetPaths);
+            if (!sourceResponds && !sourceExpires) {
+                Assertions.assertEquals(
+                    Map.of("Exception", "Response not received"),
+                    result.tuples().get(0).get("sourceResponse")
+                );
+            }
             Assertions.assertTrue(result.fatalFailures().isEmpty());
         }
     }

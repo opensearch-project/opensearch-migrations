@@ -401,6 +401,9 @@ public class ParsedHttpMessagesAsDicts {
         Instant responseStart,
         Instant responseEnd
     ) {
+        if (data.stream().allMatch(packet -> packet.length == 0)) {
+            return Map.of(EXCEPTION_KEY_STRING, "Response not received");
+        }
         try (var messageHolder = RefSafeHolder.create(
             RefSafeStreamUtils.refSafeTransform(
                 data.stream(),

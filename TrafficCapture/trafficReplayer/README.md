@@ -88,7 +88,11 @@ For request replay, a JavaScript transform can read `request.sourceResponse` to 
 ```javascript
 () => request => {
   if (request.method === 'POST' && request.URI === '/orders/_doc') {
-    const id = request.sourceResponse?.payload?.inlinedJsonBody?._id;
+    const response = request.sourceResponse;
+    if (response?.Exception === 'Response not received') {
+      return request;
+    }
+    const id = response?.payload?.inlinedJsonBody?._id;
     if (id != null) {
       request.URI += '/' + encodeURIComponent(id);
     }
@@ -97,7 +101,7 @@ For request replay, a JavaScript transform can read `request.sourceResponse` to 
 }
 ```
 
-Reading a pending response suspends preparation for that request. The parsed final response triggers preparation to run again from the captured request. A captured close without response data or an expiration of source assembly supplies `null`, so the transform can choose a fallback. Generation cancellation follows the existing replay cancellation lifecycle. Keep transforms safe to run again, as with request-body access. Requests that never read the field can proceed while the source response is pending.
+Reading a pending response suspends preparation for that request. The parsed final response triggers preparation to run again from the captured request. A captured close without response data supplies `{"Exception": "Response not received"}` in both the transform and tuple's `sourceResponse`, so the transform can choose a fallback. Source-assembly expiration supplies `null`. Generation cancellation follows the existing replay cancellation lifecycle. Keep transforms safe to run again, as with request-body access. Requests that never read the field can proceed while the source response is pending.
 
 Response waits use the existing source lifecycle. The proxy's `--max-connection-duration-seconds` ends a live source connection and captures its close. Replay intake also ends source assembly when a writer expires or a finalized archive partition ends. These events release a pending response wait.
 
