@@ -233,16 +233,16 @@ whether or not the target is collection-routed. They require the service to gene
 Request outcomes depend on capture timing (`SOURCE_RESPONSE_UNAVAILABLE`), and a request prepared
 again after a Kafka redelivery is counted again.
 
-`sourceGeneratedIdBulkItemOutcome` values: `ID_ADDED`, `HAD_ID` (the line already had
-an ID), `NOT_INDEX_OR_CREATE` (`update` or `delete`), `SOURCE_ITEM_FAILED` (the item's source status
-was 300 or more, or missing), and
-`NO_ID_IN_ITEM`. A high `NO_ID_IN_ITEM` count means the client sends `filter_path`
-without `items.*._id`, as the Beats and Logstash Elasticsearch outputs do by default;
-those documents get new IDs on the target. When a bulk response has no `_id` at all, the
-request isn't decoded, and every item is counted as `NO_ID_IN_ITEM` or `SOURCE_ITEM_FAILED`
-from the response alone, including `update` and `delete` items and lines that had an ID.
-Item outcomes aren't counted for `SOURCE_RESPONSE_UNAVAILABLE`, `REQUEST_TOO_LARGE`,
-`NO_ID_IN_RESPONSE`, `ITEM_COUNT_MISMATCH`, `PARSE_ERROR`, or `SOURCE_STATUS_NOT_OK`.
+`sourceGeneratedIdBulkItemOutcome` values: `ID_ADDED`, `HAD_ID` (the line already had an ID;
+`"_id": null` counts as no ID, as it does on the source), `NOT_INDEX_OR_CREATE` (`update` or
+`delete`), `SOURCE_ITEM_FAILED` (the item's source status was 300 or more, or missing), and
+`NO_ID_IN_ITEM`. A high `NO_ID_IN_ITEM` count means the client sends `filter_path` without
+`items.*._id`, as the Beats and Logstash Elasticsearch outputs do by default; those documents
+get new IDs on the target. When a bulk response has no `_id` at all, the request isn't decoded,
+and every item is counted as `NO_ID_IN_ITEM` or `SOURCE_ITEM_FAILED` from the response alone,
+including `update` and `delete` items and lines that had an ID. Item outcomes aren't counted
+for `SOURCE_RESPONSE_UNAVAILABLE`, `REQUEST_TOO_LARGE`, `NO_ID_IN_RESPONSE`,
+`ITEM_COUNT_MISMATCH`, `PARSE_ERROR`, or `SOURCE_STATUS_NOT_OK`.
 
 An `index` line that gets an ID is replayed as `create`, so the target's bulk response item
 for it is keyed `create` while the source's is keyed `index`; tuple comparisons show that

@@ -375,6 +375,38 @@ class SourceGeneratedIdPreparerTest {
     }
 
     @Test
+    void bulkLineWithANullIdGetsTheSourceIdAndAnEmptyIdIsLeftAsTheSourceRejectedIt() {
+        var body = "{\"index\":{\"_index\":\"logs\",\"_id\":null}}\n{\"n\":1}\n"
+            + "{\"index\":{\"_index\":\"logs\",\"_id\":\"\"}}\n{\"n\":2}\n";
+        var response = "{\"errors\":true,\"items\":["
+            + "{\"index\":{\"_index\":\"logs\",\"_id\":\"gen-1\",\"status\":201}},"
+            + "{\"index\":{\"_index\":\"logs\",\"_id\":\"\",\"status\":400,"
+            + "\"error\":{\"type\":\"illegal_argument_exception\"}}}]}";
+        var result = SourceGeneratedIdPreparer.withSourceGeneratedId(
+            request(bulkRequest("/_bulk", "", body)),
+            complete(jsonResponse(200, response))
+        );
+        Assertions.assertEquals(Outcome.REWRITTEN, result.outcome());
+        Assertions.assertEquals(
+            Map.of(BulkItemOutcome.ID_ADDED, 1L, BulkItemOutcome.SOURCE_ITEM_FAILED, 1L),
+            result.bulkItems()
+        );
+        var expectedBody = "{\"create\":{\"_index\":\"logs\",\"_id\":\"gen-1\"}}\n{\"n\":1}\n"
+            + "{\"index\":{\"_index\":\"logs\",\"_id\":\"\"}}\n{\"n\":2}\n";
+        Assertions.assertTrue(text(result.request()).endsWith("\r\n\r\n" + expectedBody));
+    }
+
+    @Test
+    void requestLineOverTheScanLimitIsNotSelected() {
+        var preparer = new SourceGeneratedIdPreparer<>(
+            (id, source, context) -> null,
+            new SourceGeneratedIdMetrics(OpenTelemetry.noop().getMeter("test"))
+        );
+        var longLine = "POST /logs/_doc?pipeline=" + "p".repeat(8 * 1024) + " HTTP/1.1\r\n";
+        Assertions.assertFalse(preparer.requiresSourceResponse(request(longLine + HEADERS + BODY)));
+    }
+
+    @Test
     void beatsShapedBulkIsReplayedUnchangedWithEveryItemCountedAsHavingNoId() {
         var original = request(bulkRequest(
             "/_bulk?filter_path=errors,items.*.error,items.*.status,items.*.failure_store",

@@ -31,6 +31,7 @@ import org.opensearch.migrations.replay.tracing.SourceGeneratedIdMetrics.Outcome
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.netty.handler.codec.http.FullHttpRequest;
 import io.netty.handler.codec.http.FullHttpResponse;
 import io.netty.handler.codec.http.HttpHeaderNames;
 import lombok.NonNull;
@@ -57,6 +58,7 @@ public final class SourceGeneratedIdPreparer<P> implements RequestReplayOwner.Re
     // Typeless only, unlike the retry classifier's bulk pattern.
     private static final Pattern BULK_PATH = Pattern.compile("^(/[^/_][^/]*)?/_bulk/?$");
     private static final int MAX_SOURCE_RESPONSE_BYTES = 1024 * 1024;
+    private static final int MAX_REQUEST_LINE_BYTES = 8 * 1024;
     // Bulk rewriting runs on the target event loop, so larger requests are replayed unchanged.
     static final int MAX_BULK_REQUEST_BYTES = 10 * 1024 * 1024;
     private static final int MAX_DECODED_BULK_BYTES = 4 * MAX_BULK_REQUEST_BYTES;
@@ -224,10 +226,13 @@ public final class SourceGeneratedIdPreparer<P> implements RequestReplayOwner.Re
             if (!anyItemHasId(items)) {
                 return new Result(sourceRequest, Outcome.NOTHING_TO_REWRITE, outcomesFromResponseOnly(items), null);
             }
-            var parsed = HttpByteBufFormatter.parseHttpRequestFromBufs(
-                Stream.of(sourceRequest.asByteBuf()),
-                MAX_DECODED_BULK_BYTES
-            );
+            var requestBytes = sourceRequest.asByteBuf();
+            FullHttpRequest parsed;
+            try {
+                parsed = HttpByteBufFormatter.parseHttpRequestFromBufs(Stream.of(requestBytes), MAX_DECODED_BULK_BYTES);
+            } finally {
+                requestBytes.release();
+            }
             if (parsed == null) {
                 return Result.parseError(sourceRequest, new IOException("the source request could not be parsed"));
             }
@@ -306,8 +311,13 @@ public final class SourceGeneratedIdPreparer<P> implements RequestReplayOwner.Re
         int maxBytes,
         int... okStatuses
     ) throws IOException {
-        FullHttpResponse parsed =
-            HttpByteBufFormatter.parseHttpResponseFromBufs(Stream.of(response.asByteBuf()), maxBytes);
+        var responseBytes = response.asByteBuf();
+        FullHttpResponse parsed;
+        try {
+            parsed = HttpByteBufFormatter.parseHttpResponseFromBufs(Stream.of(responseBytes), maxBytes);
+        } finally {
+            responseBytes.release();
+        }
         if (parsed == null) {
             throw new IOException("the source response could not be parsed");
         }
@@ -373,7 +383,9 @@ public final class SourceGeneratedIdPreparer<P> implements RequestReplayOwner.Re
         if (!(action.get(op) instanceof ObjectNode meta)) {
             return null;
         }
-        if (meta.has("_id")) {
+        // The source generates an ID for "_id": null, and rejects "".
+        var existingId = meta.get("_id");
+        if (existingId != null && !existingId.isNull() && !existingId.asText().isEmpty()) {
             return BulkItemOutcome.HAD_ID;
         }
         var result = item.get(op);
@@ -406,11 +418,14 @@ public final class SourceGeneratedIdPreparer<P> implements RequestReplayOwner.Re
             .anyMatch(parameter -> parameter.equals(name) || parameter.startsWith(name + "="));
     }
 
-    /** Parses the request line, which may span packets. Returns null if it isn't complete or well formed. */
+    /** Parses the request line, which may span packets. Null if it isn't complete, well formed, and under 8 KiB. */
     static RequestLine parseRequestLine(HttpMessageAndTimestamp.Request request) {
         var bytes = new ByteArrayOutputStream();
         for (var packet : request.packetBytes) {
             for (var b : packet) {
+                if (bytes.size() >= MAX_REQUEST_LINE_BYTES) {
+                    return null;
+                }
                 if (b == '\n') {
                     return parseRequestLine(bytes.toString(StandardCharsets.ISO_8859_1), bytes.size() + 1);
                 }
