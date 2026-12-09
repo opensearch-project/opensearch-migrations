@@ -5,6 +5,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -16,6 +17,7 @@ import org.opensearch.migrations.transform.SigV4AuthTransformerFactory;
 import org.opensearch.migrations.transform.TransformationLoader;
 
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -55,6 +57,48 @@ class SigV4RequestTransformSigningTest {
         assertCollectionHeaderSentAndSigned(replay(transformer, "POST", "{\"a\":1}"));
     }
 
+    @Test
+    void javascriptTupleReplacementRemainsSignableAfterContextsCloseAndOnRetry() throws Exception {
+        var loader = new TransformationLoader();
+        var requestConfig = """
+            [{"JsonJSTransformerProvider":{"bindingsObject":"{}",
+              "initializationScript":"() => m => ({method:m.method, URI:m.URI, protocol:m.protocol, headers:m.headers, payload:m.payload})"}}]
+            """;
+        var tupleConfig = """
+            [{"JsonJSTransformerProvider":{"bindingsObject":"{}",
+              "initializationScript":"() => t => { const body = t.request.payload.inlinedJsonBody; t.request.headers.set('x-amz-aoss-collection-name', t.sourceResponse.tenant); return t; }"}}]
+            """;
+        var transformer = RequestTupleTransformer.create(
+            () -> loader.getTransformerFactoryLoader(requestConfig),
+            () -> loader.getTransformerFactoryLoader(tupleConfig),
+            () -> loader.getTransformerFactoryLoader("123456789012.aoss.us-east-1.on.aws", null, null),
+            () -> Map.of("tenant", "tenant-a")
+        );
+        assertCollectionHeaderSentAndSigned(replay(transformer, "POST", "{\"a\":1}"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void payloadFaultRerunsEarlierRequestStagesAndIdempotentMutationsRemainStable() throws Exception {
+        var requestStageCalls = new AtomicInteger();
+        var transformer = RequestTupleTransformer.create(
+            () -> request -> {
+                requestStageCalls.incrementAndGet();
+                ((Map<String, Object>) request).put("URI", "/transformed");
+                return request;
+            },
+            () -> tuple -> {
+                var request = (Map<String, Object>) ((Map<?, ?>) tuple).get("request");
+                ((Map<?, ?>) request.get("payload")).get("inlinedJsonBody");
+                return tuple;
+            },
+            null,
+            () -> null
+        );
+        Assertions.assertTrue(replay(transformer, "POST", "{\"a\":1}").startsWith("POST /transformed HTTP/1.1\r\n"));
+        Assertions.assertEquals(2, requestStageCalls.get());
+    }
+
     private static void assertCollectionHeaderSentAndSigned(String output) {
         Assertions.assertTrue(output.contains(COLLECTION_HEADER + ": tenant-a\r\n"), output);
         var signedHeaders = SIGNED_HEADERS.matcher(output);
@@ -89,6 +133,9 @@ class SigV4RequestTransformSigningTest {
             consumer.consumeBytes(request.getBytes(StandardCharsets.UTF_8)).get();
             Object output = consumer.finalizeRequest().get().transformedOutput;
             var producer = (ByteBufListProducer) output;
+            transformer.close();
+            var firstAttempt = producer.get();
+            firstAttempt.release();
             var packets = producer.get();
             try {
                 return packets.asByteArrayStream()

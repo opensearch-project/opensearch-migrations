@@ -128,21 +128,25 @@ public class FullTrafficReplayerTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"true,COMPLETE,false,false", "true,COMPLETE,true,false", "true,MISSING,false,false",
-        "false,COMPLETE,false,false", "false,MISSING,false,false", "true,MISSING,false,true",
-        "true,MALFORMED,false,false"})
+    @CsvSource({"true,COMPLETE,false,false,false,true", "true,COMPLETE,true,false,false,true", "true,MISSING,false,false,false,true",
+        "false,COMPLETE,false,false,false,true", "false,MISSING,false,false,false,true", "true,MISSING,false,true,false,true",
+        "true,MALFORMED,false,false,false,true", "true,COMPLETE,true,false,true,true",
+        "true,COMPLETE,false,false,false,false", "true,COMPLETE,false,false,true,false"})
     void javascriptRequestCanUseCapturedSourceResponse(
         boolean readsSourceResponse,
         CapturedResponse capturedResponse,
         boolean readsRequestBody,
-        boolean sourceExpires
+        boolean sourceExpires,
+        boolean asynchronous,
+        boolean catchesFault
     ) throws Exception {
         var sourceResponds = capturedResponse != CapturedResponse.MISSING;
         var targetPaths = new CopyOnWriteArrayList<String>();
+        var targetUserAgents = new CopyOnWriteArrayList<String>();
         var targetReceived = new CompletableFuture<Void>();
         var requestBody = "{\"name\":\"order\"}";
         var captured = requestResponseAndClose(
-            "POST /orders/_doc HTTP/1.1\r\nHost: source\r\nContent-Type: application/json\r\nContent-Length: "
+            "POST /orders/_doc HTTP/1.1\r\nHost: source\r\nUser-Agent: original-agent\r\nContent-Type: application/json\r\nContent-Length: "
                 + requestBody.length() + "\r\n\r\n" + requestBody
         ).getTrafficStream();
         var body = "{\"_id\":\"source-id\"}";
@@ -163,10 +167,12 @@ public class FullTrafficReplayerTest {
         }
         var responseRecord = CaptureRecord.newBuilder().setTrafficStream(responseStream).build();
         var script = readsSourceResponse ? """
-            () => request => {
+            bindings => %stuple => {
+              if (bindings.marker !== 'constant') throw new Error('bindings changed');
+              const request = tuple.request;
               const suffix = %s;
-              try {
-                const response = request.sourceResponse;
+              %s
+                const response = tuple.sourceResponse;
                 const id = response?.payload?.inlinedJsonBody?._id ?? 'missing';
                 request.URI += '/' + id + suffix;
                 if (response?.Exception === 'Response not received') {
@@ -174,21 +180,35 @@ public class FullTrafficReplayerTest {
                 } else if (response?.Exception != null) {
                   request.URI += '/response-invalid';
                 }
-              } catch (e) {
-                // The replayer must still observe the access fault if the script catches it.
-              }
-              return request;
+              %s
+              return tuple;
             }
-            """.formatted(readsRequestBody ? "'/' + request.payload.inlinedJsonBody.name" : "''") : "() => request => { request.URI += '/early'; return request; }";
-        var config = new ObjectMapper().writeValueAsString(List.of(Map.of(
-            "JsonJSTransformerProvider", Map.of("bindingsObject", "{}", "initializationScript", script))));
+            """.formatted(
+                asynchronous ? "async " : "",
+                readsRequestBody ? "'/' + request.payload.inlinedJsonBody.name" : "''",
+                catchesFault ? "try {" : "",
+                catchesFault ? "} catch (e) { /* The replayer must observe a caught access fault. */ }" : ""
+            ) : "() => tuple => { tuple.request.URI += '/early'; return tuple; }";
+        var replaceRequestScript = """
+            () => tuple => {
+              const request = tuple.request;
+              tuple.request = { method: request.method, URI: request.URI, protocol: request.protocol,
+                headers: request.headers, payload: request.payload };
+              return tuple;
+            }
+            """;
+        var config = new ObjectMapper().writeValueAsString(List.of(
+            Map.of("JsonJSTransformerProvider", Map.of("bindingsObject", "{}", "initializationScript", replaceRequestScript)),
+            Map.of("JsonJSTransformerProvider", Map.of("bindingsObject", "{\"marker\":\"constant\"}", "initializationScript", script))));
         try (var server = SimpleNettyHttpServer.makeServer(false, request -> {
             targetPaths.add(request.getPath().getPath());
+            request.getHeaders().stream().filter(header -> header.getKey().equalsIgnoreCase("User-Agent"))
+                .map(Map.Entry::getValue).forEach(targetUserAgents::add);
             targetReceived.complete(null);
             return new SimpleHttpResponse(Map.of("Content-Length", "0"), new byte[0], "OK", 200);
         })) {
             var result = replay(server.localhostEndpoint(), sourceExpires ? List.of(requestRecord) : List.of(requestRecord, responseRecord),
-                () -> new TransformationLoader().getTransformerFactoryLoader(config),
+                () -> incoming -> new java.util.LinkedHashMap<>((Map<String, Object>) incoming),
                 null, new RootReplayerContext(io.opentelemetry.api.OpenTelemetry.noop()),
                 1, TargetConnectionLimiter.UNLIMITED, null, readsSourceResponse, sourceExpires, () -> {
                     if (readsSourceResponse) {
@@ -197,12 +217,13 @@ public class FullTrafficReplayerTest {
                     if (!readsSourceResponse) {
                         targetReceived.orTimeout(10, TimeUnit.SECONDS).join();
                     }
-                });
+                }, () -> new TransformationLoader().getTransformerFactoryLoader(config));
             var targetPath = "/orders/_doc/" + (readsSourceResponse ? (capturedResponse == CapturedResponse.COMPLETE && !sourceExpires ? "source-id" : "missing") : "early")
                 + (readsRequestBody ? "/order" : "")
                 + (readsSourceResponse && !sourceResponds && !sourceExpires ? "/response-not-received" : "")
                 + (readsSourceResponse && capturedResponse == CapturedResponse.MALFORMED ? "/response-invalid" : "");
             Assertions.assertEquals(List.of(targetPath), targetPaths);
+            Assertions.assertEquals(List.of("original-agent; tuple-tests"), targetUserAgents);
             if (!sourceResponds && !sourceExpires) {
                 Assertions.assertEquals(
                     Map.of("Exception", "Response not received"),
@@ -317,7 +338,7 @@ public class FullTrafficReplayerTest {
         io.netty.handler.ssl.SslContext targetSslContext
     ) throws Exception {
         return replay(targetUri, records, requestTransformerSupplier, responsePostProcessorSupplier,
-            rootContext, expectedTupleCount, connectionLimiter, targetSslContext, false, false, null);
+            rootContext, expectedTupleCount, connectionLimiter, targetSslContext, false, false, null, null);
     }
 
     private static ReplayResult replay(
@@ -331,7 +352,8 @@ public class FullTrafficReplayerTest {
         io.netty.handler.ssl.SslContext targetSslContext,
         boolean expectSourceResponseWait,
         boolean sourceExpiresInHarness,
-        Runnable beforeSecondRecord
+        Runnable beforeSecondRecord,
+        Supplier<IJsonTransformer> requestTupleTransformerSupplier
     ) throws Exception {
         if (records.isEmpty()) {
             throw new IllegalArgumentException("records must not be empty");
@@ -378,7 +400,9 @@ public class FullTrafficReplayerTest {
                     var preparer = (RequestReplayOwner.SourceAwareRequestPreparer<
                         HttpMessageAndTimestamp.Request, NettyPacketToHttpConsumer.PreparedRequest
                     >) TrafficReplayerTopLevel.deployedRequestPreparer(
-                        requestTransformerSupplier, null, 1.0, rootContext.getResourceOwnershipMetrics());
+                        requestTransformerSupplier, null, 1.0, rootContext.getResourceOwnershipMetrics(), requestTupleTransformerSupplier,
+                        requestTupleTransformerSupplier == null ? null
+                            : () -> new TransformationLoader().getTransformerFactoryLoader("tuple-target", "tuple-tests", null));
                     return (RequestReplayOwner.SourceAwareRequestPreparer<
                         HttpMessageAndTimestamp.Request, NettyPacketToHttpConsumer.PreparedRequest
                     >) (requestId, sourceRequest, transformationContext, sourceResponse) -> {

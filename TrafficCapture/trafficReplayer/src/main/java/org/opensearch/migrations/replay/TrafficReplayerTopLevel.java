@@ -25,7 +25,6 @@ import java.util.function.Supplier;
 
 import org.opensearch.migrations.replay.datahandlers.NettyPacketToHttpConsumer;
 import org.opensearch.migrations.replay.datahandlers.TransformedPacketReceiver;
-import org.opensearch.migrations.replay.datahandlers.http.HttpJsonRequestWithFaultingPayload;
 import org.opensearch.migrations.replay.datahandlers.http.HttpJsonTransformingConsumer;
 import org.opensearch.migrations.replay.datatypes.ByteBufListProducer;
 import org.opensearch.migrations.replay.datatypes.HttpRequestTransformationStatus;
@@ -924,6 +923,20 @@ public final class TrafficReplayerTopLevel<P extends AutoCloseable, R, T>
         double speedupFactor,
         @NonNull ResourceOwnership.Metrics ownershipMetrics
     ) {
+        return deployedRequestPreparer(transformerSupplier, authTransformerFactory, speedupFactor,
+            ownershipMetrics, null, null);
+    }
+
+    public static RequestReplayOwner.RequestPreparer<
+        HttpMessageAndTimestamp.Request, NettyPacketToHttpConsumer.PreparedRequest
+    > deployedRequestPreparer(
+        @NonNull Supplier<IJsonTransformer> transformerSupplier,
+        IAuthTransformerFactory authTransformerFactory,
+        double speedupFactor,
+        @NonNull ResourceOwnership.Metrics ownershipMetrics,
+        Supplier<IJsonTransformer> requestTupleTransformerSupplier,
+        Supplier<IJsonTransformer> finalRequestTransformerSupplier
+    ) {
         if (!(speedupFactor > 0.0) || !Double.isFinite(speedupFactor)) {
             throw new IllegalArgumentException("speedupFactor must be finite and positive");
         }
@@ -936,7 +949,9 @@ public final class TrafficReplayerTopLevel<P extends AutoCloseable, R, T>
                     preparedRequest,
                     speedupFactor
                 ),
-            ownershipMetrics
+            ownershipMetrics,
+            requestTupleTransformerSupplier,
+            finalRequestTransformerSupplier
         );
     }
 
@@ -976,6 +991,21 @@ public final class TrafficReplayerTopLevel<P extends AutoCloseable, R, T>
         > packetIntervalFactory,
         @NonNull ResourceOwnership.Metrics ownershipMetrics
     ) {
+        return deployedRequestPreparer(transformerSupplier, authTransformerFactory, packetIntervalFactory, ownershipMetrics, null, null);
+    }
+
+    private static RequestReplayOwner.RequestPreparer<
+        HttpMessageAndTimestamp.Request,
+        NettyPacketToHttpConsumer.PreparedRequest
+    > deployedRequestPreparer(
+        @NonNull Supplier<IJsonTransformer> transformerSupplier,
+        IAuthTransformerFactory authTransformerFactory,
+        @NonNull BiFunction<HttpMessageAndTimestamp.Request,
+            org.opensearch.migrations.replay.datatypes.OwnedPreparedRequest, Duration> packetIntervalFactory,
+        @NonNull ResourceOwnership.Metrics ownershipMetrics,
+        Supplier<IJsonTransformer> requestTupleTransformerSupplier,
+        Supplier<IJsonTransformer> finalRequestTransformerSupplier
+    ) {
         return (RequestReplayOwner.SourceAwareRequestPreparer<
             HttpMessageAndTimestamp.Request, NettyPacketToHttpConsumer.PreparedRequest
         >) (requestId, sourceRequest, replayContext, sourceResponse) -> {
@@ -983,16 +1013,6 @@ public final class TrafficReplayerTopLevel<P extends AutoCloseable, R, T>
                 NettyPacketToHttpConsumer.PreparedRequest
             >>();
             var settled = new AtomicBoolean();
-            final IJsonTransformer transformer;
-            try {
-                transformer = Objects.requireNonNull(
-                    transformerSupplier.get(),
-                    "request transformer supplier returned null"
-                );
-            } catch (Throwable failure) {
-                completion.completeExceptionally(failure);
-                return preparationOperation(completion, settled);
-            }
             var responseFaulted = new AtomicBoolean();
             var responseView = new Supplier<Object>() {
                 private boolean loaded;
@@ -1016,20 +1036,23 @@ public final class TrafficReplayerTopLevel<P extends AutoCloseable, R, T>
                     return value;
                 }
             };
-            // Give both preliminary and payload-aware transforms the same lazy response view.
+            final IJsonTransformer transformer;
+            try {
+                transformer = RequestTupleTransformer.create(
+                    transformerSupplier, requestTupleTransformerSupplier, finalRequestTransformerSupplier, responseView);
+            } catch (Throwable failure) {
+                completion.completeExceptionally(failure);
+                return preparationOperation(completion, settled);
+            }
             IJsonTransformer transformWithResponse = incoming -> {
-                var request = (HttpJsonRequestWithFaultingPayload) incoming;
-                request.setSourceResponse(responseView);
                 try {
-                    var output = transformer.transformJson(request);
-                    return responseFaulted.get() ? request : output;
+                    var output = transformer.transformJson(incoming);
+                    return responseFaulted.get() ? incoming : output;
                 } catch (RuntimeException failure) {
                     if (responseFaulted.get()) {
-                        return request;
+                        return incoming;
                     }
                     throw failure;
-                } finally {
-                    request.setSourceResponse(null);
                 }
             };
             var receiver = new TransformedPacketReceiver();
@@ -1059,10 +1082,16 @@ public final class TrafficReplayerTopLevel<P extends AutoCloseable, R, T>
                         }
                     }
                     if (responseFaulted.get()) {
-                        if (transformed != null && transformed.transformedOutput != null) {
-                            transformed.transformedOutput.close();
+                        try {
+                            if (transformed != null && transformed.transformedOutput != null) {
+                                transformed.transformedOutput.close();
+                            } else {
+                                receiver.packets.release();
+                            }
+                            completion.completeExceptionally(new RequestReplayOwner.SourceResponsePendingException());
+                        } catch (Throwable cleanupFailure) {
+                            completion.completeExceptionally(cleanupFailure);
                         }
-                        completion.completeExceptionally(new RequestReplayOwner.SourceResponsePendingException());
                         return;
                     }
                     if (terminalFailure != null) {
@@ -1139,11 +1168,15 @@ public final class TrafficReplayerTopLevel<P extends AutoCloseable, R, T>
                 }
                 if (responseFaulted.get()) {
                     try {
-                        consumer.discardUnfinalizedRequest();
-                    } finally {
-                        receiver.packets.release();
+                        try {
+                            consumer.discardUnfinalizedRequest();
+                        } finally {
+                            receiver.packets.release();
+                        }
+                        completion.completeExceptionally(new RequestReplayOwner.SourceResponsePendingException());
+                    } catch (Throwable cleanupFailure) {
+                        completion.completeExceptionally(cleanupFailure);
                     }
-                    completion.completeExceptionally(new RequestReplayOwner.SourceResponsePendingException());
                     return preparationOperation(completion, settled);
                 }
                 if (containsRequestFilterRejection(terminalFailure)) {

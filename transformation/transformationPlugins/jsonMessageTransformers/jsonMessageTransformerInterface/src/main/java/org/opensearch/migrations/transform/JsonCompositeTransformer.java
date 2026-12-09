@@ -37,4 +37,24 @@ public class JsonCompositeTransformer implements IJsonTransformer {
         return incomingJson;
     }
 
+    @Override
+    @lombok.SneakyThrows
+    public void close() {
+        Throwable failure = null;
+        for (var transformer : jsonTransformerList) {
+            try {
+                transformer.close();
+            } catch (Throwable closeFailure) {
+                if (failure == null) {
+                    failure = closeFailure;
+                } else if (failure != closeFailure) {
+                    failure.addSuppressed(closeFailure);
+                }
+            }
+        }
+        if (failure != null) {
+            throw failure;
+        }
+    }
+
 }
