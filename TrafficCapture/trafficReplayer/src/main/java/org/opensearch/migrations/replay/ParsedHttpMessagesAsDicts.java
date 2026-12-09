@@ -23,6 +23,7 @@ import org.opensearch.migrations.replay.lifecycle.RequestReplayOwner;
 import org.opensearch.migrations.replay.tracing.IReplayContexts;
 import org.opensearch.migrations.replay.util.RefSafeHolder;
 import org.opensearch.migrations.replay.util.RefSafeStreamUtils;
+import org.opensearch.migrations.tracing.IScopedInstrumentationAttributes;
 import org.opensearch.migrations.transform.JsonKeysForHttpMessage;
 
 import io.netty.buffer.ByteBuf;
@@ -54,6 +55,7 @@ public class ParsedHttpMessagesAsDicts {
      */
     public static final String FIRST_BYTE_MS_KEY = "first_byte_ms";
     public static final String EXCEPTION_KEY_STRING = "Exception";
+    public static final String RESPONSE_NOT_RECEIVED_MESSAGE = "Response not received";
     public static final String REQUEST_URI_KEY = "Request-URI";
     public static final String METHOD_KEY = "Method";
     public static final String HTTP_VERSION_KEY = "HTTP-Version";
@@ -320,7 +322,7 @@ public class ParsedHttpMessagesAsDicts {
     }
 
     private static Map<String, Object> makeSafeMap(
-        @NonNull IReplayContexts.ITupleHandlingContext context,
+        @NonNull IScopedInstrumentationAttributes context,
         Callable<Map<String, Object>> c
     ) {
         try {
@@ -401,8 +403,21 @@ public class ParsedHttpMessagesAsDicts {
         Instant responseStart,
         Instant responseEnd
     ) {
+        return makeSafeMap(
+            transformationCtx,
+            () -> parseResponseUnsafe(transformationCtx, data, requestEnd, responseStart, responseEnd)
+        );
+    }
+
+    private static Map<String, Object> parseResponseUnsafe(
+        IReplayContexts.IRequestTransformationContext transformationCtx,
+        List<byte[]> data,
+        Instant requestEnd,
+        Instant responseStart,
+        Instant responseEnd
+    ) {
         if (data.stream().allMatch(packet -> packet.length == 0)) {
-            return Map.of(EXCEPTION_KEY_STRING, "Response not received");
+            return Map.of(EXCEPTION_KEY_STRING, RESPONSE_NOT_RECEIVED_MESSAGE);
         }
         try (var messageHolder = RefSafeHolder.create(
             RefSafeStreamUtils.refSafeTransform(

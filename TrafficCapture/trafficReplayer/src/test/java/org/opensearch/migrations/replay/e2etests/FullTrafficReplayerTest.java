@@ -121,15 +121,23 @@ public class FullTrafficReplayerTest {
         }
     }
 
+    private enum CapturedResponse {
+        COMPLETE,
+        MISSING,
+        MALFORMED
+    }
+
     @ParameterizedTest
-    @CsvSource({"true,true,false,false", "true,true,true,false", "true,false,false,false",
-        "false,true,false,false", "false,false,false,false", "true,false,false,true"})
+    @CsvSource({"true,COMPLETE,false,false", "true,COMPLETE,true,false", "true,MISSING,false,false",
+        "false,COMPLETE,false,false", "false,MISSING,false,false", "true,MISSING,false,true",
+        "true,MALFORMED,false,false"})
     void javascriptRequestCanUseCapturedSourceResponse(
         boolean readsSourceResponse,
-        boolean sourceResponds,
+        CapturedResponse capturedResponse,
         boolean readsRequestBody,
         boolean sourceExpires
     ) throws Exception {
+        var sourceResponds = capturedResponse != CapturedResponse.MISSING;
         var targetPaths = new CopyOnWriteArrayList<String>();
         var targetReceived = new CompletableFuture<Void>();
         var requestBody = "{\"name\":\"order\"}";
@@ -138,8 +146,10 @@ public class FullTrafficReplayerTest {
                 + requestBody.length() + "\r\n\r\n" + requestBody
         ).getTrafficStream();
         var body = "{\"_id\":\"source-id\"}";
-        var response = "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: "
-            + body.length() + "\r\n\r\n" + body;
+        var response = capturedResponse == CapturedResponse.MALFORMED
+            ? "not an HTTP response\r\n\r\n"
+            : "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: "
+                + body.length() + "\r\n\r\n" + body;
         var requestRecord = CaptureRecord.newBuilder().setTrafficStream(
             captured.toBuilder().clearSubStream()
                 .addSubStream(captured.getSubStream(0)).addSubStream(captured.getSubStream(1))).build();
@@ -148,8 +158,8 @@ public class FullTrafficReplayerTest {
             responseStream.addSubStream(observation(2).setWrite(WriteObservation.newBuilder().setData(
                 ByteString.copyFromUtf8(response))));
         }
-        if (!sourceResponds) {
-            responseStream.addSubStream(observation(2).setClose(CloseObservation.getDefaultInstance()));
+        if (capturedResponse != CapturedResponse.COMPLETE) {
+            responseStream.addSubStream(observation(sourceResponds ? 3 : 2).setClose(CloseObservation.getDefaultInstance()));
         }
         var responseRecord = CaptureRecord.newBuilder().setTrafficStream(responseStream).build();
         var script = readsSourceResponse ? """
@@ -161,6 +171,8 @@ public class FullTrafficReplayerTest {
                 request.URI += '/' + id + suffix;
                 if (response?.Exception === 'Response not received') {
                   request.URI += '/response-not-received';
+                } else if (response?.Exception != null) {
+                  request.URI += '/response-invalid';
                 }
               } catch (e) {
                 // The replayer must still observe the access fault if the script catches it.
@@ -186,15 +198,21 @@ public class FullTrafficReplayerTest {
                         targetReceived.orTimeout(10, TimeUnit.SECONDS).join();
                     }
                 });
-            var targetPath = "/orders/_doc/" + (readsSourceResponse ? (sourceResponds && !sourceExpires ? "source-id" : "missing") : "early")
+            var targetPath = "/orders/_doc/" + (readsSourceResponse ? (capturedResponse == CapturedResponse.COMPLETE && !sourceExpires ? "source-id" : "missing") : "early")
                 + (readsRequestBody ? "/order" : "")
-                + (readsSourceResponse && !sourceResponds && !sourceExpires ? "/response-not-received" : "");
+                + (readsSourceResponse && !sourceResponds && !sourceExpires ? "/response-not-received" : "")
+                + (readsSourceResponse && capturedResponse == CapturedResponse.MALFORMED ? "/response-invalid" : "");
             Assertions.assertEquals(List.of(targetPath), targetPaths);
             if (!sourceResponds && !sourceExpires) {
                 Assertions.assertEquals(
                     Map.of("Exception", "Response not received"),
                     result.tuples().get(0).get("sourceResponse")
                 );
+            }
+            if (capturedResponse == CapturedResponse.MALFORMED) {
+                var sourceResponse = (Map<?, ?>) result.tuples().get(0).get("sourceResponse");
+                Assertions.assertTrue(sourceResponse.containsKey("Exception"));
+                Assertions.assertNotEquals("Response not received", sourceResponse.get("Exception"));
             }
             Assertions.assertTrue(result.fatalFailures().isEmpty());
         }
