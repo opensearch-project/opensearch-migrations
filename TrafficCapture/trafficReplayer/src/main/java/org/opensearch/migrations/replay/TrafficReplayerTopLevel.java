@@ -26,6 +26,7 @@ import java.util.function.Supplier;
 import org.opensearch.migrations.replay.datahandlers.NettyPacketToHttpConsumer;
 import org.opensearch.migrations.replay.datahandlers.TransformedPacketReceiver;
 import org.opensearch.migrations.replay.datahandlers.http.HttpJsonTransformingConsumer;
+import org.opensearch.migrations.replay.datahandlers.http.HttpJsonRequestWithFaultingPayload;
 import org.opensearch.migrations.replay.datatypes.ByteBufListProducer;
 import org.opensearch.migrations.replay.datatypes.HttpRequestTransformationStatus;
 import org.opensearch.migrations.replay.identity.CancellationGrace;
@@ -975,7 +976,9 @@ public final class TrafficReplayerTopLevel<P extends AutoCloseable, R, T>
         > packetIntervalFactory,
         @NonNull ResourceOwnership.Metrics ownershipMetrics
     ) {
-        return (requestId, sourceRequest, replayContext) -> {
+        return (RequestReplayOwner.SourceAwareRequestPreparer<
+            HttpMessageAndTimestamp.Request, NettyPacketToHttpConsumer.PreparedRequest
+        >) (requestId, sourceRequest, replayContext, sourceResponse) -> {
             var completion = new CompletableFuture<RequestPreparationResult<
                 NettyPacketToHttpConsumer.PreparedRequest
             >>();
@@ -990,17 +993,61 @@ public final class TrafficReplayerTopLevel<P extends AutoCloseable, R, T>
                 completion.completeExceptionally(failure);
                 return preparationOperation(completion, settled);
             }
+            var responseFaulted = new AtomicBoolean();
+            var responseView = new Supplier<Object>() {
+                private boolean loaded;
+                private Object value;
+
+                @Override
+                public Object get() {
+                    if (!loaded) {
+                        try {
+                            if (sourceResponse.get() instanceof HttpMessageAndTimestamp.Response response
+                                && !response.packetBytes.isEmpty()) {
+                                value = ParsedHttpMessagesAsDicts.parseResponse(replayContext, response.packetBytes,
+                                    response.getRequestForwardedTimestamp(), response.getFirstDataTimestamp(),
+                                    response.getLastPacketTimestamp());
+                            }
+                            loaded = true;
+                        } catch (RequestReplayOwner.SourceResponsePendingException fault) {
+                            responseFaulted.set(true);
+                            throw fault;
+                        }
+                    }
+                    return value;
+                }
+            };
+            // Give both preliminary and payload-aware transforms the same lazy response view.
+            IJsonTransformer transformWithResponse = incoming -> {
+                var request = (HttpJsonRequestWithFaultingPayload) incoming;
+                request.setSourceResponse(responseView);
+                try {
+                    var output = transformer.transformJson(request);
+                    return responseFaulted.get() ? request : output;
+                } catch (RuntimeException failure) {
+                    if (responseFaulted.get()) {
+                        return request;
+                    }
+                    throw failure;
+                } finally {
+                    request.setSourceResponse(null);
+                }
+            };
+            var receiver = new TransformedPacketReceiver();
             var consumer = new HttpJsonTransformingConsumer<ByteBufListProducer>(
-                transformer,
+                transformWithResponse,
                 authTransformerFactory,
-                new TransformedPacketReceiver(),
+                receiver,
                 replayContext
             );
             try {
-                sourceRequest.stream().forEach(packet -> {
+                sourceRequest.stream().takeWhile(packet -> !responseFaulted.get()).forEach(packet -> {
                     var input = Unpooled.wrappedBuffer(packet);
                     consumer.consumeBytes(input).future.join();
                 });
+                if (responseFaulted.get()) {
+                    throw new RequestReplayOwner.SourceResponsePendingException();
+                }
                 consumer.finalizeRequest().future.whenComplete((transformed, failure) -> {
                     Throwable terminalFailure = TrackedFuture.unwindPossibleCompletionException(failure);
                     try {
@@ -1011,6 +1058,13 @@ public final class TrafficReplayerTopLevel<P extends AutoCloseable, R, T>
                         } else if (terminalFailure != closeFailure) {
                             terminalFailure.addSuppressed(closeFailure);
                         }
+                    }
+                    if (responseFaulted.get()) {
+                        if (transformed != null && transformed.transformedOutput != null) {
+                            transformed.transformedOutput.close();
+                        }
+                        completion.completeExceptionally(new RequestReplayOwner.SourceResponsePendingException());
+                        return;
                     }
                     if (terminalFailure != null) {
                         if (containsRequestFilterRejection(terminalFailure)) {
@@ -1083,6 +1137,15 @@ public final class TrafficReplayerTopLevel<P extends AutoCloseable, R, T>
                     if (terminalFailure != closeFailure) {
                         terminalFailure.addSuppressed(closeFailure);
                     }
+                }
+                if (responseFaulted.get()) {
+                    try {
+                        consumer.discardUnfinalizedRequest();
+                    } finally {
+                        receiver.packets.release();
+                    }
+                    completion.completeExceptionally(new RequestReplayOwner.SourceResponsePendingException());
+                    return preparationOperation(completion, settled);
                 }
                 if (containsRequestFilterRejection(terminalFailure)) {
                     completion.complete(new RequestPreparationReady<>(
@@ -1307,6 +1370,7 @@ public final class TrafficReplayerTopLevel<P extends AutoCloseable, R, T>
             )::accept,
             targetExecutionMetrics,
             configuration.maximumResponseRetries(),
+            configuration.brokerTimeConfiguration().sourceResponseRetryWindowMillis(),
             () -> assemblySink.releaseTerminatedConnection(
                 connectionId,
                 Objects.requireNonNull(

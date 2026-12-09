@@ -2,10 +2,39 @@ package org.opensearch.migrations.replay.datahandlers.http;
 
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 import org.opensearch.migrations.transform.JsonKeysForHttpMessage;
 
 public class HttpJsonRequestWithFaultingPayload extends HttpJsonMessageWithFaultingPayload {
+
+    // A virtual field keeps response access out of request serialization and map iteration.
+    private static final String SOURCE_RESPONSE_KEY = "sourceResponse";
+    private transient Supplier<Object> sourceResponse;
+
+    public void setSourceResponse(Supplier<Object> sourceResponse) {
+        this.sourceResponse = sourceResponse;
+    }
+
+    @Override
+    public boolean containsKey(Object key) {
+        return (sourceResponse != null && SOURCE_RESPONSE_KEY.equals(key)) || super.containsKey(key);
+    }
+
+    @Override
+    public Object get(Object key) {
+        if (sourceResponse != null && SOURCE_RESPONSE_KEY.equals(key)) {
+            return sourceResponse.get();
+        }
+        return super.get(key);
+    }
+
+    @Override
+    public Object getOrDefault(Object key, Object defaultValue) {
+        return sourceResponse != null && SOURCE_RESPONSE_KEY.equals(key)
+            ? sourceResponse.get()
+            : super.getOrDefault(key, defaultValue);
+    }
 
     public HttpJsonRequestWithFaultingPayload() {
         super();

@@ -20,6 +20,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 
 import org.opensearch.migrations.replay.SourceResponseCompletionEvidence;
 import org.opensearch.migrations.replay.datatypes.HttpRequestTransformationStatus;
@@ -141,6 +142,27 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
         );
     }
 
+    @FunctionalInterface
+    public interface SourceAwareRequestPreparer<S, P> extends RequestPreparer<S, P> {
+        PreparationOperation<P> begin(
+            ReplayRequestId requestId,
+            S sourceRequest,
+            IReplayContexts.IRequestTransformationContext replayContext,
+            Supplier<Object> sourceResponse
+        );
+
+        @Override
+        default PreparationOperation<P> begin(
+            ReplayRequestId requestId,
+            S sourceRequest,
+            IReplayContexts.IRequestTransformationContext replayContext
+        ) {
+            return begin(requestId, sourceRequest, replayContext, () -> null);
+        }
+    }
+
+    public static final class SourceResponsePendingException extends RuntimeException {}
+
     public interface RetryPolicy<P, R, F> {
         boolean requiresSourceResponse(P preparedRequest, R targetResponse);
 
@@ -209,6 +231,7 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
     private sealed interface PreparationState<P>
         permits PreparationState.Admitted,
             PreparationState.Preparing,
+            PreparationState.WaitingForSource,
             PreparationState.Ready,
             PreparationState.Cancelled {
 
@@ -218,6 +241,11 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
             PreparationOperation<P> operation,
             OutstandingOperationRegistry.Registration registration,
             IReplayContexts.IRequestTransformationContext replayContext
+        ) implements PreparationState<P> {}
+
+        record WaitingForSource<P>(
+            ScheduledFuture<?> timer,
+            OutstandingOperationRegistry.Registration registration
         ) implements PreparationState<P> {}
 
         record Ready<P>(
@@ -361,6 +389,7 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
     private final RequestPreparer<S, P> preparer;
     private final RetryPolicy<P, R, F> retryPolicy;
     private final int maximumResponseRetries;
+    private final long sourceResponseWindowMillis;
     private final TargetChannelPort<P, R> targetChannel;
     private final TupleFactory<S, P, R, F, T> tupleFactory;
     private final TupleWriter<T> tupleWriter;
@@ -381,6 +410,7 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
     private MilestoneState processingMilestone = MilestoneState.NOT_SUBMITTED;
     private MilestoneState cleanupMilestone = MilestoneState.NOT_SUBMITTED;
     private ScheduledFuture<?> gracefulDeadlineTimer;
+    private boolean preparationSourceTimedOut;
     private OutstandingOperationRegistry.Registration retryPermitRegistration;
     private OutstandingOperationRegistry.Registration finalSourceWaitRegistration;
     private IReplayContexts.IScheduledContext retryTimerContext;
@@ -409,7 +439,8 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
         @NonNull ConnectionCallbacks callbacks,
         @NonNull FatalHandler fatalHandler,
         @NonNull Metrics metrics,
-        int maximumResponseRetries
+        int maximumResponseRetries,
+        long sourceResponseWindowMillis
     ) {
         if (maximumResponseRetries <= 0) {
             throw new IllegalArgumentException("maximumResponseRetries must be positive");
@@ -423,6 +454,7 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
         this.preparer = preparer;
         this.retryPolicy = retryPolicy;
         this.maximumResponseRetries = maximumResponseRetries;
+        this.sourceResponseWindowMillis = sourceResponseWindowMillis;
         this.targetChannel = targetChannel;
         this.tupleFactory = tupleFactory;
         this.tupleWriter = tupleWriter;
@@ -485,7 +517,9 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
         var transformationContext = replayContext.createTransformationContext();
         try {
             operation = Objects.requireNonNull(
-                preparer.begin(requestId(), sourceRequest, transformationContext),
+                preparer instanceof SourceAwareRequestPreparer<S, P> sourceAware
+                    ? sourceAware.begin(requestId(), sourceRequest, transformationContext, preparationSource())
+                    : preparer.begin(requestId(), sourceRequest, transformationContext),
                 "request preparer returned no operation"
             );
             preparationState = new PreparationState.Preparing<>(
@@ -579,6 +613,25 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
         );
         emitConnectionTurnFinished(ConnectionTurnCompletion.TARGET_WORK_FINISHED);
         tryStartTuple();
+    }
+
+    private Supplier<Object> preparationSource() {
+        if (preparationSourceTimedOut || finalSourceState instanceof FinalSourceState.Incomplete<F>) {
+            return () -> null;
+        }
+        if (finalSourceState instanceof FinalSourceState.Complete<F> complete) {
+            return complete::response;
+        }
+        return () -> { throw new SourceResponsePendingException(); };
+    }
+
+    private void resumePreparationAfterSource() {
+        if (preparationState instanceof PreparationState.WaitingForSource<P> waiting) {
+            waiting.timer().cancel(false);
+            operations.complete(waiting.registration());
+            preparationState = new PreparationState.Admitted<>();
+            beginPreparation();
+        }
     }
 
     void retrySourceResponseComplete(F response) {
@@ -696,6 +749,26 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
                 && preparing.registration() == registration
                     ? preparing
                     : null;
+        if (failure instanceof SourceResponsePendingException && matchingPreparation != null) {
+            matchingPreparation.replayContext().close();
+            operations.complete(registration);
+            preparationState = new PreparationState.Admitted<>();
+            if (cancellationState instanceof CancellationState.Forced forced) {
+                preparationState = new PreparationState.Cancelled<>(forced.cause());
+                tryEmitCleanup();
+            } else if (!(finalSourceState instanceof FinalSourceState.Unresolved<F>)) {
+                beginPreparation();
+            } else {
+                var wait = operations.register(partitionGenerationId(), connectionProcessingId(), requestId(),
+                    OperationType.REQUEST_PREPARATION, nominalTargetTime, WaitReason.WAITING_FOR_FINAL_SOURCE_RESPONSE);
+                var timer = eventLoop.schedule(() -> {
+                    preparationSourceTimedOut = true;
+                    resumePreparationAfterSource();
+                }, sourceResponseWindowMillis, TimeUnit.MILLISECONDS);
+                preparationState = new PreparationState.WaitingForSource<>(timer, wait);
+            }
+            return;
+        }
         if (failure != null) {
             if (matchingPreparation != null) {
                 matchingPreparation.replayContext().close();
@@ -1296,6 +1369,9 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
     }
 
     private void sourceResponseChanged() {
+        if (!(finalSourceState instanceof FinalSourceState.Unresolved<F>)) {
+            resumePreparationAfterSource();
+        }
         if (targetServerState
             instanceof TargetServerState.WaitingForRetrySourceResponse<R> waiting) {
             operations.complete(waiting.registration());
@@ -1543,6 +1619,11 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
                 } catch (Throwable failure) {
                     impossible("request preparation cancellation", failure);
                 }
+            }
+            case PreparationState.WaitingForSource<P> waiting -> {
+                waiting.timer().cancel(false);
+                operations.complete(waiting.registration());
+                preparationState = new PreparationState.Cancelled<>(cause);
             }
             case PreparationState.Ready<P> ignored -> {}
             case PreparationState.Cancelled<P> ignored -> {}

@@ -83,6 +83,22 @@ Any additional bytes that follow a json object (or all of the bytes if there was
 be available as a ByteBuf in `payload.inlinedBinaryBody`.  
 
 Transformers have the option to rewrite none, or any of the keys and values within the original message.  
+For request replay, a JavaScript transform can read `request.sourceResponse` to use the captured source response before replaying to the target. The response uses the same fields as the tuple's `sourceResponse`, including `payload.inlinedJsonBody` for JSON bodies.
+
+```javascript
+() => request => {
+  if (request.method === 'POST' && request.URI === '/orders/_doc') {
+    const id = request.sourceResponse?.payload?.inlinedJsonBody?._id;
+    if (id != null) {
+      request.URI += '/' + encodeURIComponent(id);
+    }
+  }
+  return request;
+}
+```
+
+Reading a pending response suspends preparation for that request. The replayer reruns the transform from the captured request when the response arrives. If capture ends without response data or the preparation wait reaches the wall-clock limit set by `--source-response-retry-window-seconds` (5 seconds by default), the transform receives `null` and can choose a fallback. Keep transforms safe to run again, as with request-body access. Requests that never read the field can proceed while the source response is pending.
+
 The transformer can return either the original message or a completely new message.  Notice that one json payload
 could be broken into multiple ndjson entries or vice-versa by changing the payload key and supplying an appropriately
 typed object as its value (e.g. a single Map or a List of Maps respectively for `inlinedJsonBody` and
