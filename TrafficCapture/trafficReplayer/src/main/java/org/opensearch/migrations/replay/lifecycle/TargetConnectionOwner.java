@@ -335,7 +335,6 @@ public final class TargetConnectionOwner<S, P extends AutoCloseable, R, F, T> {
     private final RequestReplayOwner.RequestPreparer<S, P> preparer;
     private final RequestReplayOwner.RetryPolicy<P, R, F> retryPolicy;
     private final int maximumResponseRetries;
-    private final long sourceResponseWindowMillis;
     private final TargetChannelPort<P, R> targetChannel;
     private final TupleWriter<T> tupleWriter;
     private final RequestReplayOwner.TupleFactory<S, P, R, F, T> tupleFactory;
@@ -400,7 +399,6 @@ public final class TargetConnectionOwner<S, P extends AutoCloseable, R, F, T> {
             fatalHandler,
             requestMetrics,
             4,
-            5_000,
             () -> {}
         );
     }
@@ -440,7 +438,6 @@ public final class TargetConnectionOwner<S, P extends AutoCloseable, R, F, T> {
             fatalHandler,
             requestMetrics,
             4,
-            5_000,
             ownerTerminated
         );
     }
@@ -462,7 +459,6 @@ public final class TargetConnectionOwner<S, P extends AutoCloseable, R, F, T> {
         @NonNull FatalHandler fatalHandler,
         @NonNull RequestReplayOwner.Metrics requestMetrics,
         int maximumResponseRetries,
-        long sourceResponseWindowMillis,
         @NonNull Runnable ownerTerminated
     ) {
         if (maximumResponseRetries <= 0) {
@@ -477,7 +473,6 @@ public final class TargetConnectionOwner<S, P extends AutoCloseable, R, F, T> {
         this.preparer = preparer;
         this.retryPolicy = retryPolicy;
         this.maximumResponseRetries = maximumResponseRetries;
-        this.sourceResponseWindowMillis = sourceResponseWindowMillis;
         this.targetChannel = targetChannel;
         this.tupleWriter = tupleWriter;
         this.tupleFactory = tupleFactory;
@@ -748,8 +743,7 @@ public final class TargetConnectionOwner<S, P extends AutoCloseable, R, F, T> {
             new RequestCallbacks(),
             fatalHandler::onFatal,
             requestMetrics,
-            maximumResponseRetries,
-            sourceResponseWindowMillis
+            maximumResponseRetries
         );
         var entry = new RequestEntry<S, P, R, F, T>(
             nominalTargetTime,

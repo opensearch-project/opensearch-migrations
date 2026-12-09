@@ -25,8 +25,8 @@ import java.util.function.Supplier;
 
 import org.opensearch.migrations.replay.datahandlers.NettyPacketToHttpConsumer;
 import org.opensearch.migrations.replay.datahandlers.TransformedPacketReceiver;
-import org.opensearch.migrations.replay.datahandlers.http.HttpJsonTransformingConsumer;
 import org.opensearch.migrations.replay.datahandlers.http.HttpJsonRequestWithFaultingPayload;
+import org.opensearch.migrations.replay.datahandlers.http.HttpJsonTransformingConsumer;
 import org.opensearch.migrations.replay.datatypes.ByteBufListProducer;
 import org.opensearch.migrations.replay.datatypes.HttpRequestTransformationStatus;
 import org.opensearch.migrations.replay.identity.CancellationGrace;
@@ -1370,7 +1370,6 @@ public final class TrafficReplayerTopLevel<P extends AutoCloseable, R, T>
             )::accept,
             targetExecutionMetrics,
             configuration.maximumResponseRetries(),
-            configuration.brokerTimeConfiguration().sourceResponseRetryWindowMillis(),
             () -> assemblySink.releaseTerminatedConnection(
                 connectionId,
                 Objects.requireNonNull(

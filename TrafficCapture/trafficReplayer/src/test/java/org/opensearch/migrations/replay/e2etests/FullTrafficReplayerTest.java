@@ -61,8 +61,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
-import static org.opensearch.migrations.replay.lifecycle.OutstandingOperationRegistry.OperationType.REQUEST_PREPARATION;
-import static org.opensearch.migrations.replay.lifecycle.OutstandingOperationRegistry.WaitReason.WAITING_FOR_FINAL_SOURCE_RESPONSE;
 
 
 /**
@@ -125,12 +123,12 @@ public class FullTrafficReplayerTest {
 
     @ParameterizedTest
     @CsvSource({"true,true,false,false", "true,true,true,false", "true,false,false,false",
-        "false,true,false,false", "true,false,false,true", "true,true,false,true"})
+        "false,true,false,false", "true,false,false,true"})
     void javascriptRequestCanUseCapturedSourceResponse(
         boolean readsSourceResponse,
         boolean sourceResponds,
         boolean readsRequestBody,
-        boolean waitForTimeout
+        boolean sourceExpires
     ) throws Exception {
         var targetPaths = new CopyOnWriteArrayList<String>();
         var targetReceived = new CompletableFuture<Void>();
@@ -150,8 +148,9 @@ public class FullTrafficReplayerTest {
             responseStream.addSubStream(observation(2).setWrite(WriteObservation.newBuilder().setData(
                 ByteString.copyFromUtf8(response))));
         }
-        responseStream.addSubStream(observation(sourceResponds ? 3 : 2).setClose(
-            CloseObservation.getDefaultInstance()));
+        if (!sourceResponds) {
+            responseStream.addSubStream(observation(2).setClose(CloseObservation.getDefaultInstance()));
+        }
         var responseRecord = CaptureRecord.newBuilder().setTrafficStream(responseStream).build();
         var script = readsSourceResponse ? """
             () => request => {
@@ -173,18 +172,18 @@ public class FullTrafficReplayerTest {
             targetReceived.complete(null);
             return new SimpleHttpResponse(Map.of("Content-Length", "0"), new byte[0], "OK", 200);
         })) {
-            var result = replay(server.localhostEndpoint(), List.of(requestRecord, responseRecord),
+            var result = replay(server.localhostEndpoint(), sourceExpires ? List.of(requestRecord) : List.of(requestRecord, responseRecord),
                 () -> new TransformationLoader().getTransformerFactoryLoader(config),
                 null, new RootReplayerContext(io.opentelemetry.api.OpenTelemetry.noop()),
-                1, TargetConnectionLimiter.UNLIMITED, null, readsSourceResponse, waitForTimeout ? 2_000 : 5_000, () -> {
+                1, TargetConnectionLimiter.UNLIMITED, null, readsSourceResponse, sourceExpires, () -> {
                     if (readsSourceResponse) {
                         Assertions.assertTrue(targetPaths.isEmpty());
                     }
-                    if (!readsSourceResponse || waitForTimeout) {
-                        targetReceived.orTimeout(waitForTimeout ? 4 : 10, TimeUnit.SECONDS).join();
+                    if (!readsSourceResponse) {
+                        targetReceived.orTimeout(10, TimeUnit.SECONDS).join();
                     }
                 });
-            var targetPath = "/orders/_doc/" + (readsSourceResponse ? (sourceResponds && !waitForTimeout ? "source-id" : "missing") : "early")
+            var targetPath = "/orders/_doc/" + (readsSourceResponse ? (sourceResponds && !sourceExpires ? "source-id" : "missing") : "early")
                 + (readsRequestBody ? "/order" : "");
             Assertions.assertEquals(List.of(targetPath), targetPaths);
             Assertions.assertTrue(result.fatalFailures().isEmpty());
@@ -290,7 +289,7 @@ public class FullTrafficReplayerTest {
         io.netty.handler.ssl.SslContext targetSslContext
     ) throws Exception {
         return replay(targetUri, records, requestTransformerSupplier, responsePostProcessorSupplier,
-            rootContext, expectedTupleCount, connectionLimiter, targetSslContext, false, 5_000, null);
+            rootContext, expectedTupleCount, connectionLimiter, targetSslContext, false, false, null);
     }
 
     private static ReplayResult replay(
@@ -303,7 +302,7 @@ public class FullTrafficReplayerTest {
         TargetConnectionLimiter connectionLimiter,
         io.netty.handler.ssl.SslContext targetSslContext,
         boolean expectSourceResponseWait,
-        long sourceResponseWindowMillis,
+        boolean sourceExpiresInHarness,
         Runnable beforeSecondRecord
     ) throws Exception {
         if (records.isEmpty()) {
@@ -323,6 +322,7 @@ public class FullTrafficReplayerTest {
         var transformationStatuses =
             new CopyOnWriteArrayList<HttpRequestTransformationStatus>();
         var tupleWritten = new CompletableFuture<Void>();
+        var responseRequired = new CompletableFuture<Void>();
         var protocolViolationExitCodes = new CopyOnWriteArrayList<Integer>();
         var fatalFailures =
             new CopyOnWriteArrayList<ProcessSupervisor.FatalSignal>();
@@ -346,13 +346,24 @@ public class FullTrafficReplayerTest {
                 ignored -> eventLoop,
                 List.of(eventLoop),
                 TrafficReplayerTopLevel.deployedOwnerTaskRunner(),
-                (connectionId, connectionContext) ->
-                    TrafficReplayerTopLevel.deployedRequestPreparer(
-                        requestTransformerSupplier,
-                        null,
-                        1.0,
-                        rootContext.getResourceOwnershipMetrics()
-                    ),
+                (connectionId, connectionContext) -> {
+                    var preparer = (RequestReplayOwner.SourceAwareRequestPreparer<
+                        HttpMessageAndTimestamp.Request, NettyPacketToHttpConsumer.PreparedRequest
+                    >) TrafficReplayerTopLevel.deployedRequestPreparer(
+                        requestTransformerSupplier, null, 1.0, rootContext.getResourceOwnershipMetrics());
+                    return (RequestReplayOwner.SourceAwareRequestPreparer<
+                        HttpMessageAndTimestamp.Request, NettyPacketToHttpConsumer.PreparedRequest
+                    >) (requestId, sourceRequest, transformationContext, sourceResponse) -> {
+                        var operation = preparer.begin(requestId, sourceRequest, transformationContext, sourceResponse);
+                        operation.completion().whenComplete((result, failure) -> {
+                            if (org.opensearch.migrations.utils.TrackedFuture.unwindPossibleCompletionException(failure)
+                                instanceof RequestReplayOwner.SourceResponsePendingException) {
+                                responseRequired.complete(null);
+                            }
+                        });
+                        return operation;
+                    };
+                },
                 new OpenSearchDefaultRetry(new BulkItemErrorClassifier()),
                 (connectionId, owner, connectionContext) -> {
                     targetChannelsCreated.incrementAndGet();
@@ -404,7 +415,7 @@ public class FullTrafficReplayerTest {
                 new PartitionIntakeState.BrokerTimeConfiguration(
                     30_000,
                     5_000,
-                    sourceResponseWindowMillis
+                    5_000
                 ),
                 2,
                 4,
@@ -444,22 +455,15 @@ public class FullTrafficReplayerTest {
                     replayer.runSourceOnce();
                     intakeFence(replayer);
                     if (expectSourceResponseWait) {
-                        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-                        boolean waiting = false;
-                        while (!waiting && System.nanoTime() < deadline && !fatalObserved.isDone()) {
-                            waiting = eventLoop.submit(() -> {
-                                var connectionId = targetConnectionId.get();
-                                return connectionId != null && activitySnapshot(replayer, connectionId).stream().anyMatch(
-                                    op -> op.operationType() == REQUEST_PREPARATION
-                                        && op.waitReason() == WAITING_FOR_FINAL_SOURCE_RESPONSE);
-                            }).get(10, TimeUnit.SECONDS);
-                            if (!waiting) {
-                                Thread.sleep(10);
-                            }
-                        }
-                        Assertions.assertTrue(waiting, () -> "Preparation did not wait for source: " + fatalFailures);
+                        responseRequired.get(10, TimeUnit.SECONDS);
+                        eventLoop.submit(() -> {}).get(10, TimeUnit.SECONDS);
                     }
                     beforeSecondRecord.run();
+                    if (sourceExpiresInHarness) {
+                        Assertions.assertTrue(replayer.intakeInputs().submit(
+                            new org.opensearch.migrations.replay.intake.ReplayIntakeInput.FinalizedArchivePartitionEnd(
+                                targetConnectionId.get().generation())));
+                    }
                     enqueueRecords(consumer, records, 1, records.size());
                     replayer.runSourceOnce();
                 }

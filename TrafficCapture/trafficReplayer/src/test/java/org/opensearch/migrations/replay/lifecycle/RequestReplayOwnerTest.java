@@ -28,6 +28,41 @@ import org.junit.jupiter.api.Test;
 
 class RequestReplayOwnerTest {
     @Test
+    void sourceResponsePreparationWaitUsesTerminalEventsAndIsReleasedOnRevocation() {
+        var fixture = new TargetConnectionOwnerTestSupport.Fixture();
+        fixture.admit(0, Instant.EPOCH);
+        fixture.eventLoop.runUntilIdle();
+        fixture.preparer.completions.get(TargetConnectionOwnerTestSupport.request(0))
+            .completeExceptionally(new RequestReplayOwner.SourceResponsePendingException());
+        fixture.eventLoop.runUntilIdle();
+
+        fixture.unavailableForRetry(0);
+        fixture.eventLoop.advance(Duration.ofHours(1));
+        Assertions.assertEquals(1, fixture.preparer.begun.size());
+        Assertions.assertTrue(fixture.targetChannel.attempts.isEmpty());
+        Assertions.assertTrue(fixture.owner.activitySnapshot().stream().anyMatch(
+            operation -> operation.waitReason()
+                == OutstandingOperationRegistry.WaitReason.WAITING_FOR_FINAL_SOURCE_RESPONSE
+        ));
+
+        fixture.owner.submit(new TargetConnectionOwner.GracefulConnectionCancellation<>(
+            TargetConnectionOwnerTestSupport.CONNECTION,
+            TargetConnectionOwnerTestSupport.GENERATION,
+            new CancellationGrace.Revocation(
+                new CancellationDeadline(Duration.ofHours(2).toNanos())
+            ),
+            new CancellationException("partition revoked")
+        ));
+        fixture.eventLoop.runUntilIdle();
+
+        Assertions.assertTrue(fixture.targetChannel.attempts.isEmpty());
+        Assertions.assertEquals(0, fixture.activePermits.get());
+        Assertions.assertEquals(List.of("cleanup-finished"), fixture.lifecycleEvents);
+        Assertions.assertTrue(fixture.owner.activitySnapshot().isEmpty());
+        Assertions.assertTrue(fixture.fatalFailures.isEmpty());
+    }
+
+    @Test
     void completeSourceBeforeTargetIsFrozenForRetryAndFinalTupleInput() {
         var fixture = new TargetConnectionOwnerTestSupport.Fixture();
         fixture.retryPolicy.requiresSourceResponse = true;

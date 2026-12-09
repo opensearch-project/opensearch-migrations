@@ -244,7 +244,6 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
         ) implements PreparationState<P> {}
 
         record WaitingForSource<P>(
-            ScheduledFuture<?> timer,
             OutstandingOperationRegistry.Registration registration
         ) implements PreparationState<P> {}
 
@@ -389,7 +388,6 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
     private final RequestPreparer<S, P> preparer;
     private final RetryPolicy<P, R, F> retryPolicy;
     private final int maximumResponseRetries;
-    private final long sourceResponseWindowMillis;
     private final TargetChannelPort<P, R> targetChannel;
     private final TupleFactory<S, P, R, F, T> tupleFactory;
     private final TupleWriter<T> tupleWriter;
@@ -410,7 +408,6 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
     private MilestoneState processingMilestone = MilestoneState.NOT_SUBMITTED;
     private MilestoneState cleanupMilestone = MilestoneState.NOT_SUBMITTED;
     private ScheduledFuture<?> gracefulDeadlineTimer;
-    private boolean preparationSourceTimedOut;
     private OutstandingOperationRegistry.Registration retryPermitRegistration;
     private OutstandingOperationRegistry.Registration finalSourceWaitRegistration;
     private IReplayContexts.IScheduledContext retryTimerContext;
@@ -439,8 +436,7 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
         @NonNull ConnectionCallbacks callbacks,
         @NonNull FatalHandler fatalHandler,
         @NonNull Metrics metrics,
-        int maximumResponseRetries,
-        long sourceResponseWindowMillis
+        int maximumResponseRetries
     ) {
         if (maximumResponseRetries <= 0) {
             throw new IllegalArgumentException("maximumResponseRetries must be positive");
@@ -454,7 +450,6 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
         this.preparer = preparer;
         this.retryPolicy = retryPolicy;
         this.maximumResponseRetries = maximumResponseRetries;
-        this.sourceResponseWindowMillis = sourceResponseWindowMillis;
         this.targetChannel = targetChannel;
         this.tupleFactory = tupleFactory;
         this.tupleWriter = tupleWriter;
@@ -616,7 +611,7 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
     }
 
     private Supplier<Object> preparationSource() {
-        if (preparationSourceTimedOut || finalSourceState instanceof FinalSourceState.Incomplete<F>) {
+        if (finalSourceState instanceof FinalSourceState.Incomplete<F>) {
             return () -> null;
         }
         if (finalSourceState instanceof FinalSourceState.Complete<F> complete) {
@@ -627,7 +622,6 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
 
     private void resumePreparationAfterSource() {
         if (preparationState instanceof PreparationState.WaitingForSource<P> waiting) {
-            waiting.timer().cancel(false);
             operations.complete(waiting.registration());
             preparationState = new PreparationState.Admitted<>();
             beginPreparation();
@@ -761,11 +755,7 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
             } else {
                 var wait = operations.register(partitionGenerationId(), connectionProcessingId(), requestId(),
                     OperationType.REQUEST_PREPARATION, nominalTargetTime, WaitReason.WAITING_FOR_FINAL_SOURCE_RESPONSE);
-                var timer = eventLoop.schedule(() -> {
-                    preparationSourceTimedOut = true;
-                    resumePreparationAfterSource();
-                }, sourceResponseWindowMillis, TimeUnit.MILLISECONDS);
-                preparationState = new PreparationState.WaitingForSource<>(timer, wait);
+                preparationState = new PreparationState.WaitingForSource<>(wait);
             }
             return;
         }
@@ -1621,7 +1611,6 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
                 }
             }
             case PreparationState.WaitingForSource<P> waiting -> {
-                waiting.timer().cancel(false);
                 operations.complete(waiting.registration());
                 preparationState = new PreparationState.Cancelled<>(cause);
             }

@@ -336,7 +336,7 @@ public class TrafficReplayer {
                 "--sourceResponseRetryWindowSeconds"
             },
             arity = 1,
-            description = "Source-response window in seconds for broker-time retries and request transform waits")
+            description = "Broker-time source-response retry window W in seconds")
         int sourceResponseRetryWindowSeconds =
             DEFAULT_SOURCE_RESPONSE_RETRY_WINDOW_SECONDS;
         @Parameter(
