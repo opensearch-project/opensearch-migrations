@@ -336,7 +336,11 @@ jobs:
         if: matrix.npm-project == './migrationConsole/web'
         run: npm run lint
       - name: Run NPM tests
+        if: matrix.npm-project != './migrationConsole/web'
         run: npm run test
+      - name: Run the workflow WebUI tests with coverage
+        if: matrix.npm-project == './migrationConsole/web'
+        run: npm run test:coverage
       - name: Install Chromium for the workflow WebUI
         if: matrix.npm-project == './migrationConsole/web'
         run: npx playwright install --with-deps --only-shell chromium
