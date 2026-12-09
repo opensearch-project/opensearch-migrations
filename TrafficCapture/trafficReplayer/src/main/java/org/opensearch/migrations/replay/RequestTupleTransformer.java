@@ -48,23 +48,22 @@ final class RequestTupleTransformer implements IJsonTransformer {
                 responseSupplier
             );
         } catch (Throwable failure) {
-            if (tupleTransformer != null) {
-                try {
-                    tupleTransformer.close();
-                } catch (Throwable closeFailure) {
-                    if (failure != closeFailure) {
-                        failure.addSuppressed(closeFailure);
-                    }
-                }
-            }
-            try {
-                requestTransformer.close();
-            } catch (Throwable closeFailure) {
-                if (failure != closeFailure) {
-                    failure.addSuppressed(closeFailure);
-                }
-            }
+            closeAfterConstructionFailure(tupleTransformer, failure);
+            closeAfterConstructionFailure(requestTransformer, failure);
             throw failure;
+        }
+    }
+
+    private static void closeAfterConstructionFailure(IJsonTransformer transformer, Throwable failure) {
+        if (transformer == null) {
+            return;
+        }
+        try {
+            transformer.close();
+        } catch (Throwable closeFailure) {
+            if (failure != closeFailure) {
+                failure.addSuppressed(closeFailure);
+            }
         }
     }
 

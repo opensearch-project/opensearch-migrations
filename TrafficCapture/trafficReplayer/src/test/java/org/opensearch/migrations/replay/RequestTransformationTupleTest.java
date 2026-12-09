@@ -27,6 +27,8 @@ class RequestTransformationTupleTest {
 
         tuple.setResponseAccessEnabled(true);
         Assertions.assertDoesNotThrow(tuple::toString);
+        Assertions.assertEquals(tuple, tuple);
+        Assertions.assertNotEquals("not a tuple", tuple);
         Assertions.assertThrows(UnsupportedOperationException.class, () -> tuple.remove("sourceResponse"));
         Assertions.assertThrows(UnsupportedOperationException.class, tuple::clear);
         Assertions.assertEquals(0, accesses.get());

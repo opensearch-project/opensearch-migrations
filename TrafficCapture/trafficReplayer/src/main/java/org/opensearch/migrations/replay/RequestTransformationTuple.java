@@ -4,6 +4,7 @@ import java.util.AbstractMap;
 import java.util.AbstractSet;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Supplier;
@@ -117,6 +118,17 @@ final class RequestTransformationTuple extends AbstractMap<String, Object> {
                 return key.hashCode() ^ Objects.hashCode(getValue());
             }
         };
+    }
+
+    @Override
+    public boolean equals(Object other) {
+        // Map equality compares the tuple entries, independent of the supplier and fault state.
+        return this == other || other instanceof Map<?, ?> map && entrySet().equals(map.entrySet());
+    }
+
+    @Override
+    public int hashCode() {
+        return entrySet().hashCode();
     }
 
     @Override
