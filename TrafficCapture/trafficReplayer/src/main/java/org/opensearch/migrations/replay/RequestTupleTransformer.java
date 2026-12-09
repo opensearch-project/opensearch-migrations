@@ -77,7 +77,7 @@ final class RequestTupleTransformer implements IJsonTransformer {
         var output = finalRequestTransformer == null ? request : finalRequestTransformer.transformJson(request);
         if (tupleTransformer != null && incomingJson instanceof HttpJsonRequestWithFaultingPayload original
             && output != original) {
-            // The streaming signer retains this request. Apply replacements without detaching it.
+            // The streaming signer retains this request. Preserve its binding for tuple replacements.
             var replacement = HttpJsonRequestWithFaultingPayload.fromObject(output);
             original.clear();
             original.putAll(replacement);

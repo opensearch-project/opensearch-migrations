@@ -57,17 +57,29 @@ class SigV4RequestTransformSigningTest {
         assertCollectionHeaderSentAndSigned(replay(transformer, "POST", "{\"a\":1}"));
     }
 
-    @Test
-    void javascriptTupleReplacementRemainsSignableAfterContextsCloseAndOnRetry() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void javascriptTupleReplacementRemainsSignableAfterContextsCloseAndOnRetry(boolean replacesHeaders) throws Exception {
         var loader = new TransformationLoader();
         var requestConfig = """
             [{"JsonJSTransformerProvider":{"bindingsObject":"{}",
               "initializationScript":"() => m => ({method:m.method, URI:m.URI, protocol:m.protocol, headers:m.headers, payload:m.payload})"}}]
             """;
-        var tupleConfig = """
-            [{"JsonJSTransformerProvider":{"bindingsObject":"{}",
-              "initializationScript":"() => t => { const body = t.request.payload.inlinedJsonBody; t.request.headers.set('x-amz-aoss-collection-name', t.sourceResponse.tenant); return t; }"}}]
+        var tupleScript = replacesHeaders ? """
+            () => t => {
+              const request = t.request;
+              const body = request.payload.inlinedJsonBody;
+              t.request = { method:request.method, URI:request.URI, protocol:request.protocol,
+                headers: { Host:['123456789012.aoss.us-east-1.on.aws'], 'Content-Type':['application/json'],
+                  'x-amz-aoss-collection-name':[t.sourceResponse.tenant] }, payload:request.payload };
+              return t;
+            }
+            """ : """
+            () => t => { const body = t.request.payload.inlinedJsonBody;
+              t.request.headers.set('x-amz-aoss-collection-name', t.sourceResponse.tenant); return t; }
             """;
+        var tupleConfig = new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(List.of(Map.of(
+            "JsonJSTransformerProvider", Map.of("bindingsObject", "{}", "initializationScript", tupleScript))));
         var transformer = RequestTupleTransformer.create(
             () -> loader.getTransformerFactoryLoader(requestConfig),
             () -> loader.getTransformerFactoryLoader(tupleConfig),
