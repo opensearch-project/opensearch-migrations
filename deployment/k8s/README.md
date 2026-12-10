@@ -3,7 +3,7 @@
 Audience: This document is meant for **DEVELOPERS** looking to build/maintain a Kubernetes deployment of the Migration
 Assistant tools from this (opensearch-migrations) repository to support customers that want to Migrate their
 configurations and data from a source cluster to a target cluster. End-users should consult
-the [project's wiki](https://github.com/opensearch-project/opensearch-migrations/wiki) for detailed instructions to
+the [Migration Assistant documentation](https://docs.opensearch.org/latest/migration-assistant/) for detailed instructions to
 deploy and operate a production environment.
 
 This README focuses on the helm installation of the [Migration Assistant](charts/aggregates/migrationAssistantWithArgo)
