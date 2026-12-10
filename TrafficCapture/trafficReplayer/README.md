@@ -83,6 +83,67 @@ Any additional bytes that follow a json object (or all of the bytes if there was
 be available as a ByteBuf in `payload.inlinedBinaryBody`.  
 
 Transformers have the option to rewrite none, or any of the keys and values within the original message.  
+For transforms that need the captured source response before sending to the target, configure
+`--request-tuple-transformer-config` (or its `-encoded` or `-file` form). This opt-in stage receives a
+pre-send tuple with two members:
+
+* `request`: the mutable request in the existing request-transform schema (`method`, `URI`, `protocol`,
+  `headers`, and faulting `payload`). A transform can replace this member with another request object.
+* `sourceResponse`: a read-only, lazy tuple member containing the captured response. Its representation
+  matches the post-replay tuple's `sourceResponse`, including `Status-Code` and
+  `payload.inlinedJsonBody`. Replacing the request does not remove this separate response member.
+
+The JavaScript initialization bindings remain constant. The per-request tuple is the transformation
+function's argument. For example, use this as a `JsonJSTransformerProvider`'s `initializationScript`:
+
+```javascript
+bindings => tuple => {
+  const request = tuple.request;
+  if (request.method === 'POST' && request.URI === '/orders/_doc') {
+    const response = tuple.sourceResponse;
+    if (response?.Exception === 'Response not received') {
+      return tuple;
+    }
+    const id = response?.payload?.inlinedJsonBody?._id;
+    if (id != null) {
+      request.URI += '/' + encodeURIComponent(id);
+    }
+  }
+  return tuple;
+}
+```
+
+The stage must return an object containing a `request` object. Only that request continues to HTTP
+serialization; the response member is never included. Existing request-only transforms and filters
+retain their input schema. The order is request filter, user request transforms, request tuple
+transforms, built-in host/user-agent rewrites, and authentication. Post-replay tuple transforms still
+run after replay and receive the completed source/target comparison tuple.
+
+A request tuple configuration uses the existing provider-list format. For example:
+
+```json
+[{"JsonJSTransformerProvider": {
+  "bindingsObject": "{}",
+  "initializationScript": "() => tuple => { const id = tuple.sourceResponse?.payload?.inlinedJsonBody?._id; if (id != null) tuple.request.URI += '/' + encodeURIComponent(id); return tuple; }"
+}}]
+```
+
+Save this as `request-tuples.json` and pass `--request-tuple-transformer-config-file request-tuples.json`.
+
+Reading a pending response suspends preparation for that request. The parsed final response triggers
+preparation to run again from the captured request. A captured close without response data supplies
+`{"Exception": "Response not received"}` in both this stage and the post-replay tuple. Malformed
+responses use the existing `Exception` diagnostic representation. Source-assembly expiration supplies
+`null`, and generation cancellation follows the existing cancellation lifecycle. Keep transforms safe
+to run again, as with request-body access. Request-body access can also rerun earlier stages on an
+already modified request, so make those stages idempotent and read required bodies before appending
+to a URI or header. A stage that never reads the response can proceed while it
+is pending. Enumerating all tuple values, such as copying the whole tuple, also reads the response.
+
+There is no polling or separate response-wait timer. The proxy's `--max-connection-duration-seconds`
+ends a live source connection and captures its close. Replay intake also ends source assembly when a
+writer expires or a finalized archive partition ends. These events release a pending response wait.
+
 The transformer can return either the original message or a completely new message.  Notice that one json payload
 could be broken into multiple ndjson entries or vice-versa by changing the payload key and supplying an appropriately
 typed object as its value (e.g. a single Map or a List of Maps respectively for `inlinedJsonBody` and

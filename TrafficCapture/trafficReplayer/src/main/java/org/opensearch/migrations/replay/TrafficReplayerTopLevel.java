@@ -923,6 +923,20 @@ public final class TrafficReplayerTopLevel<P extends AutoCloseable, R, T>
         double speedupFactor,
         @NonNull ResourceOwnership.Metrics ownershipMetrics
     ) {
+        return deployedRequestPreparer(transformerSupplier, authTransformerFactory, speedupFactor,
+            ownershipMetrics, null, null);
+    }
+
+    public static RequestReplayOwner.RequestPreparer<
+        HttpMessageAndTimestamp.Request, NettyPacketToHttpConsumer.PreparedRequest
+    > deployedRequestPreparer(
+        @NonNull Supplier<IJsonTransformer> transformerSupplier,
+        IAuthTransformerFactory authTransformerFactory,
+        double speedupFactor,
+        @NonNull ResourceOwnership.Metrics ownershipMetrics,
+        Supplier<IJsonTransformer> requestTupleTransformerSupplier,
+        Supplier<IJsonTransformer> finalRequestTransformerSupplier
+    ) {
         if (!(speedupFactor > 0.0) || !Double.isFinite(speedupFactor)) {
             throw new IllegalArgumentException("speedupFactor must be finite and positive");
         }
@@ -935,7 +949,9 @@ public final class TrafficReplayerTopLevel<P extends AutoCloseable, R, T>
                     preparedRequest,
                     speedupFactor
                 ),
-            ownershipMetrics
+            ownershipMetrics,
+            requestTupleTransformerSupplier,
+            finalRequestTransformerSupplier
         );
     }
 
@@ -975,32 +991,85 @@ public final class TrafficReplayerTopLevel<P extends AutoCloseable, R, T>
         > packetIntervalFactory,
         @NonNull ResourceOwnership.Metrics ownershipMetrics
     ) {
-        return (requestId, sourceRequest, replayContext) -> {
+        return deployedRequestPreparer(transformerSupplier, authTransformerFactory, packetIntervalFactory, ownershipMetrics, null, null);
+    }
+
+    private static RequestReplayOwner.RequestPreparer<
+        HttpMessageAndTimestamp.Request,
+        NettyPacketToHttpConsumer.PreparedRequest
+    > deployedRequestPreparer(
+        @NonNull Supplier<IJsonTransformer> transformerSupplier,
+        IAuthTransformerFactory authTransformerFactory,
+        @NonNull BiFunction<HttpMessageAndTimestamp.Request,
+            org.opensearch.migrations.replay.datatypes.OwnedPreparedRequest, Duration> packetIntervalFactory,
+        @NonNull ResourceOwnership.Metrics ownershipMetrics,
+        Supplier<IJsonTransformer> requestTupleTransformerSupplier,
+        Supplier<IJsonTransformer> finalRequestTransformerSupplier
+    ) {
+        return (RequestReplayOwner.SourceAwareRequestPreparer<
+            HttpMessageAndTimestamp.Request, NettyPacketToHttpConsumer.PreparedRequest
+        >) (requestId, sourceRequest, replayContext, sourceResponse) -> {
             var completion = new CompletableFuture<RequestPreparationResult<
                 NettyPacketToHttpConsumer.PreparedRequest
             >>();
             var settled = new AtomicBoolean();
+            var responseFaulted = new AtomicBoolean();
+            var responseView = new Supplier<Object>() {
+                private boolean loaded;
+                private Object value;
+
+                @Override
+                public Object get() {
+                    if (!loaded) {
+                        try {
+                            if (sourceResponse.get() instanceof HttpMessageAndTimestamp.Response response) {
+                                value = ParsedHttpMessagesAsDicts.parseResponse(replayContext, response.packetBytes,
+                                    response.getRequestForwardedTimestamp(), response.getFirstDataTimestamp(),
+                                    response.getLastPacketTimestamp());
+                            }
+                            loaded = true;
+                        } catch (RequestReplayOwner.SourceResponsePendingException fault) {
+                            responseFaulted.set(true);
+                            throw fault;
+                        }
+                    }
+                    return value;
+                }
+            };
             final IJsonTransformer transformer;
             try {
-                transformer = Objects.requireNonNull(
-                    transformerSupplier.get(),
-                    "request transformer supplier returned null"
-                );
+                transformer = RequestTupleTransformer.create(
+                    transformerSupplier, requestTupleTransformerSupplier, finalRequestTransformerSupplier, responseView);
             } catch (Throwable failure) {
                 completion.completeExceptionally(failure);
                 return preparationOperation(completion, settled);
             }
+            IJsonTransformer transformWithResponse = incoming -> {
+                try {
+                    var output = transformer.transformJson(incoming);
+                    return responseFaulted.get() ? incoming : output;
+                } catch (RuntimeException failure) {
+                    if (responseFaulted.get()) {
+                        return incoming;
+                    }
+                    throw failure;
+                }
+            };
+            var receiver = new TransformedPacketReceiver();
             var consumer = new HttpJsonTransformingConsumer<ByteBufListProducer>(
-                transformer,
+                transformWithResponse,
                 authTransformerFactory,
-                new TransformedPacketReceiver(),
+                receiver,
                 replayContext
             );
             try {
-                sourceRequest.stream().forEach(packet -> {
+                sourceRequest.stream().takeWhile(packet -> !responseFaulted.get()).forEach(packet -> {
                     var input = Unpooled.wrappedBuffer(packet);
                     consumer.consumeBytes(input).future.join();
                 });
+                if (responseFaulted.get()) {
+                    throw new RequestReplayOwner.SourceResponsePendingException();
+                }
                 consumer.finalizeRequest().future.whenComplete((transformed, failure) -> {
                     Throwable terminalFailure = TrackedFuture.unwindPossibleCompletionException(failure);
                     try {
@@ -1011,6 +1080,19 @@ public final class TrafficReplayerTopLevel<P extends AutoCloseable, R, T>
                         } else if (terminalFailure != closeFailure) {
                             terminalFailure.addSuppressed(closeFailure);
                         }
+                    }
+                    if (responseFaulted.get()) {
+                        try {
+                            if (transformed != null && transformed.transformedOutput != null) {
+                                transformed.transformedOutput.close();
+                            } else {
+                                receiver.packets.release();
+                            }
+                            completion.completeExceptionally(new RequestReplayOwner.SourceResponsePendingException());
+                        } catch (Throwable cleanupFailure) {
+                            completion.completeExceptionally(cleanupFailure);
+                        }
+                        return;
                     }
                     if (terminalFailure != null) {
                         if (containsRequestFilterRejection(terminalFailure)) {
@@ -1083,6 +1165,19 @@ public final class TrafficReplayerTopLevel<P extends AutoCloseable, R, T>
                     if (terminalFailure != closeFailure) {
                         terminalFailure.addSuppressed(closeFailure);
                     }
+                }
+                if (responseFaulted.get()) {
+                    try {
+                        try {
+                            consumer.discardUnfinalizedRequest();
+                        } finally {
+                            receiver.packets.release();
+                        }
+                        completion.completeExceptionally(new RequestReplayOwner.SourceResponsePendingException());
+                    } catch (Throwable cleanupFailure) {
+                        completion.completeExceptionally(cleanupFailure);
+                    }
+                    return preparationOperation(completion, settled);
                 }
                 if (containsRequestFilterRejection(terminalFailure)) {
                     completion.complete(new RequestPreparationReady<>(

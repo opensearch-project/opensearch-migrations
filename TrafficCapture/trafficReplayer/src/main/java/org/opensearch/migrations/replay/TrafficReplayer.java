@@ -213,6 +213,9 @@ public class TrafficReplayer {
         private RequestTransformationParams requestTransformationParams = new RequestTransformationParams();
 
         @ParametersDelegate
+        private RequestTupleTransformationParams requestTupleTransformationParams = new RequestTupleTransformationParams();
+
+        @ParametersDelegate
         private TupleTransformationParams tupleTransformationParams = new TupleTransformationParams();
 
         @Parameter(
@@ -655,6 +658,30 @@ public class TrafficReplayer {
                 "--" + REQUEST_CAMEL_TRANSFORMER_ARG_PREFIX + "transformerConfigFile"},
             arity = 1,
             description = "Path to the JSON configuration file of message transformers.")
+        private String transformerConfigFile;
+    }
+
+    @Getter
+    public static class RequestTupleTransformationParams implements TransformerParams {
+        @Override
+        public String getTransformerConfigParameterArgPrefix() {
+            return "request-tuple";
+        }
+
+        @Parameter(
+            names = { "--request-tuple-transformer-config", "--requestTupleTransformerConfig" },
+            description = "Pre-send transformations of a tuple containing request and lazy sourceResponse.")
+        private String transformerConfig;
+
+        @Parameter(
+            names = { "--request-tuple-transformer-config-encoded", "--requestTupleTransformerConfigEncoded",
+                "--request-tuple-transformer-config-base64", "--requestTupleTransformerConfigBase64" },
+            description = "Base64-encoded pre-send request tuple transformer configuration.")
+        private String transformerConfigEncoded;
+
+        @Parameter(
+            names = { "--request-tuple-transformer-config-file", "--requestTupleTransformerConfigFile" },
+            description = "Path to the pre-send request tuple transformer configuration.")
         private String transformerConfigFile;
     }
 
@@ -1293,14 +1320,19 @@ public class TrafficReplayer {
             TransformerConfigUtils.getTransformerConfig(
                 params.requestTransformationParams
             );
+        var requestTupleTransformerConfig =
+            TransformerConfigUtils.getTransformerConfig(params.requestTupleTransformationParams);
+        Supplier<IJsonTransformer> requestTupleTransformerSupplier = requestTupleTransformerConfig == null
+            ? null
+            : () -> transformationLoader.getTransformerFactoryLoader(requestTupleTransformerConfig);
         var tupleTransformerConfig =
             TransformerConfigUtils.getTransformerConfig(
                 params.tupleTransformationParams
             );
         var requestTransformerSupplier = buildTransformerSupplier(
             transformationLoader,
-            targetUri.getHost(),
-            params.userAgent,
+            null,
+            null,
             requestTransformerConfig,
             params.requestFilterConfig
         );
@@ -1353,7 +1385,9 @@ public class TrafficReplayer {
                     requestTransformerSupplier,
                     authTransformerFactory,
                     params.speedupFactor,
-                    rootContext.getResourceOwnershipMetrics()
+                    rootContext.getResourceOwnershipMetrics(),
+                    requestTupleTransformerSupplier,
+                    () -> transformationLoader.getTransformerFactoryLoader(targetUri.getHost(), params.userAgent, null)
                 ),
             new OpenSearchDefaultRetry(errorClassifier, retryPacing),
             (connectionId, eventLoop, connectionContext) ->

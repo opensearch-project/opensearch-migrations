@@ -23,6 +23,7 @@ import org.opensearch.migrations.replay.lifecycle.RequestReplayOwner;
 import org.opensearch.migrations.replay.tracing.IReplayContexts;
 import org.opensearch.migrations.replay.util.RefSafeHolder;
 import org.opensearch.migrations.replay.util.RefSafeStreamUtils;
+import org.opensearch.migrations.tracing.IScopedInstrumentationAttributes;
 import org.opensearch.migrations.transform.JsonKeysForHttpMessage;
 
 import io.netty.buffer.ByteBuf;
@@ -54,6 +55,7 @@ public class ParsedHttpMessagesAsDicts {
      */
     public static final String FIRST_BYTE_MS_KEY = "first_byte_ms";
     public static final String EXCEPTION_KEY_STRING = "Exception";
+    public static final String RESPONSE_NOT_RECEIVED_MESSAGE = "Response not received";
     public static final String REQUEST_URI_KEY = "Request-URI";
     public static final String METHOD_KEY = "Method";
     public static final String HTTP_VERSION_KEY = "HTTP-Version";
@@ -320,7 +322,7 @@ public class ParsedHttpMessagesAsDicts {
     }
 
     private static Map<String, Object> makeSafeMap(
-        @NonNull IReplayContexts.ITupleHandlingContext context,
+        @NonNull IScopedInstrumentationAttributes context,
         Callable<Map<String, Object>> c
     ) {
         try {
@@ -384,38 +386,68 @@ public class ParsedHttpMessagesAsDicts {
         Instant responseEnd
     ) {
         return makeSafeMap(context, () -> {
-            try (var transformationCtx = context.getLogicalEnclosingScope().createTransformationContext();
-                var messageHolder = RefSafeHolder.create(
-                    RefSafeStreamUtils.refSafeTransform(
-                        data.stream(),
-                        Unpooled::wrappedBuffer,
-                        byteBufStream ->
-                            HttpByteBufFormatter.processHttpMessageFromBufs(
-                                HttpMessageType.RESPONSE,
-                                byteBufStream,
-                                new NettyDecodedHttpResponseConvertHandler(transformationCtx),
-                                new NettyJsonBodyAccumulateHandler(transformationCtx)
-                            )
-                    ))) {
-                var message = (HttpJsonResponseWithFaultingPayload) messageHolder.get();
-                if (message != null) {
-                    var map = new LinkedHashMap<>(message.headers());
-                    map.put(HTTP_VERSION_KEY, message.protocol());
-                    map.put(STATUS_CODE_KEY, Integer.parseInt(message.code()));
-                    map.put("Reason-Phrase", message.reason());
-                    millisBetween(requestEnd, responseEnd).ifPresent(ms -> map.put(RESPONSE_TIME_MS_KEY, ms));
-                    millisBetween(requestEnd, responseStart).ifPresent(ms -> map.put(FIRST_BYTE_MS_KEY, ms));
-                    context.setHttpVersion(message.protocol());
-                    encodeBinaryPayloadIfExists(message);
-                    if (!message.payload().isEmpty()) {
-                        map.put(PAYLOAD_KEY, message.payload());
-                    }
-                    return map;
-                } else {
-                    return Map.of(EXCEPTION_KEY_STRING, "Message couldn't be parsed as a full http message");
+            try (var transformationCtx = context.getLogicalEnclosingScope().createTransformationContext()) {
+                var response = parseResponse(transformationCtx, data, requestEnd, responseStart, responseEnd);
+                if (response.get(HTTP_VERSION_KEY) instanceof String protocol) {
+                    context.setHttpVersion(protocol);
                 }
+                return response;
             }
         });
+    }
+
+    static Map<String, Object> parseResponse(
+        IReplayContexts.IRequestTransformationContext transformationCtx,
+        List<byte[]> data,
+        Instant requestEnd,
+        Instant responseStart,
+        Instant responseEnd
+    ) {
+        return makeSafeMap(
+            transformationCtx,
+            () -> parseResponseUnsafe(transformationCtx, data, requestEnd, responseStart, responseEnd)
+        );
+    }
+
+    private static Map<String, Object> parseResponseUnsafe(
+        IReplayContexts.IRequestTransformationContext transformationCtx,
+        List<byte[]> data,
+        Instant requestEnd,
+        Instant responseStart,
+        Instant responseEnd
+    ) {
+        if (data.stream().allMatch(packet -> packet.length == 0)) {
+            return Map.of(EXCEPTION_KEY_STRING, RESPONSE_NOT_RECEIVED_MESSAGE);
+        }
+        try (var messageHolder = RefSafeHolder.create(
+            RefSafeStreamUtils.refSafeTransform(
+                data.stream(),
+                Unpooled::wrappedBuffer,
+                byteBufStream ->
+                    HttpByteBufFormatter.processHttpMessageFromBufs(
+                        HttpMessageType.RESPONSE,
+                        byteBufStream,
+                        new NettyDecodedHttpResponseConvertHandler(transformationCtx),
+                        new NettyJsonBodyAccumulateHandler(transformationCtx)
+                    )
+            ))) {
+            var message = (HttpJsonResponseWithFaultingPayload) messageHolder.get();
+            if (message != null) {
+                var map = new LinkedHashMap<>(message.headers());
+                map.put(HTTP_VERSION_KEY, message.protocol());
+                map.put(STATUS_CODE_KEY, Integer.parseInt(message.code()));
+                map.put("Reason-Phrase", message.reason());
+                millisBetween(requestEnd, responseEnd).ifPresent(ms -> map.put(RESPONSE_TIME_MS_KEY, ms));
+                millisBetween(requestEnd, responseStart).ifPresent(ms -> map.put(FIRST_BYTE_MS_KEY, ms));
+                encodeBinaryPayloadIfExists(message);
+                if (!message.payload().isEmpty()) {
+                    map.put(PAYLOAD_KEY, message.payload());
+                }
+                return map;
+            } else {
+                return Map.of(EXCEPTION_KEY_STRING, "Message couldn't be parsed as a full http message");
+            }
+        }
     }
 
     private static Optional<Long> millisBetween(Instant start, Instant end) {

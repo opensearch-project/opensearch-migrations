@@ -41,6 +41,7 @@ import org.opensearch.migrations.trafficcapture.protos.WriteObservation;
 import org.opensearch.migrations.transform.IJsonTransformer;
 import org.opensearch.migrations.transform.TransformationLoader;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Timestamp;
 import io.netty.channel.nio.NioEventLoopGroup;
@@ -57,6 +58,9 @@ import org.apache.kafka.common.record.TimestampType;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+
 
 
 /**
@@ -113,6 +117,124 @@ public class FullTrafficReplayerTest {
                 1L,
                 result.committedOffsets().get(TOPIC_PARTITION).offset()
             );
+            Assertions.assertTrue(result.fatalFailures().isEmpty());
+        }
+    }
+
+    private enum CapturedResponse {
+        COMPLETE,
+        MISSING,
+        MALFORMED
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true,COMPLETE,false,false,false,true", "true,COMPLETE,true,false,false,true", "true,MISSING,false,false,false,true",
+        "false,COMPLETE,false,false,false,true", "false,MISSING,false,false,false,true", "true,MISSING,false,true,false,true",
+        "true,MALFORMED,false,false,false,true", "true,COMPLETE,true,false,true,true",
+        "true,COMPLETE,false,false,false,false", "true,COMPLETE,false,false,true,false"})
+    void javascriptRequestCanUseCapturedSourceResponse(
+        boolean readsSourceResponse,
+        CapturedResponse capturedResponse,
+        boolean readsRequestBody,
+        boolean sourceExpires,
+        boolean asynchronous,
+        boolean catchesFault
+    ) throws Exception {
+        var sourceResponds = capturedResponse != CapturedResponse.MISSING;
+        var targetPaths = new CopyOnWriteArrayList<String>();
+        var targetUserAgents = new CopyOnWriteArrayList<String>();
+        var targetReceived = new CompletableFuture<Void>();
+        var requestBody = "{\"name\":\"order\"}";
+        var captured = requestResponseAndClose(
+            "POST /orders/_doc HTTP/1.1\r\nHost: source\r\nUser-Agent: original-agent\r\nContent-Type: application/json\r\nContent-Length: "
+                + requestBody.length() + "\r\n\r\n" + requestBody
+        ).getTrafficStream();
+        var body = "{\"_id\":\"source-id\"}";
+        var response = capturedResponse == CapturedResponse.MALFORMED
+            ? "not an HTTP response\r\n\r\n"
+            : "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: "
+                + body.length() + "\r\n\r\n" + body;
+        var requestRecord = CaptureRecord.newBuilder().setTrafficStream(
+            captured.toBuilder().clearSubStream()
+                .addSubStream(captured.getSubStream(0)).addSubStream(captured.getSubStream(1))).build();
+        var responseStream = captured.toBuilder().clearSubStream().setNumber(1);
+        if (sourceResponds) {
+            responseStream.addSubStream(observation(2).setWrite(WriteObservation.newBuilder().setData(
+                ByteString.copyFromUtf8(response))));
+        }
+        if (capturedResponse != CapturedResponse.COMPLETE) {
+            responseStream.addSubStream(observation(sourceResponds ? 3 : 2).setClose(CloseObservation.getDefaultInstance()));
+        }
+        var responseRecord = CaptureRecord.newBuilder().setTrafficStream(responseStream).build();
+        var script = readsSourceResponse ? """
+            bindings => %stuple => {
+              if (bindings.marker !== 'constant') throw new Error('bindings changed');
+              const request = tuple.request;
+              const suffix = %s;
+              %s
+                const response = tuple.sourceResponse;
+                const id = response?.payload?.inlinedJsonBody?._id ?? 'missing';
+                request.URI += '/' + id + suffix;
+                if (response?.Exception === 'Response not received') {
+                  request.URI += '/response-not-received';
+                } else if (response?.Exception != null) {
+                  request.URI += '/response-invalid';
+                }
+              %s
+              return tuple;
+            }
+            """.formatted(
+                asynchronous ? "async " : "",
+                readsRequestBody ? "'/' + request.payload.inlinedJsonBody.name" : "''",
+                catchesFault ? "try {" : "",
+                catchesFault ? "} catch (e) { /* The replayer must observe a caught access fault. */ }" : ""
+            ) : "() => tuple => { tuple.request.URI += '/early'; return tuple; }";
+        var replaceRequestScript = """
+            () => tuple => {
+              const request = tuple.request;
+              tuple.request = { method: request.method, URI: request.URI, protocol: request.protocol,
+                headers: request.headers, payload: request.payload };
+              return tuple;
+            }
+            """;
+        var config = new ObjectMapper().writeValueAsString(List.of(
+            Map.of("JsonJSTransformerProvider", Map.of("bindingsObject", "{}", "initializationScript", replaceRequestScript)),
+            Map.of("JsonJSTransformerProvider", Map.of("bindingsObject", "{\"marker\":\"constant\"}", "initializationScript", script))));
+        try (var server = SimpleNettyHttpServer.makeServer(false, request -> {
+            targetPaths.add(request.getPath().getPath());
+            request.getHeaders().stream().filter(header -> header.getKey().equalsIgnoreCase("User-Agent"))
+                .map(Map.Entry::getValue).forEach(targetUserAgents::add);
+            targetReceived.complete(null);
+            return new SimpleHttpResponse(Map.of("Content-Length", "0"), new byte[0], "OK", 200);
+        })) {
+            var result = replay(server.localhostEndpoint(), sourceExpires ? List.of(requestRecord) : List.of(requestRecord, responseRecord),
+                () -> incoming -> new java.util.LinkedHashMap<>((Map<String, Object>) incoming),
+                null, new RootReplayerContext(io.opentelemetry.api.OpenTelemetry.noop()),
+                1, TargetConnectionLimiter.UNLIMITED, null, readsSourceResponse, sourceExpires, () -> {
+                    if (readsSourceResponse) {
+                        Assertions.assertTrue(targetPaths.isEmpty());
+                    }
+                    if (!readsSourceResponse) {
+                        targetReceived.orTimeout(10, TimeUnit.SECONDS).join();
+                    }
+                }, () -> new TransformationLoader().getTransformerFactoryLoader(config));
+            var targetPath = "/orders/_doc/" + (readsSourceResponse ? (capturedResponse == CapturedResponse.COMPLETE && !sourceExpires ? "source-id" : "missing") : "early")
+                + (readsRequestBody ? "/order" : "")
+                + (readsSourceResponse && !sourceResponds && !sourceExpires ? "/response-not-received" : "")
+                + (readsSourceResponse && capturedResponse == CapturedResponse.MALFORMED ? "/response-invalid" : "");
+            Assertions.assertEquals(List.of(targetPath), targetPaths);
+            Assertions.assertEquals(List.of("original-agent; tuple-tests"), targetUserAgents);
+            if (!sourceResponds && !sourceExpires) {
+                Assertions.assertEquals(
+                    Map.of("Exception", "Response not received"),
+                    result.tuples().get(0).get("sourceResponse")
+                );
+            }
+            if (capturedResponse == CapturedResponse.MALFORMED) {
+                var sourceResponse = (Map<?, ?>) result.tuples().get(0).get("sourceResponse");
+                Assertions.assertTrue(sourceResponse.containsKey("Exception"));
+                Assertions.assertNotEquals("Response not received", sourceResponse.get("Exception"));
+            }
             Assertions.assertTrue(result.fatalFailures().isEmpty());
         }
     }
@@ -215,6 +337,24 @@ public class FullTrafficReplayerTest {
         TargetConnectionLimiter connectionLimiter,
         io.netty.handler.ssl.SslContext targetSslContext
     ) throws Exception {
+        return replay(targetUri, records, requestTransformerSupplier, responsePostProcessorSupplier,
+            rootContext, expectedTupleCount, connectionLimiter, targetSslContext, false, false, null, null);
+    }
+
+    private static ReplayResult replay(
+        URI targetUri,
+        List<CaptureRecord> records,
+        Supplier<IJsonTransformer> requestTransformerSupplier,
+        Supplier<IJsonTransformer> responsePostProcessorSupplier,
+        RootReplayerContext rootContext,
+        int expectedTupleCount,
+        TargetConnectionLimiter connectionLimiter,
+        io.netty.handler.ssl.SslContext targetSslContext,
+        boolean expectSourceResponseWait,
+        boolean sourceExpiresInHarness,
+        Runnable beforeSecondRecord,
+        Supplier<IJsonTransformer> requestTupleTransformerSupplier
+    ) throws Exception {
         if (records.isEmpty()) {
             throw new IllegalArgumentException("records must not be empty");
         }
@@ -232,6 +372,7 @@ public class FullTrafficReplayerTest {
         var transformationStatuses =
             new CopyOnWriteArrayList<HttpRequestTransformationStatus>();
         var tupleWritten = new CompletableFuture<Void>();
+        var responseRequired = new CompletableFuture<Void>();
         var protocolViolationExitCodes = new CopyOnWriteArrayList<Integer>();
         var fatalFailures =
             new CopyOnWriteArrayList<ProcessSupervisor.FatalSignal>();
@@ -255,13 +396,26 @@ public class FullTrafficReplayerTest {
                 ignored -> eventLoop,
                 List.of(eventLoop),
                 TrafficReplayerTopLevel.deployedOwnerTaskRunner(),
-                (connectionId, connectionContext) ->
-                    TrafficReplayerTopLevel.deployedRequestPreparer(
-                        requestTransformerSupplier,
-                        null,
-                        1.0,
-                        rootContext.getResourceOwnershipMetrics()
-                    ),
+                (connectionId, connectionContext) -> {
+                    var preparer = (RequestReplayOwner.SourceAwareRequestPreparer<
+                        HttpMessageAndTimestamp.Request, NettyPacketToHttpConsumer.PreparedRequest
+                    >) TrafficReplayerTopLevel.deployedRequestPreparer(
+                        requestTransformerSupplier, null, 1.0, rootContext.getResourceOwnershipMetrics(), requestTupleTransformerSupplier,
+                        requestTupleTransformerSupplier == null ? null
+                            : () -> new TransformationLoader().getTransformerFactoryLoader("tuple-target", "tuple-tests", null));
+                    return (RequestReplayOwner.SourceAwareRequestPreparer<
+                        HttpMessageAndTimestamp.Request, NettyPacketToHttpConsumer.PreparedRequest
+                    >) (requestId, sourceRequest, transformationContext, sourceResponse) -> {
+                        var operation = preparer.begin(requestId, sourceRequest, transformationContext, sourceResponse);
+                        operation.completion().whenComplete((result, failure) -> {
+                            if (org.opensearch.migrations.utils.TrackedFuture.unwindPossibleCompletionException(failure)
+                                instanceof RequestReplayOwner.SourceResponsePendingException) {
+                                responseRequired.complete(null);
+                            }
+                        });
+                        return operation;
+                    };
+                },
                 new OpenSearchDefaultRetry(new BulkItemErrorClassifier()),
                 (connectionId, owner, connectionContext) -> {
                     targetChannelsCreated.incrementAndGet();
@@ -345,25 +499,26 @@ public class FullTrafficReplayerTest {
                 intakeFence(replayer);
                 replayer.runSourceOnce();
 
-                consumer.schedulePollTask(() -> {
-                    for (var offset = 0; offset < records.size(); offset++) {
-                        var value = records.get(offset).toByteArray();
-                        consumer.addRecord(new ConsumerRecord<>(
-                            TOPIC_PARTITION.topic(),
-                            TOPIC_PARTITION.partition(),
-                            offset,
-                            0L,
-                            TimestampType.LOG_APPEND_TIME,
-                            3,
-                            value.length,
-                            "key-" + offset,
-                            value,
-                            new RecordHeaders(),
-                            Optional.empty()
-                        ));
+                if (beforeSecondRecord == null) {
+                    enqueueRecords(consumer, records, 0, records.size());
+                    replayer.runSourceOnce();
+                } else {
+                    enqueueRecords(consumer, records, 0, 1);
+                    replayer.runSourceOnce();
+                    intakeFence(replayer);
+                    if (expectSourceResponseWait) {
+                        responseRequired.get(10, TimeUnit.SECONDS);
+                        eventLoop.submit(() -> {}).get(10, TimeUnit.SECONDS);
                     }
-                });
-                replayer.runSourceOnce();
+                    beforeSecondRecord.run();
+                    if (sourceExpiresInHarness) {
+                        Assertions.assertTrue(replayer.intakeInputs().submit(
+                            new org.opensearch.migrations.replay.intake.ReplayIntakeInput.FinalizedArchivePartitionEnd(
+                                targetConnectionId.get().generation())));
+                    }
+                    enqueueRecords(consumer, records, 1, records.size());
+                    replayer.runSourceOnce();
+                }
 
                 try {
                     CompletableFuture.anyOf(tupleWritten, fatalObserved)
@@ -421,6 +576,27 @@ public class FullTrafficReplayerTest {
             consumer.lastCommit,
             List.copyOf(fatalFailures)
         );
+    }
+
+    private static void enqueueRecords(RecordingMockConsumer consumer, List<CaptureRecord> records, int from, int to) {
+        consumer.schedulePollTask(() -> {
+            for (var offset = from; offset < to; offset++) {
+                var value = records.get(offset).toByteArray();
+                consumer.addRecord(new ConsumerRecord<>(
+                    TOPIC_PARTITION.topic(),
+                    TOPIC_PARTITION.partition(),
+                    offset,
+                    0L,
+                    TimestampType.LOG_APPEND_TIME,
+                    3,
+                    value.length,
+                    "key-" + offset,
+                    value,
+                    new RecordHeaders(),
+                    Optional.empty()
+                ));
+            }
+        });
     }
 
     protected static CaptureRecord requestResponseAndClose(String request) {
