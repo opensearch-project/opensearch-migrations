@@ -1,5 +1,5 @@
 locals {
-  chart_dir = "${path.module}/../../k8s/charts/aggregates/migrationAssistantWithArgo"
+  chart_source_dir = "${path.module}/../../k8s/charts/aggregates/migrationAssistantWithArgo"
 
   monitor_helm_values = var.enable_azure_monitor_logs ? [
     {
@@ -31,14 +31,14 @@ resource "helm_release" "migration_assistant" {
   name             = var.namespace
   namespace        = var.namespace
   create_namespace = !var.enable_azure_monitor_logs
-  chart            = local.chart_dir
+  chart            = "${path.module}/../../k8s/build/helm-staging/migrationAssistantWithArgo"
   timeout          = var.helm_timeout_seconds
   wait             = true
   cleanup_on_fail  = true
 
   values = concat(
-    [file("${local.chart_dir}/valuesAks.yaml")],
-    var.enable_azure_monitor_logs ? [file("${local.chart_dir}/valuesAksMonitor.yaml")] : [],
+    [file("${local.chart_source_dir}/valuesAks.yaml")],
+    var.enable_azure_monitor_logs ? [file("${local.chart_source_dir}/valuesAksMonitor.yaml")] : [],
   )
 
   set = concat([

@@ -6,7 +6,7 @@ This check deliberately knows nothing about dashboard panels, queries, metrics,
 collector policy, or alerting policy. Those contracts belong with the code and
 tests that define them. The Gradle verification only proves that:
 
-* Helm renders the embedded Grafana dashboard as valid JSON; and
+* Helm renders both embedded Grafana dashboards as valid JSON; and
 * the EKS child installer renders valid ACK CloudWatch Dashboard resources with
   valid, substituted JSON bodies.
 """
@@ -178,22 +178,19 @@ def dashboard_body(document, name):
     return value
 
 
-def validate_grafana(rendered, variant):
+def validate_grafana(rendered, variant, uid):
     if not re.search(
-        r"^\s*name:\s*capture-replay-observability-dashboard\s*$",
+        rf"^\s*name:\s*{uid}-dashboard\s*$",
         rendered,
         re.MULTILINE,
     ):
-        fail(f"{variant} render is missing the Grafana dashboard ConfigMap")
-    blocks = literal_blocks(rendered, "capture-replay-observability.json")
+        fail(f"{variant} render is missing the {uid} Grafana dashboard ConfigMap")
+    blocks = literal_blocks(rendered, f"{uid}.json")
     if len(blocks) != 1:
-        fail(
-            f"{variant} render has {len(blocks)} embedded capture/replay "
-            "Grafana dashboards; expected one"
-        )
-    dashboard = parse_json(blocks[0], f"{variant} Grafana dashboard")
-    if not isinstance(dashboard, dict):
-        fail(f"{variant} Grafana dashboard is not a JSON object")
+        fail(f"{variant} render has {len(blocks)} embedded {uid} dashboards, expected one")
+    dashboard = parse_json(blocks[0], f"{variant} {uid} Grafana dashboard")
+    if not isinstance(dashboard, dict) or dashboard.get("uid") != uid or not dashboard.get("panels"):
+        fail(f"{variant} {uid} Grafana dashboard must contain its UID and panels")
 
 
 def validate_ack(rendered):
@@ -239,14 +236,15 @@ def main():
         "--set-string",
         "aws.eksClusterName=verify-eks-cluster",
     )
-    validate_grafana(local, "local")
-    validate_grafana(eks, "EKS")
+    for uid in ("capture-replay-observability", "reindex-from-snapshot"):
+        validate_grafana(local, "local", uid)
+        validate_grafana(eks, "EKS", uid)
     validate_script_sizes(local, "local")
     validate_script_sizes(eks, "EKS")
     ack_count = validate_ack(eks)
     print(
         "Dashboard wiring smoke test passed: "
-        f"Grafana local=1 EKS=1; ACK dashboards={ack_count}"
+        f"Grafana local=2 EKS=2; ACK dashboards={ack_count}"
     )
 
 

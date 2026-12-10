@@ -39,5 +39,12 @@ export default defineConfig(({ mode }) => ({
     exclude: ["e2e/**", "node_modules/**"],
     css: true,
     restoreMocks: true,
+    coverage: {
+      provider: "v8",
+      include: ["src/**/*.{ts,tsx}"],
+      exclude: ["src/**/*.test.{ts,tsx}", "src/test/**", "src/sample/**", "src/api/schema.generated.ts"],
+      reporter: ["text", "lcov"],
+      reportsDirectory: "./coverage",
+    },
   },
 }));

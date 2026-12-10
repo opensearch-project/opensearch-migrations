@@ -78,7 +78,7 @@ For example, if LocalStack is running on port 4566:
 > URLs (`http(s)://<bucket>.<host>/...`), which LocalStack does not serve. An IP literal forces
 > path-style addressing (`http(s)://<host>/<bucket>/...`), which it does.
 
-For Kubernetes deployments, the orchestration layer supports a `localstack://` protocol prefix that automatically resolves the hostname to an IP address. See the [Deploying to Kubernetes](https://github.com/opensearch-project/opensearch-migrations/wiki/Deploying-to-Kubernetes) wiki for details.
+For Kubernetes deployments, a snapshot repository's `endpoint` in the workflow configuration also accepts a `localstack://` (or `localstacks://`) prefix, which the config processor resolves to an IP address. [`localQuickStart.yaml`](../deployment/k8s/configs/localQuickStart.yaml) uses it.
 
 Because it exists for S3 addressing, this prefix is S3-specific. Object stores whose clients
 address buckets through the URL path do not need it: the GCS chart templates point at

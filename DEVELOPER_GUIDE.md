@@ -18,7 +18,7 @@
 
 - Java Development Kit (JDK) 17+
 - Python3
-- Docker/Minikube/K3s/etc (for local deployment)
+- Docker and [kind](https://kind.sigs.k8s.io/) (for local deployment)
 - [Helm](https://helm.sh/docs/intro/install/)
 - [AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html#getting-started-install-instructions) (for AWS deployment)
 - Node.js v22 (downloaded automatically by Gradle)
@@ -26,11 +26,11 @@
 
 ## Kubernetes Quick Start
 
-* This [Kubernetes Guide](deployment/k8s/README.md) shows you how to create a minikube cluster locally and deploy the Migration Assistant to it.
+* This [local quick start](deployment/k8s/quickstart.md) shows you how to create a kind cluster locally and deploy the Migration Assistant to it, along with a test source and target cluster.
 * This [AWS EKS Guide](deployment/k8s/aws/README.md) shows you how to deploy an EKS cluster and deploy the Migration Assistant to it.
 * New to the team? This [end-to-end walkthrough](deployment/k8s/aws/quickstarts/selfManagedEsToAmazonOpenSearch/README.md) deploys the Migration Assistant on EKS, creates a self-managed Elasticsearch source and an Amazon OpenSearch Service domain or Serverless collection target, runs capture and replay, and shows how to observe it.
 
-See the [project wiki](https://github.com/opensearch-project/opensearch-migrations/wiki)
+See the [Workflow CLI documentation](https://docs.opensearch.org/latest/migration-assistant/workflow-cli/)
 to learn more about how to use the migration console and its workflow commands.
 
 ## Project Structure

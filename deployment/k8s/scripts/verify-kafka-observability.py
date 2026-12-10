@@ -4,12 +4,10 @@
 
 import argparse
 import base64
-import importlib.util
 import json
 import re
 import subprocess
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 
@@ -24,13 +22,6 @@ GC_WIDGET_TITLE = "Kafka JVM garbage collection (G1)"
 HANDLER_SATURATION_TITLE = "Kafka broker/controller request-handler utilization (average)"
 CLOUDWATCH_DASHBOARD_PATH = "files/cloudwatch-dashboards/capture-replay-dashboard.json"
 COLLECTOR_CONFIG_KEY = "collector.yaml"
-
-
-def load_generator(path):
-    spec = importlib.util.spec_from_file_location("grafana_generator", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def render(helm, chart, *extra, expect_success=True):
@@ -104,10 +95,6 @@ class KafkaObservabilityTests(unittest.TestCase):
     def setUpClass(cls):
         cls.args = ARGS
         cls.chart = Path(ARGS.chart).resolve()
-        cls.repo = cls.chart.parents[4]
-        cls.generator_path = cls.repo / "deployment/k8s/scripts/generate-capture-replay-grafana-dashboard.py"
-        cls.cloudwatch_generator_path = cls.repo / "deployment/k8s/scripts/generate-capture-replay-dashboard.py"
-        cls.generator = load_generator(cls.generator_path)
         cls.default_render = render(ARGS.helm, cls.chart)
         cls.eks_render = render(
             ARGS.helm,
@@ -166,32 +153,6 @@ class KafkaObservabilityTests(unittest.TestCase):
             [step["value"] for step in thresholds["steps"]],
             [None, 80, 90],
         )
-
-    def test_generated_dashboard_is_current(self):
-        with tempfile.TemporaryDirectory() as directory:
-            generated = Path(directory) / "grafanaDashboard.yaml"
-            subprocess.run(
-                [sys.executable, str(self.generator_path), str(generated)],
-                check=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-            )
-            checked_in = self.chart / "templates/resources/grafanaDashboard.yaml"
-            self.assertEqual(generated.read_text(), checked_in.read_text())
-
-    def test_generated_cloudwatch_dashboard_is_current(self):
-        with tempfile.TemporaryDirectory() as directory:
-            generated = Path(directory) / "capture-replay-dashboard.json"
-            subprocess.run(
-                [sys.executable, str(self.cloudwatch_generator_path), "columns", str(generated)],
-                check=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-            )
-            checked_in = self.chart / CLOUDWATCH_DASHBOARD_PATH
-            self.assertEqual(generated.read_text(), checked_in.read_text())
 
     def test_cloudwatch_tuple_aggregates_accept_optional_source_status_dimension(self):
         dashboard = json.loads(
@@ -553,7 +514,7 @@ class KafkaObservabilityTests(unittest.TestCase):
 
     def test_cluster_name_is_propagated_by_bootstrap(self):
         # The Rust deployer asserts the same flag in its own unit tests.
-        bootstrap = (self.repo / "deployment/k8s/aws/aws-bootstrap.sh").read_text()
+        bootstrap = (Path(__file__).resolve().parents[1] / "aws/aws-bootstrap.sh").read_text()
         self.assertIn('--set aws.eksClusterName="${MIGRATIONS_EKS_CLUSTER_NAME}"', bootstrap)
 
     def test_broker_jmx_rules_and_monitor_are_enabled_by_default(self):

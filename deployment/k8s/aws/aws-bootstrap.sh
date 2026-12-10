@@ -171,7 +171,7 @@ while [[ $# -gt 0 ]]; do
       echo "                                            immediately instead of being discovered later. This can stop"
       echo "                                            cluster scaling and is not a production enforcement mechanism."
       echo "                                            Requires --tags and is intended only for integration tests."
-      echo "  --ignore-checks                           Skip subnet connectivity and VPC endpoint pre-flight checks."
+      echo "  --ignore-checks                           Skip disk space, subnet connectivity and VPC endpoint pre-flight checks."
       echo "  --use-public-images                       Opt out of mirroring images to private ECR. Use public images"
       echo "                                            from public.ecr.aws/opensearchproject and public helm chart"
       echo "                                            registries directly. Requires internet access from the cluster."
@@ -594,6 +594,33 @@ validate_args() {
 
 validate_args
 
+# --- early disk space check for --build (before any slow operations) ---
+# Gradle downloads a JDK and dependencies into its home folder and writes build output into the repo.
+min_build_free_gb=10
+check_build_disk_space() {
+  local path dir avail_kb short=false
+  for path in "${GRADLE_USER_HOME:-$HOME/.gradle}" "$base_dir"; do
+    dir="$path"
+    while [[ ! -d "$dir" ]]; do dir="$(dirname "$dir")"; done
+    avail_kb=$(df -Pk "$dir" | awk 'NR==2 {print $4}')
+    if (( avail_kb < min_build_free_gb * 1024 * 1024 )); then
+      echo "Error: --build needs at least ${min_build_free_gb} GB free, but $dir has" \
+        "$(awk -v kb="$avail_kb" 'BEGIN {printf "%.1f", kb / 1048576}') GB." >&2
+      short=true
+    fi
+  done
+  if [[ "$short" == "true" ]]; then
+    echo "  The build downloads a JDK and dependencies and writes build output there." >&2
+    echo "  AWS CloudShell doesn't have enough storage. Build on a machine with more disk," >&2
+    echo "  or deploy a release without --build." >&2
+    echo "  Use --ignore-checks to skip this check." >&2
+    exit 1
+  fi
+}
+if [[ "$build" == "true" && "$ignore_checks" != "true" ]]; then
+  check_build_disk_space
+fi
+
 # --- early subnet isolation check (before any slow operations) ---
 if [[ "$deploy_import_vpc" == "true" && -n "$subnet_ids" && "$ignore_checks" != "true" ]]; then
   echo "Checking subnet connectivity..."
@@ -673,12 +700,10 @@ esac
 OS=$(uname -s | tr '[:upper:]' '[:lower:]')
 HELM_VERSION="3.14.0"
 
-default_ma_chart_dir="${base_dir}/deployment/k8s/charts/aggregates/migrationAssistantWithArgo"
-
 resolve_chart_source() {
   if [[ "$build" == "true" ]]; then
     if [[ -z "$ma_chart_dir" ]]; then
-      ma_chart_dir="$default_ma_chart_dir"
+      ma_chart_dir=$("$base_dir/deployment/k8s/stageHelmChart.sh")
     fi
     return
   fi
