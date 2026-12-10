@@ -72,7 +72,8 @@ configmap (see `imageConfigmap.yaml` and `imageDefinitions.ts`).
 ### 4. Check the top-level chart templates
 
 ```bash
-helm template test deployment/k8s/charts/aggregates/migrationAssistantWithArgo \
+ma_chart=$(./deployment/k8s/stageHelmChart.sh)
+helm template test "$ma_chart" --kube-version 1.35.0 \
   -f .../values.yaml -f .../valuesEks.yaml \
   --set stageName=x --set aws.region=x --set aws.account=x \
   2>/dev/null | grep 'image:' | sort -u

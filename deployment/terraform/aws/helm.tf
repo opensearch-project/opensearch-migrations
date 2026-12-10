@@ -4,12 +4,13 @@ resource "helm_release" "migration_assistant" {
   name             = var.namespace
   namespace        = var.namespace
   create_namespace = true
-  chart            = "${path.module}/../../k8s/charts/aggregates/migrationAssistantWithArgo"
+  chart            = "${path.module}/../../k8s/build/helm-staging/migrationAssistantWithArgo"
   timeout          = var.helm_timeout_seconds
   wait             = true
   cleanup_on_fail  = true
 
   values = [
+    # Terraform evaluates file() during validation, even for infrastructure-only configurations.
     file("${path.module}/../../k8s/charts/aggregates/migrationAssistantWithArgo/valuesEks.yaml"),
   ]
 

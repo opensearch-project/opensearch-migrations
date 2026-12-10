@@ -1,7 +1,7 @@
 """Solr-to-OpenSearch integration test cases using the standard Argo workflow pipeline.
 
 Tests exercise the SolrCloud + S3BackupRepository pipeline that real customers use:
-- Standard Solr 8.x deployment in SolrCloud mode (see wiki Solr-Backfill-Guide).
+- Standard Solr 8.x deployment in SolrCloud mode (see the Migration Assistant Solr backfill guide).
 - Backups written via the Collections API BACKUP action to an S3 repository.
 - Migration Assistant reads those backups and writes to OpenSearch.
 

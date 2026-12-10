@@ -59,6 +59,7 @@ Helm installation is off by default so infrastructure can be provisioned
 independently. To install the local chart with published public ECR images:
 
 ```bash
+../../k8s/stageHelmChart.sh
 terraform apply \
   -var="location=eastus" \
   -var="stage=dev" \

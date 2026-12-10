@@ -10,7 +10,6 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-CHART_DIR="$(cd "$SCRIPT_DIR/../aggregates/migrationAssistantWithArgo" && pwd)"
 ECR="${1:-}"
 # Render for the EKS version MA deploys (Chart.yaml kubeVersion); helm 3's default is older and fails it.
 KUBE_VERSION="${KUBE_VERSION:-1.35.0}"
@@ -20,6 +19,7 @@ if [ -z "$ECR" ]; then
   exit 1
 fi
 
+CHART_DIR=$("$SCRIPT_DIR/../../stageHelmChart.sh")
 VALUES_FILE=$(mktemp)
 "$CHART_DIR/scripts/generatePrivateEcrValues.sh" "$ECR" > "$VALUES_FILE"
 

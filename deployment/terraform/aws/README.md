@@ -209,9 +209,10 @@ operator responsibilities and are not automated:
 
 Helm installation is off by default so infrastructure can be provisioned
 independently and images can be mirrored before workloads start. To install the
-local chart with published public ECR images:
+local chart with published public ECR images, run from `deployment/terraform/aws`:
 
 ```bash
+../../k8s/stageHelmChart.sh
 terraform apply \
   -var="region=us-east-1" \
   -var="stage=dev" \
