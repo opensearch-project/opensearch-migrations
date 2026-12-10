@@ -17,6 +17,7 @@
   - [Issue Tracking](#issue-tracking)
   - [Roadmap](#roadmap)
   - [User Guide Documentation](#user-guide-documentation)
+  - [Glossary](#glossary)
   - [Getting Started](#getting-started)
     - [Try the Workflow Web UI (preview)](#try-the-workflow-web-ui-preview)
     - [Quick starts](#quick-starts)
@@ -156,6 +157,10 @@ For upcoming features, enhancements, and priorities, check out the [OpenSearch M
 ## User Guide Documentation
 
 User guide documentation is available in the [OpenSearch Migration Assistant documentation](https://docs.opensearch.org/latest/migration-assistant/).
+
+## Glossary
+
+For definitions of the terms used across this project, see the [Glossary](docs/glossary.md).
 
 ## Getting Started
 
