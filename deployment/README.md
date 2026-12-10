@@ -6,7 +6,7 @@ This directory is aimed at housing deployment/distribution methods for various m
 ### Deploying the Migration Assistant (EKS) Solution
 
 Current and future development of the Migration Assistant is built upon Kubernetes (K8s).  
-See the [user guide](https://github.com/opensearch-project/opensearch-migrations/wiki) for instructions 
+See the [user guide](https://docs.opensearch.org/latest/migration-assistant/migration-phases/deploy/deploy-on-amazon-eks/) for instructions 
 to install Migration Assistant into EKS.  
 Use the additive [AWS Terraform module](./terraform/aws/README.md) to provision
 the EKS infrastructure without CloudFormation, or see the existing
