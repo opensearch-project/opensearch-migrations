@@ -59,22 +59,23 @@ and reviewers check new schema fields and terms against it. See
 
 Solr calls this a *backup* because that is Solr's own term for the feature. In Migration Assistant it plays exactly the
 same role as an Elasticsearch/OpenSearch snapshot. Use "snapshot" in new project-level code and docs, and say
-"Solr backup" only when referring to the Solr-native artifact or API. The user configuration is the only layer that
-splits the names. The config transformer maps Solr `backups` onto the same `snapshots` model, and everything below it
-says "snapshot" for both: the workflow, the `DataSnapshot` and `SnapshotMigration` resources, the `CreateSnapshot`
-tool, and `console snapshot`.
+"Solr backup" only when referring to the Solr-native artifact or API. The config transformer maps Solr `backups` onto
+the same `snapshots` model, so shared concepts use "snapshot" for both: the `DataSnapshot` and `SnapshotMigration`
+resources, the `CreateSnapshot` tool, and `console snapshot`. Some Solr-specific internals still say "backup" (for
+example, `solrExternalBackupName`).
 
 Other Solr differences:
 
-- Solr keeps no registry of backups, so a backup "name" is only a path segment in the repository.
-- Importing an existing Solr backup still runs a workflow step that prepares and validates it (`mode: import`).
+- A Solr backup's name is also its directory name under the repository path.
+- Importing an existing Solr backup still runs a workflow step (`mode: import`) that checks the backup is accessible
+  without creating a new one ([#3132](https://github.com/opensearch-project/opensearch-migrations/pull/3132)). For
+  standalone Solr, it also adds any missing schema files, so the source must still be running.
 
 **Also known as:** backup (Solr); `DataSnapshot` (custom resource kind); `snapshotName`, `--snapshot-name`;
 `mode: create | import` (workflow-internal).
 
-Not to be confused with a **working state backup**: `console backfill` can dump the RFS
-CMS to a JSON file (`backup_working_state_index`). That is unrelated to source
-snapshots.
+Not to be confused with a **working state backup**: `console backfill stop` saves backfill progress to a JSON file
+before removing the working state index from the target cluster. That is unrelated to source snapshots.
 
 **See:** `SNAPSHOT_INFO`, `ELASTICSEARCH_SNAPSHOT_INFO`, and `SOLR_SNAPSHOT_INFO` in
 [`userSchemas.ts`](../orchestrationSpecs/packages/schemas/src/userSchemas.ts);
