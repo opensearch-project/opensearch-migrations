@@ -9,7 +9,6 @@ The [quickstart](quickstart.md) will guide you through to set up a local test en
       work only on solr source tests, you can comment all other images out.
 - `updateArgoWorkflowTempate.sh`: simply updates `clusterWorkflows.yaml` in case changes were made to it and need update
   in running argo
-- `redeployMigrationConsole.sh`: removal of possible image caching in kind and `helm upgrade` call
 
 So to start fresh, you would do`./kindTesting.sh` to deploy the entire stack locally. Then you would run tests via:
 
@@ -36,12 +35,9 @@ Alternatively you can start tests without ssh into the migrationConsole via:
 
 For updates after changes:
 
-- if all is running and you make changes to `clusterWorkflows.yaml` or migrationConsole in general:
-    - `fillLocalRegistry.sh`
-    - `redeployMigrationConsole.sh`
-        - try `kubectl delete pod migration-console-0 -n ma` first
-        - (just deleting the pod such that it restarts should be enough if ImagePullPolicy = 'Always', yet if kind cache
-          provides old image, might need to run `redeployMigrationConsole.sh` )
+- if all is running and you make changes to migrationConsole, follow
+  [Testing a Code Change in a Local kind Cluster](README.md#testing-a-code-change-in-a-local-kind-cluster)
+- if you make changes to `clusterWorkflows.yaml`, apply them with the `kubectl apply` command below
 - run tests as described above
 
 For changes made to the cluster templates, note a few points about the setup:

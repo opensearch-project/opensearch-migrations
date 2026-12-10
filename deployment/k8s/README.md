@@ -27,8 +27,7 @@ welcome feedback and contributions to optimize costs.
 | kindCleanup.sh                    | Cleanups the loal kind deployment                                                               |
 | kindTesting.sh                    | (Re)deploys a local kind cluster and installs the migration assistant with a source and target  |
 | localTestingCommon.sh             | Contains shared code for kindTesting.sh and kindCleanup.sh                                      |
-| package-transoforms.sh            | Builds and pushes an OCI image containing user transform files                                  |
-| redeployMigrationConsole.sh       | Out of date and doesn't work with `kindTesting.sh` clusters; see [Testing a Code Change in a Local kind Cluster](#testing-a-code-change-in-a-local-kind-cluster) instead |
+| package-transforms.sh             | Builds and pushes an OCI image containing user transform files                                  |
 | update_deps.sh                    | Updates dependencies of helm charts                                                             |
 | updateArgoWorkflowTemplate.sh     | Updates `clusterWorkflows.yaml` in case changes were made to it and need update in running argo |
 | workflowWeb.sh                    | Starts and port-forwards the packaged Workflow Web UI from the migration console                 |
@@ -240,9 +239,10 @@ Before running `kindTesting.sh` for the first time, check these requirements.
 After `kindTesting.sh` has deployed the Migration Assistant, you don't need to rerun it for every change. Rebuild
 only the image you changed, push it to the local registry, and restart the pods that use it.
 
-`kindTesting.sh` installs every Migration Assistant image with the `latest` tag and `pullPolicy: Always`, and passes
-the same policy to the pods that workflows create. A pod pulls the newest `latest` image whenever it starts, so
-pods started after the push run your change. Pods that are already running keep the old image until they restart.
+`kindTesting.sh` installs every Migration Assistant image with the `latest` tag, or with `LOCAL_IMAGE_TAG` if you set
+it, and with `pullPolicy: Always`. It passes the same policy to the pods that workflows create. A pod pulls the newest
+image for its tag whenever it starts, so pods started after the push run your change. Pods that are already running
+keep the old image until they restart.
 
 ### 1. Rebuild the image you changed
 
@@ -261,11 +261,22 @@ Pass the same builder and registry that `kindTesting.sh` uses. This example rebu
 ./gradlew :buildKit_migrationConsole_amd64 -Pbuilder=builder-kind-ma -PregistryEndpoint=localhost:5001
 ```
 
-On an arm64 machine, such as Apple Silicon, replace `_amd64` with `_arm64`. If you set `KIND_CLUSTER_NAME`,
-the builder is `builder-kind-<cluster name>`. Always pass `-Pbuilder`, because without it Gradle derives the
-builder name from your current kube context, which may point at a different cluster.
+On an arm64 machine, such as Apple Silicon, replace `_amd64` with `_arm64`. Without a suffix, the task builds the image
+for both architectures, which takes longer and isn't needed for a local cluster.
 
-Each task rebuilds the image and the base images it depends on, then pushes `latest` to the local registry. A
+If you set `KIND_CLUSTER_NAME`, the builder is `builder-kind-<cluster name>`, and the kube context in the commands below
+is `kind-<cluster name>`. Always pass `-Pbuilder`, because without it Gradle derives the builder name from your current
+kube context, which may point at a different cluster.
+
+If you set `LOCAL_IMAGE_TAG` when you ran `kindTesting.sh`, pass the same tag to the build. Otherwise the build pushes
+`latest`, and the cluster doesn't pick up your change.
+
+```bash
+./gradlew :buildKit_migrationConsole_amd64 -Pbuilder=builder-kind-ma -PregistryEndpoint=localhost:5001 \
+  -PimageVersion=<your LOCAL_IMAGE_TAG> -PimageVersionOnly=true
+```
+
+Each task rebuilds the image and the base images it depends on, then pushes the image to the local registry. A
 migration console rebuild takes about a minute when nothing else has changed.
 
 ### 2. Run the new image
@@ -278,12 +289,13 @@ migration console rebuild takes about a minute when nothing else has changed.
   ```
 
 * **Workflow templates.** The workflow templates are built into the migration console image, but a Helm hook
-  applies them to the cluster, so restarting the console does not update them. Run a Helm upgrade to apply them.
-  `--reuse-values` keeps the image settings that `kindTesting.sh` passed on its command line.
+  applies them to the cluster, so restarting the console does not update them. Build the chart and run a Helm
+  upgrade to apply them. `--reuse-values` keeps the image settings that `kindTesting.sh` passed on its command line.
 
   ```bash
   cd deployment/k8s
-  helm --kube-context kind-ma -n ma upgrade ma charts/aggregates/migrationAssistantWithArgo --reuse-values --wait --timeout 10m
+  ma_chart=$(./stageHelmChart.sh)
+  helm --kube-context kind-ma -n ma upgrade ma "$ma_chart" --reuse-values --wait --timeout 10m
   ```
 
 * **Reindex-from-Snapshot, traffic replayer and capture proxy.** Workflows create these pods, and new pods use the
