@@ -673,12 +673,10 @@ esac
 OS=$(uname -s | tr '[:upper:]' '[:lower:]')
 HELM_VERSION="3.14.0"
 
-default_ma_chart_dir="${base_dir}/deployment/k8s/charts/aggregates/migrationAssistantWithArgo"
-
 resolve_chart_source() {
   if [[ "$build" == "true" ]]; then
     if [[ -z "$ma_chart_dir" ]]; then
-      ma_chart_dir="$default_ma_chart_dir"
+      ma_chart_dir=$("$base_dir/deployment/k8s/stageHelmChart.sh")
     fi
     return
   fi

@@ -911,7 +911,6 @@ def main() -> None:
     k8s_service = K8sService(kube_context=args.kube_context)
     helm_k8s_base_path = "../../deployment/k8s"
     helm_charts_base_path = f"{helm_k8s_base_path}/charts"
-    ma_chart_path = f"{helm_charts_base_path}/aggregates/migrationAssistantWithArgo"
     k6_chart_path = f"{helm_charts_base_path}/components/k6LoadTest"
     k6_install_script = f"{helm_k8s_base_path}/installK6Chart.sh"
 
@@ -926,7 +925,11 @@ def main() -> None:
     logger.info("Detected the following version combinations to test:\n" +
                 "\n".join([f"- {src} → {tgt}" for src, tgt in combinations]))
 
-    dev_values_file = args.values_file if args.values_file else f"{ma_chart_path}/valuesForLocalK8s.yaml"
+    ma_chart_path = ""
+    dev_values_file = args.values_file
+    if not args.skip_install or args.trace_test_ids:
+        ma_chart_path = subprocess.check_output([f"{helm_k8s_base_path}/stageHelmChart.sh"], text=True).strip()
+        dev_values_file = dev_values_file or f"{ma_chart_path}/valuesForLocalK8s.yaml"
     test_runner = TestRunner(k8s_service=k8s_service,
                              unique_id=args.unique_id,
                              test_ids=args.test_ids,

@@ -2,6 +2,7 @@
 
 set -eo pipefail
 
+ma_chart=$("$(dirname "$0")/stageHelmChart.sh")
 CLUSTER_NAME="${CLUSTER_NAME:-ma}"
 KIND_NODE="${CLUSTER_NAME}-control-plane"
 
@@ -46,8 +47,8 @@ echo "Scaling up again"
 kubectl scale statefulset/migration-console -n ma --replicas=1
 
 echo "Applying update"
-helm upgrade ma ../deployment/k8s/charts/aggregates/migrationAssistantWithArgo \
+helm upgrade ma "$ma_chart" \
     -n ma \
     --wait \
     --timeout 20m \
-    -f <(envsubst < ../deployment/k8s/charts/aggregates/migrationAssistantWithArgo/valuesForLocalK8sWithEnvSubst.yaml)
+    -f <(envsubst < "$ma_chart/valuesForLocalK8sWithEnvSubst.yaml")

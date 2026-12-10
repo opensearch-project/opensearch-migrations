@@ -128,15 +128,16 @@ deploy_local_charts() {
 
   print_step "Updating Helm dependencies"
   helm dependency update charts/aggregates/testClusters
-  helm dependency update charts/aggregates/migrationAssistantWithArgo
+  local ma_chart
+  ma_chart=$(./stageHelmChart.sh)
 
   if [[ "${USE_LOCAL_REGISTRY:-false}" == "true" ]]; then
     echo "Using LOCAL_REGISTRY for images: ${LOCAL_REGISTRY}"
     echo "Using local image tag: ${image_tag}"
     print_step "Installing Migration Assistant chart"
-    helm --kube-context "${KUBE_CONTEXT}" upgrade --install --create-namespace -n ma ma charts/aggregates/migrationAssistantWithArgo \
+    helm --kube-context "${KUBE_CONTEXT}" upgrade --install --create-namespace -n ma ma "$ma_chart" \
       --wait --timeout 10m \
-      -f charts/aggregates/migrationAssistantWithArgo/valuesForLocalK8s.yaml \
+      -f "$ma_chart/valuesForLocalK8s.yaml" \
       --set "images.captureProxy.repository=${LOCAL_REGISTRY}/migrations/capture_proxy" \
       --set "images.captureProxy.tag=${image_tag}" \
       --set "images.captureProxy.pullPolicy=Always" \
@@ -164,9 +165,9 @@ deploy_local_charts() {
   else
     echo "Using non-local registry (USE_LOCAL_REGISTRY=false). Adjust repositories as needed."
     print_step "Installing Migration Assistant chart"
-    helm --kube-context "${KUBE_CONTEXT}" upgrade --install --create-namespace -n ma ma charts/aggregates/migrationAssistantWithArgo \
+    helm --kube-context "${KUBE_CONTEXT}" upgrade --install --create-namespace -n ma ma "$ma_chart" \
       --wait --timeout 10m \
-      -f charts/aggregates/migrationAssistantWithArgo/valuesForLocalK8s.yaml
+      -f "$ma_chart/valuesForLocalK8s.yaml"
 
     run_named_hook "${POST_MA_INSTALL_HOOK:-}"
 

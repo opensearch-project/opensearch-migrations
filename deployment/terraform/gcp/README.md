@@ -36,7 +36,11 @@ are hyphenated — match whatever your build actually publishes.
 
 ## Usage
 
+Run from `deployment/terraform/gcp`. Stage the chart before running Terraform plans or tests.
+
 ```bash
+../../k8s/stageHelmChart.sh
+
 # Plan
 terraform plan -var="project=my-project"
 
@@ -47,12 +51,6 @@ terraform apply -var="project=my-project" \
 # Get kubeconfig (cluster name is dynamically generated)
 gcloud container clusters get-credentials $(terraform output -raw cluster_name) \
   --region $(terraform output -raw cluster_location) --project my-project
-
-# Deploy migration assistant Helm chart
-helm install migration-assistant \
-  ../../k8s/charts/aggregates/migrationAssistantWithArgo \
-  --values ../../k8s/charts/aggregates/migrationAssistantWithArgo/valuesGke.yaml \
-  --set gcp.project=my-project
 
 # Destroy
 terraform destroy -var="project=my-project"
