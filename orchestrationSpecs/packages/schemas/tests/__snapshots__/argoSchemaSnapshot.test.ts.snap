@@ -4398,6 +4398,12 @@ exports[`test schemas matches expected argo schema matches expected 1`] = `
                       "description": "URL for the OpenTelemetry Collector endpoint used for metrics (e.g. 'http://otel-collector:4317').",
                       "x-expert": true
                     },
+                    "preserveSourceGeneratedIds": {
+                      "type": "boolean",
+                      "description": "For Elasticsearch and OpenSearch sources: replay writes that let the source generate the document ID (POST /<index>/_doc without an ID, and _bulk index or create lines without _id) with the ID the source generated, read from the captured source response, so later updates and deletes by ID find the same document on the target. Typed paths such as POST /<index>/<type> aren't selected. A selected request waits for its source response until it arrives, a later record on its Kafka partition is sourceResponseRetryWindowSeconds of broker time later, or a captured close or connection expiration ends the wait, so on a quiet partition it waits for the next record. A 409 on a rewritten single write finishes without a retry. A custom nonRetryableDocExceptionTypes list must include version_conflict_engine_exception for bulk create conflicts to stop retrying. Don't use with Amazon OpenSearch Serverless vector search collections, which require service-generated IDs. IDs can't be recovered when the client filters _id out of bulk responses with filter_path, as the Beats and Logstash Elasticsearch outputs do by default.",
+                      "changeRestriction": "gated",
+                      "x-change-restriction": "gated"
+                    },
                     "removeAuthHeader": {
                       "type": "boolean",
                       "default": false
@@ -10674,6 +10680,12 @@ exports[`test schemas matches expected argo user matches expected 1`] = `
                     "type": "string",
                     "description": "URL for the OpenTelemetry Collector endpoint used for metrics (e.g. 'http://otel-collector:4317').",
                     "x-expert": true
+                  },
+                  "preserveSourceGeneratedIds": {
+                    "type": "boolean",
+                    "description": "For Elasticsearch and OpenSearch sources: replay writes that let the source generate the document ID (POST /<index>/_doc without an ID, and _bulk index or create lines without _id) with the ID the source generated, read from the captured source response, so later updates and deletes by ID find the same document on the target. Typed paths such as POST /<index>/<type> aren't selected. A selected request waits for its source response until it arrives, a later record on its Kafka partition is sourceResponseRetryWindowSeconds of broker time later, or a captured close or connection expiration ends the wait, so on a quiet partition it waits for the next record. A 409 on a rewritten single write finishes without a retry. A custom nonRetryableDocExceptionTypes list must include version_conflict_engine_exception for bulk create conflicts to stop retrying. Don't use with Amazon OpenSearch Serverless vector search collections, which require service-generated IDs. IDs can't be recovered when the client filters _id out of bulk responses with filter_path, as the Beats and Logstash Elasticsearch outputs do by default.",
+                    "changeRestriction": "gated",
+                    "x-change-restriction": "gated"
                   },
                   "removeAuthHeader": {
                     "type": "boolean",

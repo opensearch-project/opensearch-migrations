@@ -378,6 +378,18 @@ public class TrafficReplayerKafkaParameterTest {
         Assertions.assertFalse(allowlist.isAllowed("illegal_argument_exception"));
     }
 
+    @Test
+    void preserveSourceGeneratedIdsIsSetByTheWorkflowJsonKeyOrTheFlag() {
+        Assertions.assertFalse(parseParameters("---INLINE-JSON", "{}").preserveSourceGeneratedIds);
+        Assertions.assertTrue(
+            parseParameters("---INLINE-JSON", "{\"preserveSourceGeneratedIds\":true}").preserveSourceGeneratedIds
+        );
+        Assertions.assertFalse(
+            parseParameters("---INLINE-JSON", "{\"preserveSourceGeneratedIds\":false}").preserveSourceGeneratedIds
+        );
+        Assertions.assertTrue(parseParameters("--preserve-source-generated-ids").preserveSourceGeneratedIds);
+    }
+
     private static TrafficReplayer.Parameters parseParameters(String... args) {
         var parameters = new TrafficReplayer.Parameters();
         JsonCommandLineParser.newBuilder().addObject(parameters).build().parse(args);

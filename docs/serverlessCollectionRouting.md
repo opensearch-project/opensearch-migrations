@@ -108,6 +108,8 @@ the source. One migration can route indices to both, so the decision is made per
 `serverGeneratedIds` setting of `AUTO`, each backfill work item checks the type of its collection before writing and
 drops source document IDs only if that collection needs it. `ALWAYS` and `NEVER` apply to every collection, so
 `ALWAYS` drops source IDs from search collections too, and `NEVER` can fail on vector search collections.
+Traffic replay has no per-collection check, so don't set the replayer's `preserveSourceGeneratedIds` option when
+replaying to vector search collections.
 
 ## Running the tools directly
 

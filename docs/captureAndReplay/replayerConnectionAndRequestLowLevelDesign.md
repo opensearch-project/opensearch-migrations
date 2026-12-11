@@ -306,6 +306,16 @@ identity and readiness result needed to update its execution entry.
 Transformation runs once per request. Authentication signing that depends on current time runs
 immediately before each target attempt.
 
+A preparer can require a request's source response before preparing it
+(`RequestPreparer.requiresSourceResponse`). With `--preserve-source-generated-ids`, typeless writes that let an
+Elasticsearch or OpenSearch source generate the document ID are selected, so the ID the source
+returned can be added before the user's transforms run. The request owner then holds the request in
+the waiting-for-source-response preparation state until its retry source-response input is resolved,
+complete or explicitly unavailable, and passes that input to the preparer. A request whose input is
+already resolved when preparation begins doesn't wait. The waiting request stays at its place in the
+execution queue, so later requests on the connection wait behind it, and it doesn't count toward
+intake demand while its input is unresolved.
+
 ## 7. Target turn and concurrency permits
 
 Only the execution-queue head may begin a target turn.
@@ -501,8 +511,8 @@ The final response may arrive:
 - after sending and retrying the request against the target server has finished; or
 - after connection-turn completion.
 
-It does not control per-connection target ordering unless retry policy explicitly needs the
-separate retry-source-response input.
+It does not control per-connection target ordering unless retry policy or the request preparer
+explicitly needs the separate retry-source-response input.
 
 ## 12. Tuple construction and durability
 
@@ -575,7 +585,7 @@ The state is composed from these independently named parts:
 
 ```text
 PreparationState
-    admitted | preparing | ready | cancelled
+    admitted | waiting for source response | preparing | ready | cancelled
 
 TargetServerState
     not started

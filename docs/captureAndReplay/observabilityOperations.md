@@ -178,6 +178,76 @@ Use the age together with:
 The age is intentionally a tuple-durability signal rather than an object-key metric.
 Bucket and object key remain log-only identities.
 
+### Source-generated IDs
+
+These counters are recorded only when source-generated IDs are preserved, with the replayer option
+`preserveSourceGeneratedIds` (the `--preserve-source-generated-ids` flag). It applies to
+Elasticsearch and OpenSearch sources. Each selected request (`POST /<index>/_doc` without an ID,
+or `_bulk`) is counted when it is prepared. Only typeless endpoints are selected, so typed writes
+such as `POST /<index>/<type>` (Elasticsearch 5 and earlier, or a custom type on 6 or 7) keep target-generated IDs
+and aren't counted.
+
+A selected request waits for its source response before it is prepared. The wait ends when the
+response arrives, when a later record on the same Kafka partition is at least
+`sourceResponseRetryWindowSeconds` of broker time after the request, or when a captured close or
+connection expiration resolves it. On a partition with no later records, the request waits until
+one arrives.
+
+A 409 on a rewritten single write finishes without a retry: the ID is unique to the source
+write, so the document is already on the target, and a retry would get the same 409. A create
+with a client-chosen ID is retried as before. Bulk `create` lines that get 409
+stop retrying because `version_conflict_engine_exception` is non-retryable by default. A custom
+`nonRetryableDocExceptionTypes` list replaces the default, so it must include
+`version_conflict_engine_exception`.
+
+Don't set the option when replaying to Amazon OpenSearch Serverless vector search collections,
+whether or not the target is collection-routed. They require the service to generate document IDs (see
+[Document IDs](../serverlessCollectionRouting.md#document-ids)).
+
+| Instrument | Type / unit | Bounded attributes | Healthy expectation |
+|---|---|---|---|
+| `replaySourceGeneratedIdRequests` | counter / requests | `sourceGeneratedIdOutcome` | Mostly `REWRITTEN`; see below |
+| `replaySourceGeneratedIdBulkItems` | counter / items | `sourceGeneratedIdBulkItemOutcome` | `ID_ADDED` for auto-ID lines; see below |
+
+`sourceGeneratedIdOutcome` values:
+
+- `REWRITTEN`: the write was replayed with the source's ID.
+- `NOTHING_TO_REWRITE`: a bulk request with no line that could take an ID, replayed
+  unchanged. Expected for bulk requests whose lines all have IDs, and for clients that
+  filter `_id` out of bulk responses.
+- `SOURCE_STATUS_NOT_OK`: the source returned a status other than 200 or 201 (200 for bulk), so
+  the write is replayed unchanged.
+- `SOURCE_RESPONSE_UNAVAILABLE`: the source response didn't arrive within the retry window, or a
+  captured close or connection expiration ended the wait first.
+  The target generates its own ID. Should be low; a steady count suggests source responses
+  slower than `sourceResponseRetryWindowSeconds`.
+- `REQUEST_TOO_LARGE`: a bulk request over 10 MiB, or one whose decoded request or response is
+  40 MiB or more, replayed unchanged to keep the rewrite off the target event loop.
+- `NO_ID_IN_RESPONSE`: a single-write response with no `_id`, or a bulk response with no
+  `items`, such as one filtered to `errors` only.
+- `ITEM_COUNT_MISMATCH`, `PARSE_ERROR`: the request or response couldn't be used, for example
+  a malformed action line or a SMILE or CBOR bulk body. Should be zero; investigate the
+  replayer's DEBUG `event=source_generated_id_unchanged` log lines, which include the request
+  ID, the outcome, and the exception, if there was one.
+
+Request outcomes depend on capture timing (`SOURCE_RESPONSE_UNAVAILABLE`), and a request prepared
+again after a Kafka redelivery is counted again.
+
+`sourceGeneratedIdBulkItemOutcome` values: `ID_ADDED`, `HAD_ID` (the line already had an ID;
+`"_id": null` counts as no ID, as it does on the source), `NOT_INDEX_OR_CREATE` (`update` or
+`delete`), `SOURCE_ITEM_FAILED` (the item's source status was 300 or more, or missing), and
+`NO_ID_IN_ITEM`. A high `NO_ID_IN_ITEM` count means the client sends `filter_path` without
+`items.*._id`, as the Beats and Logstash Elasticsearch outputs do by default; those documents
+get new IDs on the target. When a bulk response has no `_id` at all, the request isn't decoded,
+and every item is counted as `NO_ID_IN_ITEM` or `SOURCE_ITEM_FAILED` from the response alone,
+including `update` and `delete` items and lines that had an ID. Item outcomes aren't counted
+for `SOURCE_RESPONSE_UNAVAILABLE`, `REQUEST_TOO_LARGE`, `NO_ID_IN_RESPONSE`,
+`ITEM_COUNT_MISMATCH`, `PARSE_ERROR`, or `SOURCE_STATUS_NOT_OK`.
+
+An `index` line that gets an ID is replayed as `create`, so the target's bulk response item
+for it is keyed `create` while the source's is keyed `index`; tuple comparisons show that
+difference.
+
 ## Conservation checks
 
 Evaluate deltas over the same time window and include the current up-down value:
@@ -318,6 +388,9 @@ No trace or span ID is required.
 1. Check pending permits, active permits, owner operations by type, and activity
    populations.
 2. Inspect the supplemental owner-operation log detail for `waitReason`.
+   `WAITING_FOR_SOURCE_RESPONSE_BEFORE_PREPARATION` means a request selected for
+   source-generated IDs is waiting for its source response. On a partition with no later
+   records, it waits until one arrives (see [Source-generated IDs](#source-generated-ids)).
 3. Distinguish replay scheduling, permit capacity, required receiver delivery, and
    target connection setup before changing concurrency.
 

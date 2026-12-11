@@ -333,7 +333,7 @@ final class TargetConnectionOwnerTestSupport {
     }
 
     static final class FakePreparer
-        implements RequestReplayOwner.RequestPreparer<String, TestPrepared> {
+        implements RequestReplayOwner.RequestPreparer<String, TestPrepared, String> {
 
         final FakeClock clock;
         final java.util.function.LongFunction<ReplayRequestId> requestIdFactory;
@@ -341,6 +341,9 @@ final class TargetConnectionOwnerTestSupport {
             completions = new LinkedHashMap<>();
         final List<ReplayRequestId> begun = new ArrayList<>();
         final List<Instant> beginTimes = new ArrayList<>();
+        final java.util.Set<String> sourceRequestsNeedingResponse = new java.util.HashSet<>();
+        final Map<ReplayRequestId, RequestReplayOwner.RetrySourceResponse<String>> sourceResponses =
+            new LinkedHashMap<>();
 
         FakePreparer(
             FakeClock clock,
@@ -348,6 +351,22 @@ final class TargetConnectionOwnerTestSupport {
         ) {
             this.clock = clock;
             this.requestIdFactory = requestIdFactory;
+        }
+
+        @Override
+        public boolean requiresSourceResponse(String sourceRequest) {
+            return sourceRequestsNeedingResponse.contains(sourceRequest);
+        }
+
+        @Override
+        public RequestReplayOwner.PreparationOperation<TestPrepared> begin(
+            ReplayRequestId requestId,
+            String sourceRequest,
+            IReplayContexts.IRequestTransformationContext replayContext,
+            RequestReplayOwner.RetrySourceResponse<String> sourceResponse
+        ) {
+            sourceResponses.put(requestId, sourceResponse);
+            return begin(requestId, sourceRequest, replayContext);
         }
 
         @Override

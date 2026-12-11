@@ -296,6 +296,9 @@ public final class OpenSearchDefaultRetry implements RequestReplayOwner.RetryPol
         if (isTargetThrottle(status.getAsInt(), targetResponse)) {
             return false;
         }
+        if (isConflictOnSourceGeneratedIdCreate(preparedRequest, status.getAsInt())) {
+            return false;
+        }
         if (preparedRequest.retryRequestKind()
             == NettyPacketToHttpConsumer.PreparedRequest.RetryRequestKind.BULK) {
             var code = status.getAsInt();
@@ -333,6 +336,9 @@ public final class OpenSearchDefaultRetry implements RequestReplayOwner.RetryPol
             return new RetryDecision.RetryRequired();
         }
         var targetStatus = status.getAsInt();
+        if (isConflictOnSourceGeneratedIdCreate(preparedRequest, targetStatus)) {
+            return new RetryDecision.TargetServerAttemptsFinished();
+        }
         if (preparedRequest.retryRequestKind()
             == NettyPacketToHttpConsumer.PreparedRequest.RetryRequestKind.BULK) {
             if (targetStatus == 429 || targetStatus / 100 == 5) {
@@ -405,6 +411,19 @@ public final class OpenSearchDefaultRetry implements RequestReplayOwner.RetryPol
                 responseBytes.release();
             }
         }
+    }
+
+    /**
+     * A source-generated ID is new, so a 409 means the document is already on the target. A client-chosen ID isn't
+     * included: its 409 may come before a delete on another connection, and a retry lets the target converge.
+     */
+    private static boolean isConflictOnSourceGeneratedIdCreate(
+        NettyPacketToHttpConsumer.PreparedRequest preparedRequest,
+        int targetStatus
+    ) {
+        return targetStatus == 409
+            && preparedRequest.retryRequestKind()
+                == NettyPacketToHttpConsumer.PreparedRequest.RetryRequestKind.SOURCE_GENERATED_ID_CREATE;
     }
 
     private static boolean retryIsUnnecessaryGivenStatusCode(int statusCode) {
