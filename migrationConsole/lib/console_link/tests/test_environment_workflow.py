@@ -113,6 +113,45 @@ def test_get_source_cluster_from_workflow_config_attaches_proxy():
 
 @patch.object(Environment, '_resolve_strimzi_bootstrap', return_value="default-kafka-bootstrap.ma.svc:9093")
 @patch.object(Environment, '_resolve_strimzi_scram_credentials', return_value=("test-password", "/tmp/fake-ca.crt"))
+def test_get_kafka_from_workflow_config_implicit_default_cluster(mock_creds, mock_bootstrap):
+    # kafkaClusters is omitted entirely; the proxy's implicit "default" cluster must still resolve.
+    config = {
+        "traffic": {
+            "proxies": {
+                "capture-proxy": {
+                    "source": "source"
+                }
+            }
+        }
+    }
+
+    kafka = Environment._get_kafka_from_workflow_config(config)
+
+    assert kafka is not None
+    assert isinstance(kafka, ScramKafka)
+    assert kafka.brokers == "default-kafka-bootstrap.ma.svc:9093"
+    mock_bootstrap.assert_called_once_with("default", "tls")
+
+
+@patch.object(Environment, '_resolve_strimzi_bootstrap', side_effect=RuntimeError("k8s unavailable"))
+@patch.object(Environment, '_resolve_strimzi_scram_credentials', return_value=("test-password", None))
+def test_get_kafka_from_workflow_config_implicit_default_cluster_lookup_failure_returns_none(mock_creds, mock_bootstrap):
+    config = {"traffic": {"proxies": {"capture-proxy": {"source": "source"}}}}
+
+    assert Environment._get_kafka_from_workflow_config(config) is None
+
+
+@patch.object(Environment, '_resolve_strimzi_bootstrap')
+@patch.object(Environment, '_resolve_strimzi_scram_credentials')
+def test_get_kafka_from_workflow_config_implicit_cluster_skips_non_default_reference(mock_creds, mock_bootstrap):
+    config = {"traffic": {"proxies": {"capture-proxy": {"source": "source", "kafka": "other"}}}}
+
+    assert Environment._get_kafka_from_workflow_config(config) is None
+    mock_bootstrap.assert_not_called()
+
+
+@patch.object(Environment, '_resolve_strimzi_bootstrap', return_value="default-kafka-bootstrap.ma.svc:9093")
+@patch.object(Environment, '_resolve_strimzi_scram_credentials', return_value=("test-password", "/tmp/fake-ca.crt"))
 def test_get_kafka_from_workflow_config_autocreate_default_cluster(mock_creds, mock_bootstrap):
     # When the user omits auth on an autoCreate cluster, the workflow's
     # transform-time policy resolves it to scram-sha-512 (single "tls"
