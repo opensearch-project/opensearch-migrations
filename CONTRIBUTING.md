@@ -32,13 +32,25 @@ To send us a pull request, please:
 1. Fork the repository.
 2. Modify the source; please focus on the specific change you are contributing. If you also reformat all the code, it will be hard for us to focus on your change.
 3. Ensure local tests pass.
-4. Commit to your fork using clear commit messages.
+4. Commit to your fork using clear commit messages, and sign off each commit (`git commit -s`) as described in the OpenSearch [Developer Certificate of Origin](https://github.com/opensearch-project/OpenSearch/blob/main/CONTRIBUTING.md#developer-certificate-of-origin) requirement.
 5. Send us a pull request, answering any default questions in the pull request interface.
 6. Pay attention to any automated CI failures reported in the pull request, and stay involved in the conversation.
 
 GitHub provides additional document on [forking a repository](https://help.github.com/articles/fork-a-repo/) and
 [creating a pull request](https://help.github.com/articles/creating-a-pull-request/).
 
+## Using the project glossary
+
+The [project glossary](docs/glossary.md) defines the canonical terms used across schemas, code, CLIs, and docs. When a
+pull request introduces or renames a user-facing configuration field, CLI command, custom resource kind, or documented
+concept:
+
+1. Check the glossary for an existing term for the concept, and use it.
+2. If a source technology has its own word for an existing concept (for example, Solr "backup" for a snapshot),
+   record it as a source nuance under the existing entry instead of introducing a parallel term.
+3. Add or update the glossary entry in the same pull request.
+
+Reviewers should check new terminology against the glossary.
 
 ## Finding contributions to work on
 Looking at the existing issues is a great way to find something to contribute on. As our projects, by default, use the default GitHub issue labels (enhancement/bug/duplicate/help wanted/invalid/question/wontfix), looking at any 'help wanted' issues is a great place to start.
