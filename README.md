@@ -23,6 +23,7 @@
     - [Local Deployment](#local-deployment)
     - [AWS Deployment](#aws-deployment)
     - [GCP Deployment](#gcp-deployment)
+    - [Azure Deployment](#azure-deployment)
   - [Continuous Integration and Deployment](#continuous-integration-and-deployment)
   - [Contributing](#contributing)
   - [Security](#security)
@@ -52,6 +53,7 @@ OpenSearch Migration Assistant is a comprehensive set of tools designed to facil
 - **Flexible Deployment Options**:
   - **[AWS Deployment](deployment/terraform/aws/README.md)**: Provision EKS Auto Mode infrastructure with Terraform, or use the existing [AWS Solution CloudFormation deployment](https://aws.amazon.com/solutions/implementations/migration-assistant-for-amazon-opensearch-service/).
   - **[GCP Deployment](deployment/terraform/gcp/README.md)**: Terraform module that provisions a GKE cluster, GCS snapshot bucket, and the Workload Identity bindings required by the migration workflows, deployed via the [GKE Helm overlay](deployment/k8s/charts/aggregates/migrationAssistantWithArgo/valuesGke.yaml).
+  - **[Azure Deployment](deployment/terraform/azure/README.md)**: Terraform module that provisions an AKS cluster, Blob Storage for snapshots, and the Microsoft Entra Workload ID federation required by the migration workflows, deployed via the [AKS Helm overlay](deployment/k8s/charts/aggregates/migrationAssistantWithArgo/valuesAks.yaml), with optional [private networking](docs/azurePrivateNetworking.md).
   - **[Local Docker Deployment](./TrafficCapture/dockerSolution/README.md)**: Run the solution locally in a container for testing and development.
   - Contribute to add more deployment options.
 
@@ -200,6 +202,10 @@ To deploy EKS infrastructure on AWS with Terraform, see the [AWS Terraform READM
 ### GCP Deployment
 
 To deploy the solution on Google Cloud, use the GCP Terraform module to provision a GKE cluster with GCS-backed snapshots via Workload Identity. See the [GCP Terraform README](deployment/terraform/gcp/README.md) for full instructions, variables, and sizing guidance.
+
+### Azure Deployment
+
+To deploy the solution on Azure, use the Azure Terraform module to provision an AKS cluster with Blob Storage-backed snapshots via Microsoft Entra Workload ID. See the [Azure Terraform README](deployment/terraform/azure/README.md) for full instructions and variables, and [Private Networking for Azure Migrations](docs/azurePrivateNetworking.md) to keep the migration's data paths off the public internet.
 
 
 ## Continuous Integration and Deployment

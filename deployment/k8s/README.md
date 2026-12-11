@@ -111,7 +111,9 @@ workflow config) rather than at Helm-install time, in the same way S3 repositori
 
 ### AKS
 
-On Azure Kubernetes Service (AKS), install the Helm chart using the AKS overlay
+On Azure Kubernetes Service (AKS), the [Azure Terraform module](../terraform/azure/README.md) provisions the
+cluster, Blob Storage for snapshots, and the Workload ID federation, and can install the chart. To install it
+yourself, use the AKS overlay
 [valuesAks.yaml](charts/aggregates/migrationAssistantWithArgo/valuesAks.yaml), passing the client ID of the
 managed identity that Microsoft Entra Workload ID federates to the chart's service accounts:
 

@@ -1,5 +1,19 @@
 locals {
   chart_source_dir = "${path.module}/../../k8s/charts/aggregates/migrationAssistantWithArgo"
+  image_registry   = var.acr_name != null ? "${data.azurerm_container_registry.images[0].login_server}/migrations" : null
+
+  # Without a registry, the published images from public ECR.
+  image_repositories = local.image_registry != null ? {
+    capture_proxy         = "${local.image_registry}/capture_proxy"
+    traffic_replayer      = "${local.image_registry}/traffic_replayer"
+    reindex_from_snapshot = "${local.image_registry}/reindex_from_snapshot"
+    migration_console     = "${local.image_registry}/migration_console"
+    } : {
+    capture_proxy         = "public.ecr.aws/opensearchproject/opensearch-migrations-traffic-capture-proxy"
+    traffic_replayer      = "public.ecr.aws/opensearchproject/opensearch-migrations-traffic-replayer"
+    reindex_from_snapshot = "public.ecr.aws/opensearchproject/opensearch-migrations-reindex-from-snapshot"
+    migration_console     = "public.ecr.aws/opensearchproject/opensearch-migrations-console"
+  }
 
   monitor_helm_values = var.enable_azure_monitor_logs ? [
     {
@@ -12,7 +26,7 @@ locals {
     },
     {
       name  = "azure.monitor.dceUrl"
-      value = azurerm_monitor_data_collection_rule.migration[0].logs_ingestion_endpoint
+      value = local.monitor_logs_ingestion_endpoint
     },
     {
       name  = "azure.monitor.dcrImmutableId"
@@ -23,6 +37,44 @@ locals {
       value = local.monitor_table_name
     },
   ] : []
+}
+
+# Not tied to deploy_helm: a chart installed outside Terraform (for example on a private cluster) pulls from here too.
+data "azurerm_container_registry" "images" {
+  count = var.acr_name != null ? 1 : 0
+
+  name                = var.acr_name
+  resource_group_name = var.acr_resource_group_name
+
+  lifecycle {
+    precondition {
+      condition     = var.acr_resource_group_name != null
+      error_message = "acr_resource_group_name is required when acr_name is set."
+    }
+  }
+}
+
+# AKS creates the kubelet identity as <cluster>-agentpool in the node resource group.
+data "azurerm_user_assigned_identity" "kubelet" {
+  count = var.acr_name != null ? 1 : 0
+
+  name                = "${azurerm_kubernetes_cluster.migration.name}-agentpool"
+  resource_group_name = azurerm_kubernetes_cluster.migration.node_resource_group
+}
+
+resource "azurerm_role_assignment" "aks_acr_pull" {
+  count = var.acr_name != null ? 1 : 0
+
+  scope                = data.azurerm_container_registry.images[0].id
+  role_definition_name = "AcrPull"
+  principal_id         = data.azurerm_user_assigned_identity.kubelet[0].principal_id
+
+  # Any change to the cluster defers the identity lookup to apply, which would replace this
+  # assignment. Only a new cluster has a new kubelet identity, so replace it only then.
+  lifecycle {
+    ignore_changes       = [principal_id]
+    replace_triggered_by = [azurerm_kubernetes_cluster.migration.id]
+  }
 }
 
 resource "helm_release" "migration_assistant" {
@@ -61,7 +113,7 @@ resource "helm_release" "migration_assistant" {
     },
     {
       name  = "images.captureProxy.repository"
-      value = "public.ecr.aws/opensearchproject/opensearch-migrations-traffic-capture-proxy"
+      value = local.image_repositories.capture_proxy
     },
     {
       name  = "images.captureProxy.tag"
@@ -69,7 +121,7 @@ resource "helm_release" "migration_assistant" {
     },
     {
       name  = "images.trafficReplayer.repository"
-      value = "public.ecr.aws/opensearchproject/opensearch-migrations-traffic-replayer"
+      value = local.image_repositories.traffic_replayer
     },
     {
       name  = "images.trafficReplayer.tag"
@@ -77,7 +129,7 @@ resource "helm_release" "migration_assistant" {
     },
     {
       name  = "images.reindexFromSnapshot.repository"
-      value = "public.ecr.aws/opensearchproject/opensearch-migrations-reindex-from-snapshot"
+      value = local.image_repositories.reindex_from_snapshot
     },
     {
       name  = "images.reindexFromSnapshot.tag"
@@ -85,7 +137,7 @@ resource "helm_release" "migration_assistant" {
     },
     {
       name  = "images.migrationConsole.repository"
-      value = "public.ecr.aws/opensearchproject/opensearch-migrations-console"
+      value = local.image_repositories.migration_console
     },
     {
       name  = "images.migrationConsole.tag"
@@ -93,7 +145,7 @@ resource "helm_release" "migration_assistant" {
     },
     {
       name  = "images.installer.repository"
-      value = "public.ecr.aws/opensearchproject/opensearch-migrations-console"
+      value = local.image_repositories.migration_console
     },
     {
       name  = "images.installer.tag"
@@ -116,6 +168,7 @@ resource "helm_release" "migration_assistant" {
   depends_on = [
     azurerm_kubernetes_cluster.migration,
     azurerm_role_assignment.aks_subnet_network_contributor,
+    azurerm_role_assignment.aks_acr_pull,
     azurerm_federated_identity_credential.migration,
     azurerm_role_assignment.migration_blob_data,
     azurerm_storage_container.migration,
