@@ -26,6 +26,7 @@ import json
 import logging
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import List, Optional
 
 from console_link.models.command_result import CommandResult
@@ -365,6 +366,14 @@ def launch_dump_pod(
         _delete_dump_pod(pod_name, namespace)
 
 
+def _wait_for_logs(process, timeout):
+    try:
+        return process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        process.kill()  # Unblock the reader even if kubectl never wrote a line.
+        raise
+
+
 def _apply_and_stream_dump_pod(manifest, pod_name, namespace, topic, mode,
                                pod_timeout_seconds, echo) -> CommandResult:
     """Apply the dump pod, wait for it to start, and stream its logs to `echo`.
@@ -379,11 +388,9 @@ def _apply_and_stream_dump_pod(manifest, pod_name, namespace, topic, mode,
             value=f"Failed to create dump pod: {apply.stderr.strip() or apply.stdout.strip()}",
         )
 
-    # Wait for the pod to start (or fail to schedule) before tailing. `kubectl wait`
-    # returns non-zero if the pod already completed (Ready never goes true for a
-    # short-lived pod). That's fine — fall through to logs, which replay from the start.
+    # A short-lived container can finish before kubectl observes Ready. Its ID survives termination.
     wait = subprocess.run(
-        _kubectl(["wait", f"pod/{pod_name}", "--for=condition=Ready",
+        _kubectl(["wait", f"pod/{pod_name}", "--for=jsonpath={.status.containerStatuses[0].containerID}",
                   f"--timeout={pod_timeout_seconds}s"], namespace),
         capture_output=True, text=True,
     )
@@ -392,14 +399,18 @@ def _apply_and_stream_dump_pod(manifest, pod_name, namespace, topic, mode,
                      wait.returncode, wait.stderr.strip())
 
     echo(f"--- begin {topic} dump ({mode}) ---")
-    logs = subprocess.run(
-        _kubectl(["logs", "-f", pod_name, "--all-containers=true"], namespace),
-        capture_output=True, text=True, timeout=pod_timeout_seconds,
-    )
-    if logs.stdout:
-        echo(logs.stdout.rstrip())
-    if logs.returncode != 0 and logs.stderr:
-        echo(f"(log stream warning: {logs.stderr.strip()})")
+    cmd = _kubectl(["logs", "-f", pod_name, "--all-containers=true"], namespace)
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as logs:
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            finished = executor.submit(_wait_for_logs, logs, pod_timeout_seconds)
+            try:
+                for line in logs.stdout:
+                    echo(line.rstrip("\n"))
+                returncode = finished.result()
+            finally:
+                logs.kill()  # Also release the waiter on Ctrl-C or an output error.
+    if returncode:
+        return CommandResult(success=False, value=f"kubectl logs for '{pod_name}' exited with code {returncode}.")
     echo(f"--- end {topic} dump ---")
     return CommandResult(success=True, value=f"Dump pod '{pod_name}' completed.")
 
