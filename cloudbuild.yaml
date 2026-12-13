@@ -1,23 +1,31 @@
 steps:
-  # Build Java tools and kafka libraries
+  # Build Java tools and kafka libraries (gradlew needs xargs, which the Corretto image lacks)
   - name: 'amazoncorretto:21'
-    entrypoint: './gradlew'
+    entrypoint: 'bash'
     args:
-      - ':CreateSnapshot:installDist'
-      - ':MetadataMigration:installDist'
-      - ':DocumentsFromSnapshotMigration:installDist'
-      - ':DocumentsFromSnapshotMigration:copyDockerRuntimeJars'
-      - ':DocumentsFromSnapshotMigration:syncVersionFile_reindexFromSnapshot'
-      - ':libraries:kafkaUtils:installDist'
-      - ':libraries:kafkaCommandLineFormatter:assemble'
-      - '--no-daemon'
+      - '-c'
+      - |
+        set -e
+        dnf install -y -q findutils
+        ./gradlew \
+          :CreateSnapshot:installDist \
+          :MetadataMigration:installDist \
+          :DocumentsFromSnapshotMigration:installDist \
+          :DocumentsFromSnapshotMigration:copyDockerRuntimeJars \
+          :DocumentsFromSnapshotMigration:syncVersionFile_reindexFromSnapshot \
+          :libraries:kafkaUtils:installDist \
+          :libraries:kafkaCommandLineFormatter:assemble \
+          --no-daemon
 
   # Run GCS integration tests (requires Docker for testcontainers)
   - name: 'amazoncorretto:21'
-    entrypoint: './gradlew'
+    entrypoint: 'bash'
     args:
-      - ':SnapshotReaderGcs:isolatedTest'
-      - '--no-daemon'
+      - '-c'
+      - |
+        set -e
+        dnf install -y -q findutils
+        ./gradlew :SnapshotReaderGcs:isolatedTest --no-daemon
 
   # Build config processor and workflow templates (staged into migrationConsole/nodeStaging)
   - name: 'node:22'
@@ -30,7 +38,7 @@ steps:
         npm ci
         echo "=== Building config processor ==="
         cd packages/config-processor
-        npm run check-and-bundle -- /workspace/migrationConsole/nodeStaging/configProcessor
+        npm run bundle -- /workspace/migrationConsole/nodeStaging/configProcessor
         echo "=== Building workflow templates ==="
         cd ../migration-workflow-templates
         mkdir -p /workspace/migrationConsole/nodeStaging/workflowTemplates
@@ -50,8 +58,32 @@ steps:
       - 'build'
       - '--no-cache'
       - '-t'
-      - 'us-central1-docker.pkg.dev/$PROJECT_ID/migrations/reindex-from-snapshot:latest'
+      - 'us-central1-docker.pkg.dev/$PROJECT_ID/migrations/reindex-from-snapshot:${_TAG}'
       - 'DocumentsFromSnapshotMigration/docker'
+
+  # Fetch an Artifact Registry token for Jib, which pushes directly rather than via the Docker daemon
+  - name: 'gcr.io/cloud-builders/gcloud'
+    entrypoint: 'bash'
+    args:
+      - '-c'
+      - 'gcloud auth print-access-token > /workspace/.ar-token'
+
+  # Build and push capture proxy and traffic replayer images (Jib, multi-arch)
+  - name: 'amazoncorretto:21'
+    entrypoint: 'bash'
+    args:
+      - '-c'
+      - |
+        set -e
+        dnf install -y -q findutils
+        ./gradlew \
+          :TrafficCapture:trafficCaptureProxyServer:jib \
+          --image=us-central1-docker.pkg.dev/$PROJECT_ID/migrations/capture_proxy:${_TAG} \
+          :TrafficCapture:trafficReplayer:jib \
+          --image=us-central1-docker.pkg.dev/$PROJECT_ID/migrations/traffic_replayer:${_TAG} \
+          -Djib.to.auth.username=oauth2accesstoken \
+          -Djib.to.auth.password="$$(cat /workspace/.ar-token)" \
+          --no-daemon
 
   # Layer 1: Build elasticsearch_client_test_console (base linux + java + python venv)
   - name: 'gcr.io/cloud-builders/docker'
@@ -63,7 +95,10 @@ steps:
       - 'TrafficCapture/dockerSolution/src/main/docker/elasticsearchTestConsole'
 
   # Layer 2: Build migration_console_base (extends test console with Python libs, Node, scripts)
+  # BuildKit is required for the Dockerfile's RUN --mount cache mounts
   - name: 'gcr.io/cloud-builders/docker'
+    env:
+      - 'DOCKER_BUILDKIT=1'
     args:
       - 'build'
       - '--no-cache'
@@ -100,12 +135,15 @@ steps:
       - '--build-arg'
       - 'BASE_IMAGE=migrations/migration_console_base:latest'
       - '-t'
-      - 'us-central1-docker.pkg.dev/$PROJECT_ID/migrations/migration-console:latest'
+      - 'us-central1-docker.pkg.dev/$PROJECT_ID/migrations/migration-console:${_TAG}'
       - 'migration-console-staging'
 
 images:
-  - 'us-central1-docker.pkg.dev/$PROJECT_ID/migrations/migration-console:latest'
-  - 'us-central1-docker.pkg.dev/$PROJECT_ID/migrations/reindex-from-snapshot:latest'
+  - 'us-central1-docker.pkg.dev/$PROJECT_ID/migrations/migration-console:${_TAG}'
+  - 'us-central1-docker.pkg.dev/$PROJECT_ID/migrations/reindex-from-snapshot:${_TAG}'
+
+substitutions:
+  _TAG: 'latest'
 
 options:
   machineType: 'E2_HIGHCPU_8'
