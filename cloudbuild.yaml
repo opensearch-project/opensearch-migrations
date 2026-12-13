@@ -61,30 +61,6 @@ steps:
       - 'us-central1-docker.pkg.dev/$PROJECT_ID/migrations/reindex-from-snapshot:${_TAG}'
       - 'DocumentsFromSnapshotMigration/docker'
 
-  # Fetch an Artifact Registry token for Jib, which pushes directly rather than via the Docker daemon
-  - name: 'gcr.io/cloud-builders/gcloud'
-    entrypoint: 'bash'
-    args:
-      - '-c'
-      - 'gcloud auth print-access-token > /workspace/.ar-token'
-
-  # Build and push capture proxy and traffic replayer images (Jib, multi-arch)
-  - name: 'amazoncorretto:21'
-    entrypoint: 'bash'
-    args:
-      - '-c'
-      - |
-        set -e
-        dnf install -y -q findutils
-        ./gradlew \
-          :TrafficCapture:trafficCaptureProxyServer:jib \
-          --image=us-central1-docker.pkg.dev/$PROJECT_ID/migrations/capture_proxy:${_TAG} \
-          :TrafficCapture:trafficReplayer:jib \
-          --image=us-central1-docker.pkg.dev/$PROJECT_ID/migrations/traffic_replayer:${_TAG} \
-          -Djib.to.auth.username=oauth2accesstoken \
-          -Djib.to.auth.password="$$(cat /workspace/.ar-token)" \
-          --no-daemon
-
   # Layer 1: Build elasticsearch_client_test_console (base linux + java + python venv)
   - name: 'gcr.io/cloud-builders/docker'
     args:
@@ -137,6 +113,31 @@ steps:
       - '-t'
       - 'us-central1-docker.pkg.dev/$PROJECT_ID/migrations/migration-console:${_TAG}'
       - 'migration-console-staging'
+
+  # Fetch an Artifact Registry token for Jib, which pushes without the Docker daemon
+  - name: 'gcr.io/cloud-builders/gcloud'
+    entrypoint: 'bash'
+    args:
+      - '-c'
+      - 'gcloud auth print-access-token > /workspace/.ar-token'
+
+  # Build and push capture proxy and traffic replayer (Jib, multi-arch), after every Docker build succeeds
+  - name: 'amazoncorretto:21'
+    entrypoint: 'bash'
+    args:
+      - '-c'
+      - |
+        set -e
+        trap 'rm -f /workspace/.ar-token' EXIT
+        dnf install -y -q findutils
+        ./gradlew \
+          :TrafficCapture:trafficCaptureProxyServer:jib \
+          --image=us-central1-docker.pkg.dev/$PROJECT_ID/migrations/capture_proxy:${_TAG} \
+          :TrafficCapture:trafficReplayer:jib \
+          --image=us-central1-docker.pkg.dev/$PROJECT_ID/migrations/traffic_replayer:${_TAG} \
+          -Djib.to.auth.username=oauth2accesstoken \
+          -Djib.to.auth.password="$$(cat /workspace/.ar-token)" \
+          --no-daemon
 
 images:
   - 'us-central1-docker.pkg.dev/$PROJECT_ID/migrations/migration-console:${_TAG}'
