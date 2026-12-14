@@ -22,7 +22,7 @@
     "test:integ:crds": "jest --config ./jest.integ.config.js --runTestsByPath tests/integ/generatedMigrationCrds.integ.test.ts"
   },
   "dependencies": {
-    "@kubernetes/client-node": "^1.4.0",
+    "@kubernetes/client-node": "^2.0.2",
     "@opensearch-migrations/config-edit-core": "*",
     "@opensearch-migrations/schemas": "*",
     "ajv": "^8.20.0",
@@ -33,7 +33,7 @@
   "devDependencies": {
     "@testcontainers/k3s": "^12.0.2",
     "@types/jest": "*",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "tsx": "^4.23.15",
     "typescript": "^5.9.3"
   }
