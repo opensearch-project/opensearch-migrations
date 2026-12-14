@@ -1944,6 +1944,24 @@ exports[`test schemas matches expected argo schema matches expected 1`] = `
                       "type": "boolean",
                       "default": false
                     },
+                    "suppressCaptureIfHeaderMissing": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "pattern": "^[!#$%&'*+.^_\`|~0-9A-Za-z-]+$"
+                      },
+                      "description": "List of HTTP header names, matched case-insensitively. When a request is missing any of these headers, it is forwarded but not recorded. A header that is present with an empty value counts as present. For example, ['Host'] keeps requests without a Host header out of Kafka.",
+                      "checksumFor": [
+                        "snapshot",
+                        "replayer"
+                      ],
+                      "changeRestriction": "gated",
+                      "x-checksum-for": [
+                        "snapshot",
+                        "replayer"
+                      ],
+                      "x-change-restriction": "gated"
+                    },
                     "suppressCaptureForMethod": {
                       "type": "string",
                       "default": ""
@@ -10017,6 +10035,24 @@ exports[`test schemas matches expected argo user matches expected 1`] = `
                       "keyPattern": "^[!#$%&'*+.^_\`|~0-9A-Za-z-]+$",
                       "message": "Use an HTTP header name, such as User-Agent, Authorization, or x-amz-security-token."
                     }
+                  },
+                  "suppressCaptureIfHeaderMissing": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[!#$%&'*+.^_\`|~0-9A-Za-z-]+$"
+                    },
+                    "description": "List of HTTP header names, matched case-insensitively. When a request is missing any of these headers, it is forwarded but not recorded. A header that is present with an empty value counts as present. For example, ['Host'] keeps requests without a Host header out of Kafka.",
+                    "checksumFor": [
+                      "snapshot",
+                      "replayer"
+                    ],
+                    "changeRestriction": "gated",
+                    "x-checksum-for": [
+                      "snapshot",
+                      "replayer"
+                    ],
+                    "x-change-restriction": "gated"
                   },
                   "suppressCaptureForMethod": {
                     "type": "string",
