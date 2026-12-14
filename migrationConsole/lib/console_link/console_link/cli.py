@@ -1369,6 +1369,48 @@ def describe_group_command(ctx, kafka_selector, skip_time_lag, group_name):
     click.echo(result.value)
 
 
+SKIP_RECORD_CONFIRMATION = (
+    "This moves the consumer group past one Kafka record, so the replayer will never replay it. A record can "
+    "hold only part of an HTTP request; the replayer drops any request whose data it does not fully see. The "
+    "record itself stays in Kafka. Continue?"
+)
+
+
+@kafka_group.command(name="skip-record")
+@_kafka_selector_option
+@click.option("--topic", "topic_name", required=True, help="Topic that holds the record to skip.",
+              shell_complete=get_kafka_topic_completions)
+@click.option("--partition", type=click.IntRange(min=0), required=True,
+              help="Partition that holds the record to skip.")
+@click.option("--expected-offset", type=click.IntRange(min=0), required=True,
+              help="Offset of the record to skip. The group's committed offset must equal it.")
+@click.option("--acknowledge-risk", is_flag=True, show_default=True, default=False,
+              help="Skip the confirmation prompt.")
+@click.argument('group_name', required=True, shell_complete=get_kafka_consumer_group_completions)
+@click.pass_obj
+def skip_record_cmd(ctx, kafka_selector, topic_name, partition, expected_offset, acknowledge_risk, group_name):
+    """Advance a stopped replayer's consumer group past one Kafka record.
+
+    The group must have no active members (stop the replayer first) and its committed offset on the
+    partition must equal --expected-offset; otherwise nothing changes. Other partitions are not touched.
+    Running the same command again after it succeeds changes nothing.
+    """
+    kafka_resource = resolve_kafka_resource(ctx, kafka_selector)
+    if not acknowledge_risk and not click.confirm(SKIP_RECORD_CONFIRMATION):
+        click.echo("Aborting command.")
+        return
+    result = kafka_.skip_consumer_group_record(
+        kafka_resource,
+        group_name=group_name,
+        topic_name=topic_name,
+        partition=partition,
+        expected_offset=expected_offset,
+    )
+    click.echo(result.value, nl=False, err=not result.success)
+    if not result.success:
+        sys.exit(1)
+
+
 @kafka_group.command(name="list-consumer-groups")
 @_kafka_selector_option
 @click.option(
