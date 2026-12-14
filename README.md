@@ -159,6 +159,8 @@ For upcoming features, enhancements, and priorities, check out the [OpenSearch M
 
 User guide documentation is available in the [OpenSearch Migration Assistant documentation](https://docs.opensearch.org/latest/migration-assistant/).
 
+For shared domain and technical terminology used across the project, see the [Project Glossary](docs/glossary.md).
+
 ## Getting Started
 
 ### Try the Workflow Web UI (preview)
