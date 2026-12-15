@@ -18,6 +18,7 @@ import org.opensearch.migrations.replay.datahandlers.http.HttpJsonResponseWithFa
 import org.opensearch.migrations.replay.datahandlers.http.NettyDecodedHttpRequestConvertHandler;
 import org.opensearch.migrations.replay.datahandlers.http.NettyDecodedHttpResponseConvertHandler;
 import org.opensearch.migrations.replay.datahandlers.http.NettyJsonBodyAccumulateHandler;
+import org.opensearch.migrations.replay.datatypes.HttpRequestTransformationStatus;
 import org.opensearch.migrations.replay.lifecycle.ReplayOutcomes.TargetAttemptOutcome;
 import org.opensearch.migrations.replay.lifecycle.RequestReplayOwner;
 import org.opensearch.migrations.replay.tracing.IReplayContexts;
@@ -60,6 +61,7 @@ public class ParsedHttpMessagesAsDicts {
     public static final String PAYLOAD_KEY = "payload";
     public static final String SOURCE_RESPONSE_STATUS_KEY = "sourceResponseStatus";
     public static final String SOURCE_RESPONSE_STATUS_EXPIRED = "expired";
+    public static final String SKIP_REASON_KEY = "skipReason";
 
     public final Optional<Map<String, Object>> sourceRequestOp;
     public final Optional<Map<String, Object>> sourceResponseOp;
@@ -297,6 +299,9 @@ public class ParsedHttpMessagesAsDicts {
             "numErrors",
             targetResponseList.stream().filter(r -> r.containsKey(EXCEPTION_KEY_STRING)).count()
         );
+        if (result.transformationStatus() instanceof HttpRequestTransformationStatus.Skipped skipped) {
+            skipped.getReason().ifPresent(reason -> map.put(SKIP_REASON_KEY, reason));
+        }
         return map;
     }
 
