@@ -28,6 +28,10 @@ resource "helm_release" "migration_assistant" {
       value = data.aws_caller_identity.current.account_id
     },
     {
+      name  = "aws.eksClusterName"
+      value = aws_eks_cluster.migration.name
+    },
+    {
       name  = "defaultBucketConfiguration.snapshotRoleArn"
       value = var.create_opensearch_service_snapshot_role ? aws_iam_role.snapshot[0].arn : ""
     },
