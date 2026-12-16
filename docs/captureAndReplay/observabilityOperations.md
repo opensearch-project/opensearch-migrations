@@ -290,6 +290,32 @@ lag investigation with `kafka-consumer-groups.sh` output. Use
 `console kafka describe-consumer-group` when the offset count also needs the
 replayer's temporal watermark context.
 
+## Replayer fatal-termination alerts
+
+The replayer's final `replayFatalFailures` metric is best-effort because the process may halt
+before export ([managed fleet design §2.2](managedFleetCaptureRecovery.md#22-replayer-fatal-termination-alarming)).
+The Helm chart therefore installs two Prometheus alerts that read container status from
+kube-state-metrics:
+
+| Alert | Severity | Fires when |
+|---|---|---|
+| `MigrationAssistantReplayerContainerRestarted` | warning | A `replayer` container in the release namespace restarted within the last 15 minutes, for any reason. |
+| `MigrationAssistantReplayerFatalEventLoopTermination` | critical | That restart followed a termination with exit code `80` (fatal event-loop-owner loss). |
+
+Each alert fires on the first rule evaluation after kube-state-metrics reports the restart and stays
+firing for about 15 minutes. The exit-code alert resolves sooner if the pod is deleted or the
+container terminates again with a different exit code, because it reads the current last-termination
+exit code. A pod that is deleted and replaced is not a container restart and does not
+fire either alert. Prometheus samples these metrics once per scrape, so it can miss a restart that
+happens before kube-state-metrics first reports the container, and the exit-code alert can miss an
+exit code `80` that a later termination overwrites before the next scrape.
+
+The alerts are on by default whenever the bundled `kube-prometheus-stack` runs a rule-evaluating
+Prometheus with kube-state-metrics. They do not need Alertmanager: firing alerts appear on the
+Prometheus Alerts page. To route notifications, enable and configure the `kube-prometheus-stack`
+Alertmanager. Set `replayerObservability.prometheusAlerts.enabled=false` to omit the alerts, and
+`replayerObservability.prometheusAlerts.containerName` if the replayer container is renamed.
+
 ## Log queries
 
 Kubernetes examples. Workloads are selected by their `migrations.opensearch.org/component`
