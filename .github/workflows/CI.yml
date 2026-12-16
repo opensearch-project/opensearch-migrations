@@ -601,6 +601,7 @@ jobs:
       - python-tests
       - jenkins-kind-setup-script-tests
       - gradle-repository-tests
+      - generate-test-matrix
       - seed-gradle-test-docker-cache
       - gradle-tests
       - link-checker
