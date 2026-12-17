@@ -98,7 +98,7 @@ describe("standalone runBulkLoad worker manifests", () => {
     it.each([
         ["createrfsdeployment", "rfsDeploymentWithoutMemoryScaling.yaml"],
         ["createrfspoddisruptionbudget", "rfsPodDisruptionBudgetWithoutMemoryScaling.yaml"],
-    ])("%s renders byte-identically to the pre-feature manifest", (templateName, filename) => {
+    ])("%s renders byte-identically to the manifest without memory scaling", (templateName, filename) => {
         const expected = fs.readFileSync(path.join(__dirname, "fixtures", filename), "utf-8");
         expect(rawManifestFor(templateName)).toBe(expected);
     });

@@ -2288,6 +2288,9 @@ exports[`test schemas matches expected argo schema matches expected 1`] = `
                       "snapshotPrefix": {
                         "type": "string"
                       },
+                      "sequenceName": {
+                        "type": "string"
+                      },
                       "sourceConnectionIdentity": {
                         "type": "object",
                         "properties": {
@@ -2810,6 +2813,64 @@ exports[`test schemas matches expected argo schema matches expected 1`] = `
                       "additionalProperties": false
                     }
                   ]
+                },
+                "delta": {
+                  "type": "object",
+                  "properties": {
+                    "previousSnapshotNameResolution": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "dataSnapshotResourceName": {
+                              "type": "string"
+                            },
+                            "externalSnapshotName": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "dataSnapshotResourceName",
+                            "externalSnapshotName"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "externalSnapshotName": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "externalSnapshotName"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "dataSnapshotResourceName": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "dataSnapshotResourceName"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "previousSnapshotNameResolution"
+                  ]
+                },
+                "sequenceName": {
+                  "type": "string"
+                },
+                "previousMigrationResourceName": {
+                  "type": "string"
                 },
                 "snapshotConfigChecksum": {
                   "type": "string"
@@ -3573,6 +3634,10 @@ exports[`test schemas matches expected argo schema matches expected 1`] = `
                       "description": "JSON object holding the staticCollectionRouting and regexCollectionRouting lists for a collection-routed OpenSearch Serverless target.",
                       "changeRestriction": "impossible",
                       "x-change-restriction": "impossible"
+                    },
+                    "previousSnapshotName": {
+                      "type": "string",
+                      "minLength": 1
                     }
                   },
                   "required": [
@@ -3999,12 +4064,90 @@ exports[`test schemas matches expected argo schema matches expected 1`] = `
             },
             "default": []
           },
+          "snapshotSequences": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "steps": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "snapshotCreation": {
+                        "type": "object",
+                        "properties": {
+                          "sourceIndex": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "snapshotIndex": {
+                            "type": "integer",
+                            "minimum": 0
+                          }
+                        },
+                        "required": [
+                          "sourceIndex",
+                          "snapshotIndex"
+                        ]
+                      },
+                      "migrationIndex": {
+                        "type": "integer",
+                        "minimum": 0
+                      }
+                    },
+                    "required": [
+                      "migrationIndex"
+                    ]
+                  },
+                  "minItems": 1
+                },
+                "repeat": {
+                  "type": "object",
+                  "properties": {
+                    "maxRuns": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "snapshotLagTargetSeconds": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "exclusiveMinimum": true
+                    }
+                  },
+                  "required": [
+                    "maxRuns"
+                  ]
+                },
+                "materializationConfig": {
+                  "type": "string"
+                },
+                "replayIndices": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              },
+              "required": [
+                "name",
+                "steps"
+              ]
+            }
+          },
           "trafficReplays": {
             "type": "array",
             "items": {
               "type": "object",
               "properties": {
                 "name": {
+                  "type": "string"
+                },
+                "snapshotSequenceName": {
                   "type": "string"
                 },
                 "sourceLabel": {
@@ -8514,6 +8657,52 @@ exports[`test schemas matches expected argo user matches expected 1`] = `
               "description": "Routes source indices that match a regex to one OpenSearch Serverless collection."
             },
             "description": "Ordered regex source index to OpenSearch Serverless collection mappings, used when no static entry matches. Same rules as staticCollectionRouting."
+          },
+          "previousSnapshot": {
+            "type": "string",
+            "description": "Label of the snapshot this migration follows in a successive-snapshot sequence. Another migration with the same source, target, and slice must migrate that snapshot. This migration's snapshot is created only after that migration's backfill and approval finish, and then applies its updates and deletes in one RFS run. Keep both snapshots until the delta completes. Omit on the first migration of a sequence.",
+            "x-ui-hint": {
+              "kind": "reference",
+              "sourcePathTemplate": [
+                "sourceClusters",
+                {
+                  "valueFrom": [
+                    "..",
+                    "fromSource"
+                  ]
+                },
+                "snapshotInfo",
+                "snapshots"
+              ],
+              "allowCustom": false,
+              "message": "Choose the snapshot migrated by the preceding migration of this sequence."
+            }
+          },
+          "repeat": {
+            "type": "object",
+            "properties": {
+              "maxRuns": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Maximum number of snapshot/backfill rounds, including the initial full backfill. Later rounds apply deltas. Increase this budget to continue a completed policy without redoing prior rounds."
+              },
+              "until": {
+                "type": "object",
+                "properties": {
+                  "snapshotLag": {
+                    "type": "string",
+                    "description": "Stop when the backfill completion time minus the source snapshot start time is at most this duration (for example '2m'). This measures snapshot age, not transactional replication lag. If maxRuns is reached first, report the unmet target and fail before starting replay."
+                  }
+                },
+                "required": [
+                  "snapshotLag"
+                ]
+              }
+            },
+            "required": [
+              "maxRuns"
+            ],
+            "description": "Repeat this migration with successive snapshots. fromSnapshot must name a snapshot the workflow creates; its definition is the template for every round, and round N migrates the generated snapshot '<fromSnapshot>-N'. The first round is a full backfill and later rounds apply deltas. Cannot be combined with previousSnapshot."
           }
         },
         "required": [

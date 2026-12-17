@@ -25,6 +25,7 @@ export interface ProjectedField {
     resourceKind: string;
     specPath: string[];
     schema?: z.ZodTypeAny;
+    crdDefault?: string;
     sourceSchema?: string;
     sourcePath?: string[];
     changeRestriction: ChangeRestriction;
@@ -47,6 +48,7 @@ interface InternalProjectedField {
     resourceKind: string;
     specPath: string[];
     schema: z.ZodTypeAny;
+    crdDefault?: string;
     changeRestriction?: ChangeRestriction;
     invariant?: FieldInvariant;
 }
@@ -104,7 +106,9 @@ const SCHEMA_PROJECTIONS: readonly SchemaProjection[] = [
         schema: ARGO_RFS_OPTIONS,
         policySchemas: [USER_RFS_WORKFLOW_OPTIONS, USER_RFS_PROCESS_OPTIONS],
         prefix: "documentBackfill",
-        omitFields: ["skipApproval"],
+        // previousSnapshotName is set per delta round by the workflow; the CR records the
+        // previous snapshot through previousDataSnapshotResourceName/previousExternalSnapshotName.
+        omitFields: ["skipApproval", "previousSnapshotName"],
     },
 ] as const;
 
@@ -203,6 +207,9 @@ const INTERNAL_PROJECTED_FIELDS: readonly InternalProjectedField[] = [
     ), changeRestriction: "impossible"},
     {resourceKind: "SnapshotMigration", specPath: ["dataSnapshotResourceName"], schema: z.string(), changeRestriction: "impossible"},
     {resourceKind: "SnapshotMigration", specPath: ["externalSnapshotName"], schema: z.string(), changeRestriction: "impossible"},
+    {resourceKind: "SnapshotMigration", specPath: ["previousDataSnapshotResourceName"], schema: z.string(), crdDefault: "", changeRestriction: "impossible"},
+    {resourceKind: "SnapshotMigration", specPath: ["previousExternalSnapshotName"], schema: z.string(), crdDefault: "", changeRestriction: "impossible"},
+    {resourceKind: "SnapshotMigration", specPath: ["previousMigrationResourceName"], schema: z.string(), crdDefault: "", changeRestriction: "impossible"},
     {resourceKind: "SnapshotMigration", specPath: ["snapshotRepoName"], schema: z.string(), changeRestriction: "impossible"},
     {resourceKind: "SnapshotMigration", specPath: ["snapshotRepoPathUri"], schema: z.string(), changeRestriction: "impossible"},
     {resourceKind: "SnapshotMigration", specPath: ["snapshotRepoAwsRegion"], schema: z.string(), changeRestriction: "impossible"},

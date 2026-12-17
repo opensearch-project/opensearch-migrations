@@ -181,9 +181,9 @@ class TestWorkflowCLICommands:
 
     @patch('console_link.workflow.commands.submit.verify_configured_secrets_exist')
     @patch('console_link.workflow.commands.submit.get_credentials_secret_store_for_namespace')
-    @patch('console_link.workflow.commands.submit.delete_workflow')
-    @patch('console_link.workflow.commands.submit.stop_workflow')
-    @patch('console_link.workflow.commands.submit.workflow_exists')
+    @patch('console_link.workflow.commands.argo_utils.delete_workflow')
+    @patch('console_link.workflow.commands.argo_utils.stop_workflow')
+    @patch('console_link.workflow.commands.argo_utils.get_workflow')
     @patch('console_link.workflow.commands.submit.load_k8s_config')
     @patch('console_link.workflow.services.script_runner._run_process')
     @patch('console_link.workflow.commands.submit.WorkflowConfigStore')
@@ -201,7 +201,7 @@ class TestWorkflowCLICommands:
         """Test basic submit command execution."""
         # Mock subprocess to avoid actual Kubernetes submission
         mock_subprocess.side_effect = _successful_submission_process()
-        mock_exists.return_value = False
+        mock_exists.return_value = None
 
         runner = CliRunner()
 
@@ -243,7 +243,7 @@ class TestWorkflowCLICommands:
     @patch(
         "console_link.workflow.commands.submit.get_credentials_secret_store_for_namespace"
     )
-    @patch("console_link.workflow.commands.submit.workflow_exists")
+    @patch("console_link.workflow.commands.argo_utils.get_workflow")
     @patch("console_link.workflow.commands.submit.load_k8s_config")
     @patch("console_link.workflow.services.script_runner._run_process")
     @patch("console_link.workflow.commands.submit.WorkflowConfigStore")
@@ -292,7 +292,7 @@ class TestWorkflowCLICommands:
         "console_link.workflow.commands.submit."
         "get_credentials_secret_store_for_namespace"
     )
-    @patch("console_link.workflow.commands.submit.workflow_exists")
+    @patch("console_link.workflow.commands.argo_utils.get_workflow")
     @patch("console_link.workflow.commands.submit.load_k8s_config")
     @patch("console_link.workflow.services.script_runner._run_process")
     @patch("console_link.workflow.commands.submit.WorkflowConfigStore")
@@ -334,7 +334,7 @@ class TestWorkflowCLICommands:
         "console_link.workflow.commands.submit."
         "get_credentials_secret_store_for_namespace"
     )
-    @patch("console_link.workflow.commands.submit.workflow_exists")
+    @patch("console_link.workflow.commands.argo_utils.get_workflow")
     @patch("console_link.workflow.commands.submit.load_k8s_config")
     @patch("console_link.workflow.services.script_runner._run_process")
     @patch("console_link.workflow.commands.submit.WorkflowConfigStore")
@@ -380,9 +380,9 @@ class TestWorkflowCLICommands:
 
     @patch('console_link.workflow.commands.submit.verify_configured_secrets_exist')
     @patch('console_link.workflow.commands.submit.get_credentials_secret_store_for_namespace')
-    @patch('console_link.workflow.commands.submit.delete_workflow')
-    @patch('console_link.workflow.commands.submit.stop_workflow')
-    @patch('console_link.workflow.commands.submit.workflow_exists')
+    @patch('console_link.workflow.commands.argo_utils.delete_workflow')
+    @patch('console_link.workflow.commands.argo_utils.stop_workflow')
+    @patch('console_link.workflow.commands.argo_utils.get_workflow')
     @patch('console_link.workflow.commands.submit.load_k8s_config')
     @patch('console_link.workflow.services.script_runner._run_process')
     @patch('console_link.workflow.commands.submit.WorkflowConfigStore')
@@ -398,7 +398,7 @@ class TestWorkflowCLICommands:
         _mock_verify_secrets,
     ):
         mock_subprocess.side_effect = _successful_submission_process()
-        mock_exists.return_value = False
+        mock_exists.return_value = None
 
         mock_store = Mock()
         mock_store_class.return_value = mock_store
@@ -489,9 +489,9 @@ class TestWorkflowCLICommands:
 
     @patch('console_link.workflow.commands.submit.verify_configured_secrets_exist')
     @patch('console_link.workflow.commands.submit.get_credentials_secret_store_for_namespace')
-    @patch('console_link.workflow.commands.submit.delete_workflow')
-    @patch('console_link.workflow.commands.submit.stop_workflow')
-    @patch('console_link.workflow.commands.submit.workflow_exists')
+    @patch('console_link.workflow.commands.argo_utils.delete_workflow')
+    @patch('console_link.workflow.commands.argo_utils.stop_workflow')
+    @patch('console_link.workflow.commands.argo_utils.get_workflow')
     @patch('console_link.workflow.commands.submit.load_k8s_config')
     @patch('console_link.workflow.services.script_runner._run_process')
     @patch('console_link.workflow.commands.submit.WorkflowService')
@@ -511,7 +511,7 @@ class TestWorkflowCLICommands:
         """Test submit command with --wait flag."""
         # Mock subprocess to avoid actual Kubernetes submission
         mock_subprocess.side_effect = _successful_submission_process()
-        mock_exists.return_value = False
+        mock_exists.return_value = None
 
         runner = CliRunner()
 
@@ -555,10 +555,10 @@ class TestWorkflowCLICommands:
 
     @patch('console_link.workflow.commands.submit.verify_configured_secrets_exist')
     @patch('console_link.workflow.commands.submit.get_credentials_secret_store_for_namespace')
-    @patch('console_link.workflow.commands.submit.delete_workflow')
-    @patch('console_link.workflow.commands.submit.wait_until_workflow_deleted')
-    @patch('console_link.workflow.commands.submit.stop_workflow')
-    @patch('console_link.workflow.commands.submit.workflow_exists')
+    @patch('console_link.workflow.commands.argo_utils.delete_workflow')
+    @patch('console_link.workflow.commands.argo_utils.wait_until_workflow_deleted')
+    @patch('console_link.workflow.commands.argo_utils.stop_workflow')
+    @patch('console_link.workflow.commands.argo_utils.get_workflow')
     @patch('console_link.workflow.commands.submit.load_k8s_config')
     @patch('console_link.workflow.services.script_runner._run_process')
     @patch('console_link.workflow.commands.submit.WorkflowConfigStore')
@@ -576,7 +576,7 @@ class TestWorkflowCLICommands:
     ):
         """Test submit replaces an existing workflow before resubmitting."""
         mock_subprocess.side_effect = _successful_submission_process()
-        mock_exists.return_value = True
+        mock_exists.return_value = {}
         mock_stop.return_value = True
         mock_delete.return_value = True
         mock_wait_until_deleted.return_value = True
@@ -602,7 +602,7 @@ class TestWorkflowCLICommands:
         assert 'Deleted' in result.output
         mock_exists.assert_called_once_with('ma', 'migration-workflow')
         mock_stop.assert_called_once_with('ma', 'migration-workflow')
-        mock_delete.assert_called_once_with('ma', 'migration-workflow')
+        mock_delete.assert_called_once_with('ma', 'migration-workflow', foreground=False)
         mock_wait_until_deleted.assert_called_once_with('ma', 'migration-workflow')
         assert len(_submission_commands(mock_subprocess)) == 3
 
@@ -2015,9 +2015,9 @@ class TestWorkflowCLICommands:
 
     @patch('console_link.workflow.commands.submit.verify_configured_secrets_exist')
     @patch('console_link.workflow.commands.submit.get_credentials_secret_store_for_namespace')
-    @patch('console_link.workflow.commands.submit.delete_workflow')
-    @patch('console_link.workflow.commands.submit.stop_workflow')
-    @patch('console_link.workflow.commands.submit.workflow_exists')
+    @patch('console_link.workflow.commands.argo_utils.delete_workflow')
+    @patch('console_link.workflow.commands.argo_utils.stop_workflow')
+    @patch('console_link.workflow.commands.argo_utils.get_workflow')
     @patch('console_link.workflow.commands.submit.load_k8s_config')
     @patch('console_link.workflow.services.script_runner._run_process')
     @patch('console_link.workflow.commands.submit.WorkflowConfigStore')
@@ -2037,7 +2037,7 @@ class TestWorkflowCLICommands:
         mock_subprocess.side_effect = _successful_submission_process(
             "test-workflow-def"
         )
-        mock_exists.return_value = False
+        mock_exists.return_value = None
 
         runner = CliRunner()
 

@@ -123,6 +123,8 @@ These arguments should be carefully considered before setting, can include exper
 | --coordinator-retry-max-retries | Maximum number of retries when marking work items as completed on the coordinator. Default: 7                      |
 | --coordinator-retry-initial-delay-ms | Initial delay in milliseconds for coordinator completion retries (doubles each attempt). Default: 1000       |
 | --coordinator-retry-max-delay-ms | Maximum delay in milliseconds for any single coordinator completion retry. Default: 64000                       |
+| --previous-snapshot-name    | Optional. Previous snapshot for a delta migration, in the same repository as `--snapshot-name`. The target must already contain its completed backfill. Requires `--delta-mode` |
+| --delta-mode                | Optional. Delta snapshot migration mode. Requires `--previous-snapshot-name`. Use `UPDATES_AND_DELETES` to apply both kinds of changes in one session |
 
 #### Coordinator Retry Behavior
 
@@ -208,6 +210,25 @@ If a transformation causes exceptions on the target, either from existing docs o
 
 The migration will treat these conflicts as successful operations instead of recording them as non-retryable document failures.
 
+### Deleted and recreated source indices
+
+A delta migration compares immutable segment identities within each source index
+UUID and shard. If an index is deleted and recreated under the same name, its new UUID makes
+the old segments deletions and the new segments additions, even when segment names
+are reused or the shard count changes.
+
+The recreated index uses one coordinated work item. In `UPDATES_AND_DELETES` mode,
+all old document deletions must finish before new documents are written. Checkpoints
+resume this ordered stream after an interruption by rereading and skipping completed
+changes. RFS keeps the target index, preserving its settings, mappings and aliases.
+One worker reads each old shard against an empty current snapshot, then each new
+shard against an empty previous snapshot. Each shard is downloaded once per attempt;
+temporary files and downloaded caches are released before reading the next shard.
+
+This replacement behavior assumes target-managed internal versioning. Explicit
+external versioning still enforces the target's version checks; a recreated source
+index can reset document versions and cause conflicts.
+
 ### Document versioning
 
 RFS uses target-managed internal versioning by default. Bulk actions omit both
@@ -286,7 +307,7 @@ version with internal versioning in bulk index requests, including when `version
 Explicit `if_seq_no` and `if_primary_term` checks are preserved.
 
 Keep the default internal mode when rolling back to an older snapshot and for
-experimental delta restores that can delete and reindex the same document ID.
+delta restores that can delete and reindex the same document ID.
 Delta comparison operates on Lucene segments, so updates or segment merges can
 produce such pairs. The target deletion advances the version, which can cause
 the subsequent index operation to conflict under either external policy.

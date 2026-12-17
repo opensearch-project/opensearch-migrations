@@ -263,6 +263,15 @@ run_kubectl() {
     fi
 }
 
+# Give the parent and future round pods one selector for continuous log streams.
+WORKFLOW_POD_METADATA="$("$NODEJS" -e '
+  const config = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+  if (config.snapshotSequences?.length) {
+    process.stdout.write("\n  podMetadata:\n    labels:\n      migrations.opensearch.org/workflow: " +
+      JSON.stringify(process.argv[2]));
+  }
+' "$TEMP_DIR/workflowMigration.config.yaml" "$WORKFLOW_NAME")"
+
 run_kubectl create -f - <<EOF
 apiVersion: argoproj.io/v1alpha1
 kind: Workflow
@@ -273,7 +282,7 @@ metadata:
     migrations.opensearch.org/run-number: "$RUN_NUMBER"
   annotations:
     migrations.opensearch.org/migration-run: "$WORKFLOW_NAME-run-$RUN_NUMBER"
-spec:
+spec:${WORKFLOW_POD_METADATA}
   workflowTemplateRef:
     name: full-migration
   entrypoint: main

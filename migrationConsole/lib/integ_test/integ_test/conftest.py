@@ -21,6 +21,11 @@
 #   0080-0089  Load tests (k6 traffic driven through the capture proxy). These need the
 #              standalone k6LoadTest chart, which the test runner installs when one of
 #              these IDs is selected. Explicit-selection only.
+#   0090-0096  RFS crash escalation and memory-tier scaling (docs/rfsMemoryTierScaling.md). Explicit-selection only.
+#   0100       Successive snapshot data correctness on kind or EKS.
+#   0101       Unmet backfill lag target. Explicit-selection only.
+#   0102-0103  Child workflow recovery and bounded repeat growth on kind.
+#   0104       1000-round no-op variant. Explicit nightly/manual selection only.
 #
 import json
 import os
@@ -55,6 +60,7 @@ from .test_cases.gcs_snapshot_tests import *
 from .test_cases.azure_snapshot_tests import *
 from .test_cases.k6_load_test_tests import *
 from .test_cases.memory_tier_scaling_tests import *
+from .test_cases.continuous_backfill_tests import *
 
 logger = logging.getLogger(__name__)
 

@@ -8,7 +8,9 @@ import {
     COMPONENT_LABEL,
     COMPONENTS,
     MIGRATION_RESOURCE_UID_LABEL,
+    RFS_MEMORY_TIER_LABEL,
 } from "../src/workflowTemplates/commonUtils/resourceLabels";
+import {rawManifestFor} from "./rfsWorkerManifest";
 
 // The rules from docs/kubernetesLabels.md: every object of one component selects the same pods,
 // that set is one instance (the selector carries the owning CR's UID), and the pods carry the
@@ -16,6 +18,7 @@ import {
 
 const SHARED_POD_LABELS = [
     "workflows.argoproj.io/workflow",
+    "migrations.opensearch.org/workflow",
     "migrations.opensearch.org/task",
     COMPONENT_LABEL,
     MIGRATION_RESOURCE_UID_LABEL,
@@ -117,6 +120,31 @@ describe.each(CASES)("$component workload labels and selectors", c => {
         workloads.forEach(workload => {
             const podLabels = workload.spec.template.metadata.labels;
             [...SHARED_POD_LABELS, ...c.relationshipLabels].forEach(key => expect(podLabels).toHaveProperty([key]));
+            expect(podLabels["migrations.opensearch.org/workflow"]).toBe(podLabels["workflows.argoproj.io/workflow"]);
         });
+    });
+});
+
+// A real backfill runs one Deployment per memory tier (createRfsTierDeployment applies it from a container,
+// so its manifest is an env value). Its selector adds the tier label; everything else matches the shared rules.
+describe("RFS memory-tier workload labels", () => {
+    const tierDeployment = parseManifest(rawManifestFor("createrfstierdeployment"));
+    const podLabels = tierDeployment.spec.template.metadata.labels;
+
+    it("labels its pods with the shared and relationship labels", () => {
+        [...SHARED_POD_LABELS, ...RFS_RELATIONSHIP_LABELS].forEach(key => expect(podLabels).toHaveProperty([key]));
+        expect(podLabels[COMPONENT_LABEL]).toBe(COMPONENTS.RFS_WORKER);
+    });
+
+    it("keeps the root workflow label so logs follow the migration across snapshot rounds", () => {
+        expect(podLabels["migrations.opensearch.org/workflow"]).toBe(podLabels["workflows.argoproj.io/workflow"]);
+        expect(podLabels["migrations.opensearch.org/workflow"]).toContain("workflow.parameters.migrationParentWorkflowName");
+    });
+
+    it("labels its pods with everything its selector matches", () => {
+        const selector = selectorOf(tierDeployment);
+        expect(Object.keys(selector).sort())
+            .toEqual([COMPONENT_LABEL, MIGRATION_RESOURCE_UID_LABEL, RFS_MEMORY_TIER_LABEL].sort());
+        Object.entries(selector).forEach(([key, value]) => expect(podLabels[key]).toBe(value));
     });
 });

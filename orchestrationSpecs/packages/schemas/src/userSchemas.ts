@@ -3300,6 +3300,42 @@ export const SNAPSHOT_MIGRATION_SLICES =
         "Each key is the slice suffix used in the generated SnapshotMigration resource name. " +
         "Each slice can migrate metadata, backfill documents, or both.");
 
+const SNAPSHOT_LAG_DURATION_PATTERN = /^([1-9][0-9]*)(s|m|h|d)$/;
+const DURATION_UNIT_SECONDS: Readonly<Record<string, number>> = {s: 1, m: 60, h: 3600, d: 86400};
+
+export function snapshotLagDurationSeconds(duration: string): number {
+    const match = SNAPSHOT_LAG_DURATION_PATTERN.exec(duration);
+    const seconds = match ? Number(match[1]) * DURATION_UNIT_SECONDS[match[2]] : Number.NaN;
+    if (!Number.isSafeInteger(seconds) || seconds <= 0) {
+        throw new Error("snapshotLag must be a positive duration such as '30s', '2m', '1h', or '1d'");
+    }
+    return seconds;
+}
+
+export const BACKFILL_REPEAT_POLICY = z.object({
+    maxRuns: z.number().int().min(1)
+        .describe("Maximum number of snapshot/backfill rounds, including the initial full backfill. " +
+            "Later rounds apply deltas. Increase this budget to continue a completed policy without redoing prior rounds."),
+    until: z.object({
+        snapshotLag: z.string().refine(value => {
+            try {
+                snapshotLagDurationSeconds(value);
+                return true;
+            } catch {
+                return false;
+            }
+        }, "snapshotLag must be a positive, safely representable duration")
+            .describe("Stop when the backfill completion time minus the source snapshot start time is at most this duration " +
+                "(for example '2m'). This measures snapshot age, not transactional replication lag. " +
+                "If maxRuns is reached first, report the unmet target and fail before starting replay."),
+    }).optional(),
+}).describe("A bounded repetition policy. With no until condition, perform exactly maxRuns rounds.");
+
+/** Repeat rounds are named <fromSnapshot>-<round>; this matches the labels a template generates. */
+export function repeatRoundLabelPattern(templateSnapshot: string): RegExp {
+    return new RegExp(`^${templateSnapshot.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}-[0-9]+$`);
+}
+
 export const NORMALIZED_PARAMETERIZED_MIGRATION_CONFIG = z.object({
     fromSource: z.string()
         .describe("Label of the source cluster to migrate from. Must match a key in sourceClusters.")
@@ -3341,6 +3377,27 @@ export const NORMALIZED_PARAMETERIZED_MIGRATION_CONFIG = z.object({
     documentBackfillConfig: USER_SNAPSHOT_MIGRATION_SLICE_CONFIG.shape.documentBackfillConfig,
     staticCollectionRouting: USER_SNAPSHOT_MIGRATION_SLICE_CONFIG.shape.staticCollectionRouting,
     regexCollectionRouting: USER_SNAPSHOT_MIGRATION_SLICE_CONFIG.shape.regexCollectionRouting,
+    previousSnapshot: z.string().optional()
+        .describe("Label of the snapshot this migration follows in a successive-snapshot sequence. Another migration " +
+            "with the same source, target, and slice must migrate that snapshot. This migration's snapshot is created " +
+            "only after that migration's backfill and approval finish, and then applies its updates and deletes in one " +
+            "RFS run. Keep both snapshots until the delta completes. Omit on the first migration of a sequence.")
+        .uiHint({
+            kind: 'reference',
+            sourcePathTemplate: [
+                'sourceClusters',
+                {valueFrom: ['..', 'fromSource']},
+                'snapshotInfo',
+                'snapshots',
+            ],
+            allowCustom: false,
+            message: "Choose the snapshot migrated by the preceding migration of this sequence.",
+        }),
+    repeat: BACKFILL_REPEAT_POLICY.optional()
+        .describe("Repeat this migration with successive snapshots. fromSnapshot must name a snapshot the workflow " +
+            "creates; its definition is the template for every round, and round N migrates the generated snapshot " +
+            "'<fromSnapshot>-N'. The first round is a full backfill and later rounds apply deltas. " +
+            "Cannot be combined with previousSnapshot."),
 }).describe("One independently deployed snapshot migration binding a source, target, and source snapshot.")
     .refine(data =>
             data.metadataMigrationConfig !== undefined ||
@@ -3479,6 +3536,202 @@ function validateCollectionRouting(
         validateRegexRoute(route, [...entryPath, 'regexCollectionRouting', k], ctx));
 }
 
+type SnapshotMigrationEntry = z.infer<typeof NORMALIZED_PARAMETERIZED_MIGRATION_CONFIG>;
+type SuccessiveBackfillConfig = {
+    sourceClusters: Record<string, z.infer<typeof SOURCE_CLUSTER_CONFIG>>;
+    snapshotMigrationConfigs: SnapshotMigrationEntry[];
+    traffic?: z.infer<typeof TRAFFIC_CONFIG>;
+};
+
+function validateDeltaDocumentOptions(
+    options: z.infer<typeof USER_RFS_OPTIONS>, ctx: z.RefinementCtx, path: (string | number)[],
+) {
+    if (options.serverGeneratedIds === "ALWAYS" || options.enableSourcelessMigrations ||
+        options.useRecoverySource || options.docTransformerConfig || options.docTransformerConfigBase64 ||
+        options.docTransformerConfigFile || (options.documentTransforms?.length ?? 0) > 0) {
+        ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: "Successive backfills require preserved document IDs and _source, without document transformations",
+            path,
+        });
+    }
+}
+
+/**
+ * Rules for successive backfills: a chain of entries linked by previousSnapshot, or one entry with a repeat
+ * policy. Entries with neither field are not affected.
+ */
+function validateSuccessiveBackfills(data: SuccessiveBackfillConfig, ctx: z.RefinementCtx) {
+    const migrations = data.snapshotMigrationConfigs;
+    const entryPath = (i: number, ...rest: (string | number)[]) => ['snapshotMigrationConfigs', i, ...rest];
+    const issue = (message: string, path: (string | number)[]) =>
+        ctx.addIssue({code: z.ZodIssueCode.custom, message, path});
+    const sequencePairs = new Set(migrations
+        .filter(mc => mc.repeat !== undefined || mc.previousSnapshot !== undefined)
+        .map(mc => JSON.stringify([mc.fromSource, mc.toTarget])));
+    const pairOf = (mc: SnapshotMigrationEntry) => JSON.stringify([mc.fromSource, mc.toTarget]);
+    const snapshotsOf = (sourceName: string) => {
+        const snapshotInfo = data.sourceClusters[sourceName]?.snapshotInfo;
+        return snapshotInfo && "snapshots" in snapshotInfo ? snapshotInfo.snapshots : undefined;
+    };
+
+    migrations.forEach((mc, i) => {
+        if (mc.repeat !== undefined && mc.previousSnapshot !== undefined) {
+            issue("repeat cannot be combined with previousSnapshot", entryPath(i, 'previousSnapshot'));
+        }
+        if (!sequencePairs.has(pairOf(mc))) {
+            return;
+        }
+        // A sequence owns its source and target: every other entry using either must belong to the same chain.
+        const conflict = migrations.findIndex((other, j) => j !== i &&
+            (other.fromSource === mc.fromSource || other.toTarget === mc.toTarget) &&
+            (mc.repeat !== undefined || other.repeat !== undefined || pairOf(other) !== pairOf(mc)));
+        if (conflict >= 0) {
+            issue(`A snapshot sequence or repeated backfill requires an exclusive source and target, ` +
+                `but snapshotMigrationConfigs[${conflict}] also uses source '${mc.fromSource}' or target '${mc.toTarget}'`,
+                entryPath(i));
+        }
+        if (!mc.documentBackfillConfig) {
+            issue("Each migration of a snapshot sequence or repeated backfill requires documentBackfillConfig",
+                entryPath(i, 'documentBackfillConfig'));
+        } else {
+            validateDeltaDocumentOptions(mc.documentBackfillConfig, ctx, entryPath(i, 'documentBackfillConfig'));
+        }
+        const snapshots = snapshotsOf(mc.fromSource);
+        if (data.sourceClusters[mc.fromSource] && !snapshots) {
+            issue("Snapshot sequences and repeated backfills require Elasticsearch/OpenSearch snapshots",
+                entryPath(i, 'fromSource'));
+        }
+    });
+
+    migrations.forEach((mc, i) => {
+        if (mc.repeat === undefined) {
+            return;
+        }
+        const snapshots = snapshotsOf(mc.fromSource);
+        const template = snapshots?.[mc.fromSnapshot];
+        if (template && !("createSnapshotConfig" in template.config)) {
+            issue("repeat requires fromSnapshot to name a snapshot the workflow creates (createSnapshotConfig)",
+                entryPath(i, 'fromSnapshot'));
+        }
+        const otherReference = migrations.findIndex((other, j) => j !== i &&
+            other.fromSource === mc.fromSource &&
+            (other.fromSnapshot === mc.fromSnapshot || other.previousSnapshot === mc.fromSnapshot));
+        if (otherReference >= 0) {
+            issue(`Snapshot '${mc.fromSnapshot}' is a repeat template, so only this migration may reference it ` +
+                `(also referenced by snapshotMigrationConfigs[${otherReference}])`, entryPath(i, 'fromSnapshot'));
+        }
+        const roundLabel = repeatRoundLabelPattern(mc.fromSnapshot);
+        for (const label of Object.keys(snapshots ?? {})) {
+            if (roundLabel.test(label)) {
+                issue(`Snapshot label '${label}' collides with the round names '${mc.fromSnapshot}-<round>' ` +
+                    `generated by the repeat policy of snapshotMigrationConfigs[${i}]`,
+                    ['sourceClusters', mc.fromSource, 'snapshotInfo', 'snapshots', label]);
+            }
+        }
+    });
+
+    // Explicit chains: group the entries of each sequence pair that has no repeat entry.
+    const chains = new Map<string, number[]>();
+    migrations.forEach((mc, i) => {
+        const key = pairOf(mc);
+        if (sequencePairs.has(key) && !migrations.some(other => pairOf(other) === key && other.repeat !== undefined)) {
+            chains.set(key, [...(chains.get(key) ?? []), i]);
+        }
+    });
+    for (const members of chains.values()) {
+        const head = members.find(i => migrations[i].previousSnapshot === undefined);
+        if (head === undefined) {
+            // Every member follows another, so the links close into a cycle and nothing can run first.
+            for (const i of members) {
+                issue("This snapshot sequence has no first migration; previousSnapshot links must form one chain " +
+                    "without a cycle, so omit previousSnapshot on the first migration", entryPath(i, 'previousSnapshot'));
+            }
+            continue;
+        }
+        const headEntry = migrations[head];
+        for (const i of members) {
+            const mc = migrations[i];
+            if (mc.slice !== headEntry.slice) {
+                issue(`Migrations of a snapshot sequence must share one slice ('${headEntry.slice}')`, entryPath(i, 'slice'));
+            }
+        }
+        const successors = new Map<string, number>();
+        const invalidLinks = new Set<number>();
+        for (const i of members) {
+            const mc = migrations[i];
+            if (mc.previousSnapshot === undefined) {
+                if (i !== head) {
+                    issue("A snapshot sequence has exactly one first migration; set previousSnapshot on this one",
+                        entryPath(i, 'previousSnapshot'));
+                }
+                continue;
+            }
+            if (!members.some(j => j !== i && migrations[j].fromSnapshot === mc.previousSnapshot)) {
+                invalidLinks.add(i);
+                issue(`previousSnapshot '${mc.previousSnapshot}' must name the fromSnapshot of another migration ` +
+                    `from source '${mc.fromSource}' to target '${mc.toTarget}'`, entryPath(i, 'previousSnapshot'));
+            } else if (successors.has(mc.previousSnapshot)) {
+                issue(`Snapshot '${mc.previousSnapshot}' already precedes snapshotMigrationConfigs[` +
+                    `${successors.get(mc.previousSnapshot)}]; a snapshot sequence cannot branch`,
+                    entryPath(i, 'previousSnapshot'));
+                invalidLinks.add(i);
+            } else {
+                successors.set(mc.previousSnapshot, i);
+            }
+        }
+        // Walk from the head; members that are never reached form a cycle (or hang off an invalid link).
+        const reached = new Set<number>();
+        for (let current: number | undefined = head; current !== undefined && !reached.has(current);
+             current = successors.get(migrations[current].fromSnapshot)) {
+            reached.add(current);
+        }
+        for (const i of members) {
+            if (!reached.has(i) && migrations[i].previousSnapshot !== undefined && !invalidLinks.has(i)) {
+                issue("This migration is not reachable from the first migration of its snapshot sequence; " +
+                    "previousSnapshot links must form one chain without a cycle", entryPath(i, 'previousSnapshot'));
+            }
+        }
+
+        const snapshots = snapshotsOf(headEntry.fromSource) ?? {};
+        const headRepo = snapshots[headEntry.fromSnapshot]?.repoName;
+        const headAllowlist = JSON.stringify(headEntry.documentBackfillConfig?.indexAllowlist ?? []);
+        for (const i of members) {
+            const mc = migrations[i];
+            const repo = snapshots[mc.fromSnapshot]?.repoName;
+            if (repo !== undefined && headRepo !== undefined && repo !== headRepo) {
+                issue("All snapshots in a sequence must exist in the same repository", entryPath(i, 'fromSnapshot'));
+            }
+            if (mc.documentBackfillConfig &&
+                JSON.stringify(mc.documentBackfillConfig.indexAllowlist ?? []) !== headAllowlist) {
+                issue("A snapshot sequence must use the same document indexAllowlist for every snapshot",
+                    entryPath(i, 'documentBackfillConfig', 'indexAllowlist'));
+            }
+            for (const key of ["staticCollectionRouting", "regexCollectionRouting"] as const) {
+                if (JSON.stringify(mc[key] ?? []) !== JSON.stringify(headEntry[key] ?? [])) {
+                    issue("A snapshot sequence must use the same collection routing for every snapshot",
+                        entryPath(i, key));
+                }
+            }
+        }
+
+        // Replay to a sequence target must wait for the final snapshot.
+        const tail = [...reached].find(i => !successors.has(migrations[i].fromSnapshot));
+        if (tail === undefined) {
+            continue;
+        }
+        const finalEntry = migrations[tail];
+        for (const [name, replayer] of Object.entries(data.traffic?.replayers ?? {})) {
+            if (replayer.toTarget === finalEntry.toTarget && !replayer.dependsOnSnapshotMigrations?.some(dependency =>
+                dependency.source === finalEntry.fromSource && dependency.snapshot === finalEntry.fromSnapshot)) {
+                issue(`Traffic replay to a snapshot sequence target must depend on its final snapshot ` +
+                    `(source '${finalEntry.fromSource}', snapshot '${finalEntry.fromSnapshot}')`,
+                    ['traffic', 'replayers', name, 'dependsOnSnapshotMigrations']);
+            }
+        }
+    }
+}
+
 const OVERALL_MIGRATION_CONFIG_OBJECT = //validateOptionalDefaultConsistency
 (
     z.object({
@@ -3589,6 +3842,8 @@ const OVERALL_MIGRATION_CONFIG_OBJECT = //validateOptionalDefaultConsistency
                 }
             }
         }
+
+        validateSuccessiveBackfills(data, ctx);
 
         if (data.traffic) {
             const proxies = data.traffic.proxies ?? {};

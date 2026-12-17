@@ -16,6 +16,7 @@ from typing import Any, Callable, Deque, Dict, Iterable, Mapping, Optional, Tupl
 from kubernetes import client
 from kubernetes.client.rest import ApiException
 
+from ..commands.argo_utils import pod_selector_for_workflow
 from ..commands.crd_utils import CRD_GROUP, CRD_VERSION
 from ..timeouts import STREAMING_REQUEST_TIMEOUT
 
@@ -148,6 +149,9 @@ def resource_log_selector(resource: Mapping[str, Any]) -> str:
     return f"{MIGRATION_RESOURCE_UID_LABEL}={resource_uid}"
 
 
+STEP_POD_SELECTOR_TTL_SECONDS = 30.0
+
+
 class KubernetesLogSource:
     """Resolve and read exact Kubernetes pod log sources."""
 
@@ -165,15 +169,39 @@ class KubernetesLogSource:
         self.core_api = core_api or client.CoreV1Api()
         self.custom_api = custom_api or client.CustomObjectsApi()
         self.discovery_interval = discovery_interval
+        self._step_pod_selector: Optional[Tuple[str, float]] = None
+
+    def _workflow_step_selector(self) -> str:
+        """Select the step pods of the workflow and of its snapshot rounds.
+
+        This source outlives the workflow it names: a submit from the same server replaces the workflow, and the
+        replacement may or may not run snapshot rounds. So the answer is remembered only briefly, and only when
+        the workflow was actually read.
+        """
+        now = time.monotonic()
+        if self._step_pod_selector is not None and now < self._step_pod_selector[1]:
+            return self._step_pod_selector[0]
+        try:
+            workflow = self.custom_api.get_namespaced_custom_object(
+                group="argoproj.io",
+                version="v1alpha1",
+                namespace=self.namespace,
+                plural="workflows",
+                name=self.workflow_name,
+            )
+        except Exception:
+            # Missing or unreadable: fall back to the workflow's own pods and ask again next time.
+            return pod_selector_for_workflow(None, self.workflow_name)
+        selector = pod_selector_for_workflow(workflow, self.workflow_name)
+        self._step_pod_selector = (selector, now + STEP_POD_SELECTOR_TTL_SECONDS)
+        return selector
 
     def resolve(self, capability_target_id: str) -> Tuple[LogSelection, ...]:
         if capability_target_id.startswith(WORKFLOW_STEP_TARGET_PREFIX):
             node_id = capability_target_id[len(WORKFLOW_STEP_TARGET_PREFIX):]
             if not node_id:
                 raise LogUnavailable("The workflow step log target is invalid.")
-            selector = (
-                f"workflows.argoproj.io/workflow={self.workflow_name}"
-            )
+            selector = self._workflow_step_selector()
             pods = tuple(
                 pod for pod in self._list_pods(selector)
                 if _pod_annotation(
