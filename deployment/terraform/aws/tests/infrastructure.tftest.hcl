@@ -141,6 +141,22 @@ run "helm_requires_an_image_version" {
   ]
 }
 
+# The chart requires aws.eksClusterName while CloudWatch metrics are enabled, which is the
+# chart's default, so a release without it fails to render.
+run "helm_passes_the_eks_cluster_name" {
+  command = plan
+
+  variables {
+    deploy_helm                 = true
+    migration_assistant_version = "3.4.2"
+  }
+
+  assert {
+    condition     = contains([for s in helm_release.migration_assistant[0].set : s.value if s.name == "aws.eksClusterName"], aws_eks_cluster.migration.name)
+    error_message = "The Helm release must pass the EKS cluster name as aws.eksClusterName."
+  }
+}
+
 run "default_new_vpc_is_not_isolated" {
   command = plan
 
