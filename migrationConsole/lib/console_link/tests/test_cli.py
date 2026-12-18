@@ -2503,3 +2503,60 @@ def test_backfill_reset_archive_failure_raises(runner, mocker):
     )
     assert result.exit_code == 1
     assert "archive blew up" in result.output
+
+
+SKIP_RECORD_CLI_ARGS = ['--config-file', str(VALID_SERVICES_YAML), 'kafka', 'skip-record',
+                        '--topic', 'traffic', '--partition', '1', '--expected-offset', '572755',
+                        'replayer-target']
+
+
+def test_cli_kafka_skip_record_passes_the_identified_record(runner, mocker):
+    model_mock = mocker.patch.object(StandardKafka, 'skip_consumer_group_record',
+                                     return_value=CommandResult(success=True, value='Skipped one record\n'))
+    result = runner.invoke(cli, SKIP_RECORD_CLI_ARGS + ['--acknowledge-risk'], catch_exceptions=True)
+
+    model_mock.assert_called_once_with(group_name='replayer-target', topic_name='traffic', partition=1,
+                                       expected_offset=572755)
+    assert result.exit_code == 0
+    assert 'Skipped one record' in result.output
+
+
+def test_cli_kafka_skip_record_exits_nonzero_when_refused(runner, mocker):
+    mocker.patch.object(StandardKafka, 'skip_consumer_group_record',
+                        return_value=CommandResult(success=False, value='Refused: group has 1 active member.\n'))
+    result = runner.invoke(cli, SKIP_RECORD_CLI_ARGS + ['--acknowledge-risk'], catch_exceptions=True)
+
+    assert result.exit_code == 1
+    assert 'Refused: group has 1 active member.' in result.output
+
+
+def test_cli_kafka_skip_record_asks_for_confirmation(runner, mocker):
+    model_mock = mocker.patch.object(StandardKafka, 'skip_consumer_group_record')
+    result = runner.invoke(cli, SKIP_RECORD_CLI_ARGS, input='n\n', catch_exceptions=True)
+
+    model_mock.assert_not_called()
+    assert 'part of an HTTP request' in result.output
+    assert 'Aborting command.' in result.output
+    assert result.exit_code == 0
+
+
+@pytest.mark.parametrize('missing', ['--topic', '--partition', '--expected-offset'])
+def test_cli_kafka_skip_record_requires_every_coordinate(runner, mocker, missing):
+    model_mock = mocker.patch.object(StandardKafka, 'skip_consumer_group_record')
+    args = list(SKIP_RECORD_CLI_ARGS)
+    index = args.index(missing)
+    del args[index:index + 2]
+    result = runner.invoke(cli, args + ['--acknowledge-risk'], catch_exceptions=True)
+
+    model_mock.assert_not_called()
+    assert result.exit_code == 2
+    assert missing in result.output
+
+
+def test_cli_kafka_skip_record_rejects_negative_offsets(runner, mocker):
+    model_mock = mocker.patch.object(StandardKafka, 'skip_consumer_group_record')
+    args = [a if a != '572755' else '-1' for a in SKIP_RECORD_CLI_ARGS]
+    result = runner.invoke(cli, args + ['--acknowledge-risk'], catch_exceptions=True)
+
+    model_mock.assert_not_called()
+    assert result.exit_code == 2

@@ -1,3 +1,4 @@
+import subprocess
 import pytest
 
 from console_link.models import kafka as kafka_module
@@ -585,3 +586,92 @@ def test_standard_kafka_reset_consumer_group_offsets_to_latest(mocker):
         mock,
         ['/root/kafka-tools/kafka/bin/kafka-consumer-groups.sh', '--bootstrap-server', 'abc',
          '--group', 'logging-group-x', '--topic', 't', '--reset-offsets', '--to-latest', '--execute'])
+
+
+SKIP_RECORD_ARGS = [
+    '--skipRecordConsumerGroup', 'replayer-target',
+    '--skipRecordTopic', 'traffic',
+    '--skipRecordPartition', '1',
+    '--skipRecordExpectedOffset', '572755',
+    '--kafkaBrokers', 'abc',
+    '--kafkaClientId', 'migration-console-skip-record',
+]
+
+
+def _skip_record(kafka):
+    return kafka.skip_consumer_group_record(
+        group_name='replayer-target', topic_name='traffic', partition=1, expected_offset=572755)
+
+
+def _completed(returncode, stdout='', stderr=''):
+    return subprocess.CompletedProcess(args=[], returncode=returncode, stdout=stdout, stderr=stderr)
+
+
+@pytest.fixture
+def kafka_utils(mocker):
+    mocker.patch.object(kafka_module, 'resolve_kafka_utils', return_value='/root/kafkaUtils/bin/kafkaUtils')
+
+
+def test_standard_kafka_skip_record_runs_kafka_utils_without_property_file(mocker, kafka_utils):
+    run = mocker.patch('subprocess.run', return_value=_completed(0, stdout='Skipped one record\n'))
+    result = _skip_record(get_kafka({"broker_endpoints": "abc", "standard": None}))
+
+    assert result.success
+    assert result.value == 'Skipped one record\n'
+    assert run.call_args.args[0] == ['/root/kafkaUtils/bin/kafkaUtils'] + SKIP_RECORD_ARGS
+    assert run.call_args.kwargs["env"]["KAFKA_OPTS"].split()[-1] == kafka_module.DISABLE_JAVA_PERFDATA_OPT
+
+
+def test_msk_kafka_skip_record_passes_iam_auth_properties(mocker, kafka_utils):
+    run = mocker.patch('subprocess.run', return_value=_completed(0, stdout='ok\n'))
+    _skip_record(get_kafka({"broker_endpoints": "abc", "msk": None}))
+
+    assert run.call_args.args[0] == ['/root/kafkaUtils/bin/kafkaUtils'] + SKIP_RECORD_ARGS + [
+        '--kafkaPropertyFile', '/root/kafka-tools/aws/msk-iam-auth.properties']
+
+
+def test_scram_kafka_skip_record_passes_scram_properties(mocker, kafka_utils):
+    kafka = ScramKafka({"broker_endpoints": "abc", "scram": {"username": "u", "password": "p"}})
+    run = mocker.patch('subprocess.run', return_value=_completed(0, stdout='ok\n'))
+    _skip_record(kafka)
+
+    assert run.call_args.args[0] == ['/root/kafkaUtils/bin/kafkaUtils'] + SKIP_RECORD_ARGS + [
+        '--kafkaPropertyFile', kafka._props_file]
+
+
+def test_skip_record_refusal_reports_the_reason(mocker, kafka_utils):
+    mocker.patch('subprocess.run', return_value=_completed(
+        3, stdout="Refused: Consumer group 'replayer-target' has 1 active member.\n"))
+    result = _skip_record(get_kafka({"broker_endpoints": "abc", "standard": None}))
+
+    assert not result.success
+    assert result.value == "Refused: Consumer group 'replayer-target' has 1 active member.\n"
+
+
+def test_skip_record_failure_without_stdout_reports_stderr(mocker, kafka_utils):
+    mocker.patch('subprocess.run', return_value=_completed(1, stderr='TimeoutException: brokers unreachable\n'))
+    result = _skip_record(get_kafka({"broker_endpoints": "abc", "standard": None}))
+
+    assert not result.success
+    assert result.value == 'TimeoutException: brokers unreachable\n'
+
+
+def test_skip_record_reports_missing_kafka_utils(mocker):
+    mocker.patch.object(kafka_module, 'resolve_kafka_utils', side_effect=FileNotFoundError('kafkaUtils not found'))
+    run = mocker.patch('subprocess.run')
+    result = _skip_record(get_kafka({"broker_endpoints": "abc", "standard": None}))
+
+    assert not result.success
+    assert 'kafkaUtils not found' in result.value
+    run.assert_not_called()
+
+
+def test_msk_skip_record_reports_missing_auth_config(mocker, kafka_utils):
+    mocker.patch.object(kafka_module, 'resolve_msk_auth_config',
+                        side_effect=FileNotFoundError('Could not find msk-iam-auth.properties'))
+    run = mocker.patch('subprocess.run')
+    result = _skip_record(get_kafka({"broker_endpoints": "abc", "msk": None}))
+
+    assert not result.success
+    assert 'msk-iam-auth.properties' in result.value
+    run.assert_not_called()
