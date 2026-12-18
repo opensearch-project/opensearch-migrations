@@ -493,7 +493,10 @@ class Cluster:
         # e.g. username:admin,password:admin.
         display_command = command.replace(f"basic_auth_password:{password_to_censor}", "basic_auth_password:********")
         logger.info(f"Executing command: {display_command}")
-        subprocess.run(command, shell=True)
+        result = subprocess.run(command, shell=True)
+        if result.returncode != 0:
+            # Do not expose the command's credentials through a CalledProcessError.
+            raise RuntimeError(f"OpenSearch Benchmark workload '{workload}' failed with exit code {result.returncode}.")
 
     def scroll_hit_pages(self, index_name: str, search: dict) -> Generator[list, None, None]:
         """Yield pages from the same search snapshot and release the latest scroll ID on exit."""

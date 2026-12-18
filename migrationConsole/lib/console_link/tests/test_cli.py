@@ -620,6 +620,20 @@ def test_cli_cluster_run_test_benchmarks(runner, mocker):
     assert result.exit_code == 0
 
 
+def test_cli_cluster_run_test_benchmarks_fails_on_benchmark_error(runner, mocker):
+    run_mock = mocker.patch("subprocess.run", autospec=True, return_value=CompletedProcess(args=[], returncode=1))
+
+    result = runner.invoke(cli, ['--config-file', str(VALID_SERVICES_YAML), 'clusters', 'run-test-benchmarks',
+                                 '--cluster', 'source'],
+                           catch_exceptions=True)
+
+    assert result.exit_code != 0
+    assert isinstance(result.exception, RuntimeError)
+    assert "geonames" in str(result.exception)
+    assert "exit code 1" in str(result.exception)
+    run_mock.assert_called_once()
+
+
 def test_cli_cluster_run_test_benchmarks_without_source_raises_error(runner, mocker, target_cluster_only_yaml_path):
     middleware_mock = mocker.spy(middleware.clusters, 'run_test_benchmarks')
     model_mock = mocker.patch.object(Cluster, 'execute_benchmark_workload')
