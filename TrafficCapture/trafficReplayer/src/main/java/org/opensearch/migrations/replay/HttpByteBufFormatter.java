@@ -175,6 +175,7 @@ public class HttpByteBufFormatter {
         CompositeByteBuf aggregatedContents;
         private int bytesLeftToRead;
         private int bytesDropped;
+        private boolean contentsPassedOn;
 
         public TruncatingAggregator(int payloadSize) {
             bytesLeftToRead = payloadSize;
@@ -219,7 +220,16 @@ public class HttpByteBufFormatter {
                         aggregatedContents,
                         message.headers(),
                         ((LastHttpContent) msg).trailingHeaders());
+                contentsPassedOn = true;
                 super.channelRead(ctx, finalMsg);
+            }
+        }
+
+        // A message that never completes, such as one shorter than its Content-Length, isn't passed on.
+        @Override
+        public void handlerRemoved(ChannelHandlerContext ctx) {
+            if (!contentsPassedOn) {
+                aggregatedContents.release();
             }
         }
     }

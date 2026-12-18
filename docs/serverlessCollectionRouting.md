@@ -103,11 +103,13 @@ yourself.
 
 ## Document IDs
 
-Vector search collections require the service to generate document IDs, while search collections keep the IDs from
-the source. One migration can route indices to both, so the decision is made per collection. With the default
-`serverGeneratedIds` setting of `AUTO`, each backfill work item checks the type of its collection before writing and
-drops source document IDs only if that collection needs it. `ALWAYS` and `NEVER` apply to every collection, so
-`ALWAYS` drops source IDs from search collections too, and `NEVER` can fail on vector search collections.
+Vector search and time series collections require the service to generate document IDs, while search collections keep
+the IDs from the source. One migration can route indices to both search and vector search collections, so the decision
+is made per collection. With the default `serverGeneratedIds` setting of `AUTO`, each backfill work item checks the
+type of its collection before writing and drops source document IDs only if that collection needs it. `ALWAYS` and
+`NEVER` apply to every collection, so `ALWAYS` drops source IDs from search collections too, and `NEVER` can fail on
+vector search and time series collections. Traffic replay has no per-collection check, so don't set the replayer's
+`preserveSourceGeneratedIds` option when replaying to vector search or time series collections.
 
 ## Running the tools directly
 

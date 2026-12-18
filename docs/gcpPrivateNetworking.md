@@ -125,16 +125,16 @@ that subnet and cannot set the flag — enable Private Google Access on it yours
 gcloud compute networks subnets update YOUR_SUBNET --region REGION --enable-private-ip-google-access
 ```
 
-> **Source-cluster prerequisite — the `repository-gcs` plugin (Elasticsearch < 8.0).**
+> **Source-cluster prerequisite: the `repository-gcs` plugin.**
 > The backfill snapshots the **source** cluster to Cloud Storage, which requires the
-> source to support GCS snapshot repositories. Elasticsearch **8.0+** and OpenSearch
-> bundle GCS support; **Elasticsearch 7.x does not** — it needs the `repository-gcs`
-> plugin installed on every source node, or snapshot-repository registration fails with
+> source to support GCS snapshot repositories. Elasticsearch **8.0+** includes it;
+> **Elasticsearch 7.x and earlier, and OpenSearch,** need the `repository-gcs` plugin
+> installed on every source node, or snapshot-repository registration fails with
 > `repository type [gcs] does not exist`. Install it on the source before migrating,
 > e.g.:
 >
 > ```bash
-> bin/elasticsearch-plugin install --batch repository-gcs   # each ES 7.x node, then restart
+> bin/elasticsearch-plugin install --batch repository-gcs   # or bin/opensearch-plugin; each node, then restart
 > ```
 >
 > This is a property of the source cluster and independent of the private-networking

@@ -176,7 +176,8 @@ For this demand calculation, a **retry-ready request** is a reconstituted reques
 Replay intake requests records for a partition while fewer than `N` retry-ready requests from that
 partition remain. Reconstituting a request does not make it retry-ready while its retry input is
 unresolved. The request may nevertheless begin target replay; this count controls Kafka input
-demand, not target admission.
+demand, not target admission. The exception is a request whose preparer requires its source
+response, as with source-generated ID preservation: its preparation waits for that input.
 
 This makes Kafka lookahead adaptive to the captured responses that actually arrive. A request whose
 complete source response is reconstructed quickly may become retry-ready far earlier than the
@@ -1053,7 +1054,8 @@ R - B >= W
 closes the retry window before replay intake applies that record's payload. Replay intake sends the
 request an immutable result stating that no source response is available for retry policy. A
 captured close or broker-time connection expiration may produce the same result earlier. Partial
-source-response bytes are never passed to retry policy.
+source-response bytes are never passed to retry policy. A request preparer that requires the source
+response receives the same frozen input.
 
 This is intentionally a record-granular boundary. A complete source response encoded later in the
 same `TrafficStream` as the request-completing observation is applied before any higher-offset

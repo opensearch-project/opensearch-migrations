@@ -806,6 +806,7 @@ load. Field definitions are in `orchestrationSpecs/packages/schemas/src/userSche
 | `targetRetryBudgetRatio` / `targetRetryBudgetFloorPerSecond` | 0.2 / 50 | Retry budget, so a sick target isn't overwhelmed. |
 | `targetConnectionInitialRate` | 200 | Initial new-connection rate for the adaptive limiter. 0 disables it. |
 | `tupleOutput` | omitted | Persist replay result tuples with `type: s3`, or select `type: disabled` to use the tuple logger. See [Replay Tuple Output](../../../../../docs/tupleOutput.md). |
+| `preserveSourceGeneratedIds` | off | Replay writes that let Elasticsearch generate the document ID with the ID it generated, so later updates and deletes by ID work on the target. IDs can't be recovered when the client filters `_id` out of bulk responses, as the Beats and Logstash Elasticsearch outputs do by default. See [Source-generated IDs](../../../../../docs/captureAndReplay/observabilityOperations.md#source-generated-ids). |
 
 Removed: `lookaheadTimeSeconds`, `observedPacketConnectionTimeout` and `quiescentPeriodMs` are now
 rejected.

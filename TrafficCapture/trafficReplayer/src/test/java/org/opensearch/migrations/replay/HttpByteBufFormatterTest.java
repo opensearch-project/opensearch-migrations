@@ -1,6 +1,7 @@
 package org.opensearch.migrations.replay;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -167,6 +168,18 @@ public class HttpByteBufFormatterTest {
             cappedMsg.release();
             fullMsg.release();
         }
+    }
+
+    @Test
+    @WrapWithNettyLeakDetection(repetitions = 200)
+    void requestWhoseBodyIsShorterThanItsContentLengthIsNotParsedAndReleasesItsContents() {
+        var captured = new HttpMessageAndTimestamp.Request(Instant.EPOCH);
+        captured.add("POST /_bulk HTTP/1.1\r\nContent-Length: 100\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+        captured.add("{\"index\":{}}\n".getBytes(StandardCharsets.US_ASCII));
+
+        var request = HttpByteBufFormatter.parseHttpRequestFromBufs(Stream.of(captured.asByteBuf()), 1024);
+
+        Assertions.assertNull(request);
     }
 
     @ParameterizedTest

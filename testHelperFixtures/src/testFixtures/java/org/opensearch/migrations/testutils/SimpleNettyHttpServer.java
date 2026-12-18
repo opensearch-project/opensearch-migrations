@@ -5,6 +5,7 @@ import javax.net.ssl.SSLEngine;
 
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -191,6 +192,11 @@ public class SimpleNettyHttpServer implements AutoCloseable {
 
         @Override
         public List<Map.Entry<String, String>> getHeaders() { return request.headers().entries(); }
+
+        /** The request body as UTF-8, for tests that check what the server received. */
+        public String getBodyAsString() {
+            return request.content().toString(StandardCharsets.UTF_8);
+        }
     }
 
     HttpHeaders convertHeaders(Map<String, String> headers) {

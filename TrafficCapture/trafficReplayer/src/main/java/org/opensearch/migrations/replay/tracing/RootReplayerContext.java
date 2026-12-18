@@ -53,6 +53,7 @@ public class RootReplayerContext extends RootOtelContext implements IRootReplaye
     public final KafkaConsumerContexts.RebalanceCallbackScopeContext.MetricInstruments
         rebalanceCallbackInstruments;
     public final ReplayIntakeMetrics replayIntakeMetrics;
+    public final SourceGeneratedIdMetrics sourceGeneratedIdMetrics;
     public final TargetAttemptPermitMetrics targetAttemptPermitMetrics;
     public final TargetExecutionMetrics targetExecutionMetrics;
     public final TupleDurabilityMetrics tupleDurabilityMetrics;
@@ -98,6 +99,7 @@ public class RootReplayerContext extends RootOtelContext implements IRootReplaye
         rebalanceCallbackInstruments =
             KafkaConsumerContexts.RebalanceCallbackScopeContext.makeMetrics(meter);
         replayIntakeMetrics = new ReplayIntakeMetrics(meter);
+        sourceGeneratedIdMetrics = new SourceGeneratedIdMetrics(meter);
         targetAttemptPermitMetrics = new TargetAttemptPermitMetrics(meter);
         targetExecutionMetrics = new TargetExecutionMetrics(meter);
         tupleDurabilityMetrics = new TupleDurabilityMetrics(meter);
