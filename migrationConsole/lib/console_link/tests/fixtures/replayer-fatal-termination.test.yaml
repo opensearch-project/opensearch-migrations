@@ -1,0 +1,91 @@
+rule_files: [rules.yaml]
+evaluation_interval: 30s
+# kube-state-metrics is scraped every 30s. Each restarting container restarts at 5m (sample index 10);
+# kube-state-metrics only exports the last-terminated exit code after the first termination.
+tests:
+  - name: no restart
+    interval: 30s
+    input_series:
+      - series: 'kube_pod_container_status_restarts_total{job="kube-state-metrics",namespace="ma",pod="steady",container="replayer"}'
+        values: '0x50'
+    alert_rule_test:
+      - {alertname: MigrationAssistantReplayerContainerRestarted, eval_time: 6m}
+      - {alertname: MigrationAssistantReplayerFatalEventLoopTermination, eval_time: 6m}
+
+  - name: restart with exit code 137
+    interval: 30s
+    input_series:
+      - series: 'kube_pod_container_status_restarts_total{job="kube-state-metrics",namespace="ma",pod="oom",container="replayer"}'
+        values: '0x9 1x40'
+      - series: 'kube_pod_container_status_last_terminated_exitcode{job="kube-state-metrics",namespace="ma",pod="oom",container="replayer"}'
+        values: '_x10 137x40'
+    alert_rule_test:
+      - alertname: MigrationAssistantReplayerContainerRestarted
+        eval_time: 6m
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: ma, pod: oom, container: replayer}
+            exp_annotations:
+              summary: Traffic Replayer container restarted
+              description: >-
+                Replayer container replayer in pod ma/oom restarted within the last 15 minutes.
+                Run kubectl describe pod to see the last termination reason and exit code.
+      - {alertname: MigrationAssistantReplayerFatalEventLoopTermination, eval_time: 6m}
+      # The restart stays inside the 15-minute window, then the alert resolves.
+      - alertname: MigrationAssistantReplayerContainerRestarted
+        eval_time: 19m
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: ma, pod: oom, container: replayer}
+            exp_annotations:
+              summary: Traffic Replayer container restarted
+              description: >-
+                Replayer container replayer in pod ma/oom restarted within the last 15 minutes.
+                Run kubectl describe pod to see the last termination reason and exit code.
+      - {alertname: MigrationAssistantReplayerContainerRestarted, eval_time: 21m}
+
+  - name: restart with exit code 80
+    interval: 30s
+    input_series:
+      - series: 'kube_pod_container_status_restarts_total{job="kube-state-metrics",namespace="ma",pod="fatal",container="replayer"}'
+        values: '0x9 1x40'
+      - series: 'kube_pod_container_status_last_terminated_exitcode{job="kube-state-metrics",namespace="ma",pod="fatal",container="replayer"}'
+        values: '_x10 80x40'
+    alert_rule_test:
+      - alertname: MigrationAssistantReplayerContainerRestarted
+        eval_time: 6m
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: ma, pod: fatal, container: replayer}
+            exp_annotations:
+              summary: Traffic Replayer container restarted
+              description: >-
+                Replayer container replayer in pod ma/fatal restarted within the last 15 minutes.
+                Run kubectl describe pod to see the last termination reason and exit code.
+      - alertname: MigrationAssistantReplayerFatalEventLoopTermination
+        eval_time: 6m
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: ma, pod: fatal, container: replayer}
+            exp_annotations:
+              summary: Traffic Replayer halted after a fatal event-loop failure (exit code 80)
+              description: >-
+                Replayer container replayer in pod ma/fatal last terminated with exit code 80 and
+                restarted within the last 15 minutes. Kafka redelivers records whose offsets were not committed.
+                Search the previous container's logs for event=replayer_fatal_failure.
+      - {alertname: MigrationAssistantReplayerFatalEventLoopTermination, eval_time: 21m}
+
+  - name: other containers, other namespaces, and an exit code 80 from before the window
+    interval: 30s
+    input_series:
+      - series: 'kube_pod_container_status_restarts_total{job="kube-state-metrics",namespace="ma",pod="proxy",container="proxy"}'
+        values: '0x9 1x40'
+      - series: 'kube_pod_container_status_last_terminated_exitcode{job="kube-state-metrics",namespace="ma",pod="proxy",container="proxy"}'
+        values: '_x10 80x40'
+      - series: 'kube_pod_container_status_restarts_total{job="kube-state-metrics",namespace="other",pod="fatal",container="replayer"}'
+        values: '0x9 1x40'
+      - series: 'kube_pod_container_status_last_terminated_exitcode{job="kube-state-metrics",namespace="other",pod="fatal",container="replayer"}'
+        values: '_x10 80x40'
+      - series: 'kube_pod_container_status_restarts_total{job="kube-state-metrics",namespace="ma",pod="old-fatal",container="replayer"}'
+        values: '1x50'
+      - series: 'kube_pod_container_status_last_terminated_exitcode{job="kube-state-metrics",namespace="ma",pod="old-fatal",container="replayer"}'
+        values: '80x50'
+    alert_rule_test:
+      - {alertname: MigrationAssistantReplayerContainerRestarted, eval_time: 6m}
+      - {alertname: MigrationAssistantReplayerFatalEventLoopTermination, eval_time: 6m}
