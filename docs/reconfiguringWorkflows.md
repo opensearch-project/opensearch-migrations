@@ -150,8 +150,9 @@ selects the command:
 | `change` | denial does **not** contain "Impossible" — a **Gated** field changed | Approve to let the workflow annotate the resource and retry the apply | `workflow approve change <resource>` |
 | `retry` | denial contains "Impossible" — an **Impossible** field changed | Reset the resource and submit a replacement workflow. The current workflow cannot recreate initializer-owned resources. | `workflow reset <resource> --resubmit` |
 
-`workflow approve change --list` and `workflow approve retry --list` enumerate
-waiting runtime gates. Retry list output points to the reset-and-resubmit
+`workflow approve change --list` shows existing pending gates as `No change triggered`
+before the workflow reaches them. A gated change appears as waiting once `waitForFix` runs.
+`workflow approve retry --list` shows waiting retry gates and points to the reset-and-resubmit
 command; retry gates themselves cannot be safely approved. Approving a `change`
 gate drives the `patchApproval → resetGate → retryLoop` path above: the approval annotation
 (`migrations.opensearch.org/approved-during-run`) is written onto the resource, the gate is reset
@@ -259,6 +260,14 @@ successCondition: status.phase == Ready, status.checksumForReplayer == <expected
 This means a change to `podReplicas` (not in any `checksumFor`) changes the self-checksum (triggering a re-deploy of the proxy) but does **not** change the downstream checksums — so the snapshot and replayer waiters are unaffected and don't re-run.
 
 ### CaptureProxy (`migrations.opensearch.org/CaptureProxy`)
+
+To inspect the options in a proxy Deployment, set `PROXY_DEPLOYMENT` to its name and decode
+the base64 JSON argument following `---INLINE-JSON` in the proxy container.
+
+```bash
+kubectl -n ma get deployment "$PROXY_DEPLOYMENT" -o json |
+  jq '.spec.template.spec.containers[] | select(.name == "proxy") | .args[1] | @base64d | fromjson'
+```
 
 Downstream dependencies that consume the proxy's checksum:
 - **Snapshot** — waits for the proxy to be Ready before creating a snapshot of the source cluster
