@@ -4,7 +4,11 @@ import {z} from "zod";
 import {ARGO_RFS_OPTIONS} from "../src/argoSchemas";
 import {FieldMeta, USER_RFS_OPTIONS} from "../src/userSchemas";
 
-/** docs/reconfiguringWorkflows.md lists every documentBackfillConfig field; keep it in step with the schema. */
+/**
+ * docs/reconfiguringWorkflows.md lists every documentBackfillConfig field; keep it in step with the schema.
+ * CI skips tests for pull requests that only edit Markdown, unless the file is in TESTED_DOCS in
+ * .github/workflows/detect-docs-only.yml. A new test that reads a Markdown file needs its file listed there.
+ */
 describe("reconfiguringWorkflows.md document backfill field table", () => {
     const doc = fs.readFileSync(path.join(__dirname, "../../../../docs/reconfiguringWorkflows.md"), "utf8");
     const section = doc.slice(doc.indexOf("**Document backfill (RFS) fields:**"));

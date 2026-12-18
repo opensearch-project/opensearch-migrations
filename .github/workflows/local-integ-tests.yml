@@ -19,7 +19,16 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Pull requests that only add or edit Markdown skip the integration tests.
+  changes:
+    uses: ./.github/workflows/detect-docs-only.yml
+    permissions:
+      contents: read
+      pull-requests: read
+
   k8s-local-test:
+    needs: changes
+    if: needs.changes.outputs.docs-only != 'true'
     name: ${{ matrix.name }}
     strategy:
       fail-fast: false
@@ -72,6 +81,8 @@ jobs:
       save-registry-cache: ${{ matrix.save-registry-cache == true }}
 
   docker-compose-e2e-test:
+    needs: changes
+    if: needs.changes.outputs.docs-only != 'true'
     # Ported from vars/dockerComposeE2ETest.groovy
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -133,6 +144,7 @@ jobs:
 
   all-local-integ-checks-pass:
     needs:
+      - changes
       - k8s-local-test
       - docker-compose-e2e-test
     if: always()
