@@ -4,6 +4,7 @@ import {
     DEFAULT_KAFKA_TOPIC_SPEC_OVERRIDES,
     ProjectedField,
     parseK8sQuantity,
+    repeatRoundLabelPattern,
 } from "@opensearch-migrations/schemas";
 import {createHash} from "crypto";
 import {isDeepStrictEqual} from "util";
@@ -493,7 +494,7 @@ function dataSnapshotParameters(item: SnapshotItemConfig): Record<string, unknow
         mode: snapshotConfig.mode ?? "create",
         solrExternalBackupName: item.solrExternalBackupName ?? "",
         ...withEmptyStringDefaults(snapshotConfig, CREATE_SNAPSHOT_EMPTY_STRING_DEFAULT_FIELDS),
-        dependsOn: (item.dependsOnProxySetups ?? []).map(dep => dep.name),
+        dependsOn: [...item.dependsOn],
     };
 }
 
@@ -526,10 +527,19 @@ function snapshotMigrationParameters(migration: SnapshotMigrationConfig): Record
             SNAPSHOT_MIGRATION_DOCUMENT_RESOURCE_OMITTED_FIELDS
         )
         : undefined;
+    const previous = migration.delta?.previousSnapshotNameResolution;
+    const previousDataSnapshotResourceName = previous && "dataSnapshotResourceName" in previous
+        ? previous.dataSnapshotResourceName : "";
+    const previousExternalSnapshotName = previous && "externalSnapshotName" in previous
+        ? previous.externalSnapshotName : "";
     return {
         ...prefixFields("metadataMigration", metadataMigrationConfig),
         ...prefixFields("documentBackfill", documentBackfillConfig),
-        dependsOn: dataSnapshotResourceName ? [dataSnapshotResourceName] : [],
+        dependsOn: [
+            ...(dataSnapshotResourceName ? [dataSnapshotResourceName] : []),
+            ...(previousDataSnapshotResourceName ? [previousDataSnapshotResourceName] : []),
+            ...(migration.previousMigrationResourceName ? [migration.previousMigrationResourceName] : []),
+        ],
         migrationLabel: migration.migrationLabel,
         ...connectionIdentityParameters(
             "source",
@@ -544,6 +554,13 @@ function snapshotMigrationParameters(migration: SnapshotMigrationConfig): Record
         snapshotSourceType: snapshotSourceType(snapshotNameResolution),
         dataSnapshotResourceName,
         externalSnapshotName,
+        // Only delta rounds carry a predecessor. Every migration still writes the three fields, empty
+        // when it has none, so the spec generated here equals the one the API server stores and the
+        // one the workflow re-applies. The CRD defaults them to "" for resources created before they
+        // existed.
+        previousDataSnapshotResourceName,
+        previousExternalSnapshotName,
+        previousMigrationResourceName: migration.previousMigrationResourceName ?? "",
         ...repoIdentityParameters("snapshot", repo),
     };
 }
@@ -731,7 +748,7 @@ function dataSnapshotParameterProvenance(
         return undefined;
     }
     const sourceName = snapshot.sourceConfig.label;
-    const snapshotName = item.label;
+    const snapshotName = authoredSnapshotLabel(options, sourceName, item.label);
     return provenanceFromMatchingSource(
         parameters,
         sourceRecordAt(
@@ -768,8 +785,8 @@ function userSnapshotMigrationItemFor(
         if (
             asString(migrationRecord.fromSource) !== migration.sourceLabel
             || asString(migrationRecord.toTarget) !== migration.targetConfig.label
-            || asString(migrationRecord.fromSnapshot) !== migration.label
             || asString(migrationRecord.slice) !== migration.migrationLabel
+            || !authoredSnapshotMatches(migrationRecord, migration.label)
         ) {
             continue;
         }
@@ -784,6 +801,47 @@ function userSnapshotMigrationItemFor(
     return undefined;
 }
 
+/** A repeat entry authors its rounds' snapshots, which are named <fromSnapshot>-<round>. */
+function repeatTemplateLabel(migrationRecord: Record<string, unknown>, snapshotLabel: string): string | undefined {
+    const template = asString(migrationRecord.fromSnapshot);
+    return template && isRecord(migrationRecord.repeat) && repeatRoundLabelPattern(template).test(snapshotLabel)
+        ? template
+        : undefined;
+}
+
+function authoredSnapshotMatches(migrationRecord: Record<string, unknown>, snapshotLabel: string): boolean {
+    return asString(migrationRecord.fromSnapshot) === snapshotLabel
+        || repeatTemplateLabel(migrationRecord, snapshotLabel) !== undefined;
+}
+
+/** Resolve a generated round snapshot label to the snapshot definition it was created from. */
+function authoredSnapshotLabel(
+    options: ResolvedMigrationResourcesOptions,
+    sourceName: string,
+    snapshotLabel: string,
+): string {
+    const migrations = Array.isArray(sourceConfigRoot(options).snapshotMigrationConfigs)
+        ? sourceConfigRoot(options).snapshotMigrationConfigs as unknown[]
+        : [];
+    for (const migration of migrations) {
+        const migrationRecord = asRecord(migration);
+        const template = asString(migrationRecord.fromSource) === sourceName
+            ? repeatTemplateLabel(migrationRecord, snapshotLabel)
+            : undefined;
+        if (template) {
+            return template;
+        }
+    }
+    return snapshotLabel;
+}
+
+const GENERATED_SNAPSHOT_MIGRATION_PARAMETERS = [
+    "dependsOn",
+    "previousDataSnapshotResourceName",
+    "previousExternalSnapshotName",
+    "previousMigrationResourceName",
+];
+
 function snapshotMigrationParameterProvenance(
     migration: SnapshotMigrationConfig,
     parameters: Record<string, unknown>,
@@ -794,7 +852,7 @@ function snapshotMigrationParameterProvenance(
     }
     const item = userSnapshotMigrationItemFor(options, migration);
     const result = buildParameterProvenance(parameters, parameterPath => {
-        if (samePath(parameterPath, ["dependsOn"])) {
+        if (GENERATED_SNAPSHOT_MIGRATION_PARAMETERS.some(name => samePath(parameterPath, [name]))) {
             return {presence: "generated"};
         }
         if (samePath(parameterPath, ["sourceLabel"])) {
@@ -1288,6 +1346,7 @@ function hasSnapshotMigrationResourceFor(
     resources: ResolvedMigrationResource[],
     migrationIndex: number,
     parameters: Record<string, unknown>,
+    migration: Record<string, unknown>,
 ): boolean {
     const migrationPath = ["snapshotMigrationConfigs", String(migrationIndex)];
     return resources.some(resource => {
@@ -1302,7 +1361,8 @@ function hasSnapshotMigrationResourceFor(
         return (
             resource.parameters.sourceLabel === parameters.fromSource &&
             resource.parameters.targetLabel === parameters.toTarget &&
-            resource.parameters.snapshotLabel === parameters.fromSnapshot
+            (resource.parameters.snapshotLabel === parameters.fromSnapshot ||
+                authoredSnapshotMatches(migration, String(resource.parameters.snapshotLabel)))
         );
     });
 }
@@ -1328,7 +1388,7 @@ function looseSnapshotMigrationPlaceholderResources(
             return;
         }
         const parameters = snapshotMigrationPlaceholderParameters(migration, migrationIndex);
-        if (hasSnapshotMigrationResourceFor([...existingResources, ...placeholders], migrationIndex, parameters)) {
+        if (hasSnapshotMigrationResourceFor([...existingResources, ...placeholders], migrationIndex, parameters, migration)) {
             return;
         }
 
@@ -1837,10 +1897,10 @@ export function dryRunResourcePolicy(
     // generated VAP also allows initial spec population while old phase is
     // Created; historical comparisons are made after that initial population.
     for (const field of collectProjectedFields().filter(field => field.resourceKind === pending.kind)) {
-            const previousHasValue = hasPath(previous.parameters, field.specPath);
-            const pendingHasValue = hasPath(pending.parameters, field.specPath);
-            const previousValue = getPath(previous.parameters, field.specPath);
-            const pendingValue = getPath(pending.parameters, field.specPath);
+            const previousHasValue = field.crdDefault !== undefined || hasPath(previous.parameters, field.specPath);
+            const pendingHasValue = field.crdDefault !== undefined || hasPath(pending.parameters, field.specPath);
+            const previousValue = getPath(previous.parameters, field.specPath) ?? field.crdDefault;
+            const pendingValue = getPath(pending.parameters, field.specPath) ?? field.crdDefault;
             if (previousHasValue === pendingHasValue && stableEqual(previousValue, pendingValue)) {
                 continue;
             }

@@ -643,7 +643,7 @@ def test_load_latest_submitted_resolved_config_filters_by_workflow(_list_resourc
 
 
 @patch("console_link.workflow.services.config_edit_service.load_k8s_config")
-@patch("console_link.workflow.services.config_edit_service.workflow_exists")
+@patch("console_link.workflow.commands.argo_utils.get_workflow")
 def test_submit_saved_config_validates_before_touching_workflow(_workflow_exists, _load_k8s):
     runner = MagicMock()
     runner.run_config_processor_node_script.return_value = json.dumps({
@@ -690,10 +690,10 @@ def test_submit_saved_config_validates_before_touching_workflow(_workflow_exists
     _workflow_exists.assert_not_called()
 
 
-@patch("console_link.workflow.services.config_edit_service.wait_until_workflow_deleted", return_value=True)
-@patch("console_link.workflow.services.config_edit_service.delete_workflow", return_value=True)
-@patch("console_link.workflow.services.config_edit_service.stop_workflow", return_value=True)
-@patch("console_link.workflow.services.config_edit_service.workflow_exists", return_value=True)
+@patch("console_link.workflow.commands.argo_utils.wait_until_workflow_deleted", return_value=True)
+@patch("console_link.workflow.commands.argo_utils.delete_workflow", return_value=True)
+@patch("console_link.workflow.commands.argo_utils.stop_workflow", return_value=True)
+@patch("console_link.workflow.commands.argo_utils.get_workflow", return_value={})
 @patch("console_link.workflow.services.config_edit_service.verify_configured_secrets_exist")
 @patch("console_link.workflow.services.config_edit_service.get_credentials_secret_store_for_namespace")
 @patch("console_link.workflow.services.config_edit_service.load_k8s_config")
@@ -742,12 +742,12 @@ def test_submit_saved_config_replaces_existing_workflow(
     runner.commit_prepared_workflow.assert_called_once_with(prepared)
     prepared.cleanup.assert_called_once()
     _stop_workflow.assert_called_once_with("test", "migration")
-    _delete_workflow.assert_called_once_with("test", "migration")
+    _delete_workflow.assert_called_once_with("test", "migration", foreground=False)
 
 
 @patch(
-    "console_link.workflow.services.config_edit_service.workflow_exists",
-    return_value=False,
+    "console_link.workflow.commands.argo_utils.get_workflow",
+    return_value=None,
 )
 @patch(
     "console_link.workflow.services.config_edit_service."
@@ -799,7 +799,7 @@ def test_submit_raw_config_uses_captured_yaml_instead_of_reloading_store(
     prepared.cleanup.assert_called_once()
 
 
-@patch("console_link.workflow.services.config_edit_service.workflow_exists")
+@patch("console_link.workflow.commands.argo_utils.get_workflow")
 @patch("console_link.workflow.services.config_edit_service.verify_configured_secrets_exist")
 def test_submit_preflight_blocks_before_workflow_is_touched(
     _verify_secrets,
@@ -840,20 +840,20 @@ def test_submit_preflight_blocks_before_workflow_is_touched(
 
 
 @patch(
-    "console_link.workflow.services.config_edit_service.wait_until_workflow_deleted",
+    "console_link.workflow.commands.argo_utils.wait_until_workflow_deleted",
     return_value=True,
 )
 @patch(
-    "console_link.workflow.services.config_edit_service.delete_workflow",
+    "console_link.workflow.commands.argo_utils.delete_workflow",
     return_value=True,
 )
 @patch(
-    "console_link.workflow.services.config_edit_service.stop_workflow",
+    "console_link.workflow.commands.argo_utils.stop_workflow",
     return_value=True,
 )
 @patch(
-    "console_link.workflow.services.config_edit_service.workflow_exists",
-    return_value=True,
+    "console_link.workflow.commands.argo_utils.get_workflow",
+    return_value={},
 )
 @patch("console_link.workflow.services.config_edit_service.verify_configured_secrets_exist")
 def test_submit_continues_with_nonblocking_preflight_warnings(

@@ -82,6 +82,23 @@ export class MigrationInitializer {
     }
 
     /**
+     * Bootstrap one lazily materialized backfill round without resetting gates or copying the migration
+     * history. userConfig is the saved original user configuration; it keeps concurrency keys and
+     * parameter provenance consistent with the initial submission.
+     */
+    async generateBackfillRoundOutputFiles(
+        workflows: WorkflowConfig, outputDir: string, workflowName: string, runNumber: number, userConfig: unknown,
+    ): Promise<void> {
+        const bundle = this.generateMigrationBundleFromWorkflowConfig(
+            workflows, userConfig, workflowName, {runNumber},
+        );
+        bundle.customMigrationResources.items = bundle.customMigrationResources.items.filter(
+            (item: any) => item.kind !== "MigrationRun",
+        );
+        await this.writeBundleToFiles(bundle, outputDir, true);
+    }
+
+    /**
      * Generate all migration artifacts from user config
      */
     async generateMigrationBundle(userConfig: any, workflowName: string | undefined, migrationRunOptions: MigrationRunOptions) {
@@ -99,7 +116,7 @@ export class MigrationInitializer {
         if (migrationRunOptions?.runNumber === undefined) {
             throw new Error("Migration run number is required when generating migration resources.");
         }
-        const concurrencyConfigMaps = this.generateConcurrencyConfigMaps(userConfig);
+        const concurrencyConfigMaps = this.generateConcurrencyConfigMaps(userConfig, workflows);
         const resolvedMigrationResources = buildResolvedMigrationResources(workflows, workflowName, {
             includeParameterProvenance: true,
             sourceConfig: userConfig,
@@ -124,7 +141,7 @@ export class MigrationInitializer {
     /**
      * Write bundle to output files
      */
-    private async writeBundleToFiles(bundle: any, outputDir: string): Promise<void> {
+    private async writeBundleToFiles(bundle: any, outputDir: string, preserveExisting = false): Promise<void> {
         await fs.mkdir(outputDir, { recursive: true });
 
         // 1. Write workflow configuration
@@ -177,7 +194,7 @@ export class MigrationInitializer {
         }
 
         // Write the handler script
-        const handlerScript = this.generateHandleK8sResourcesScript(entries, allItems);
+        const handlerScript = this.generateHandleK8sResourcesScript(entries, allItems, preserveExisting);
         await fs.writeFile(path.join(outputDir, 'handleK8sResources.sh'), handlerScript, { mode: 0o755 });
 
         // 3. Write workflow config enrichment script for server-assigned CR UIDs
@@ -266,7 +283,8 @@ export class MigrationInitializer {
 
     private generateHandleK8sResourcesScript(
         entries: { file: string; kind: string; name: string; category: string; hasStatus: boolean }[],
-        allItems: any[]
+        allItems: any[],
+        preserveExisting = false,
     ): string {
         const lines: string[] = [
             '#!/bin/sh',
@@ -287,7 +305,7 @@ export class MigrationInitializer {
 
         // Approval gate label cleanup (delete by label before individual creates)
         const gateEntries = entries.filter(e => e.category === 'approvalgate');
-        if (gateEntries.length > 0) {
+        if (gateEntries.length > 0 && !preserveExisting) {
             const firstGate = allItems.find((item: any) => item.kind === 'ApprovalGate');
             const labelKey = MigrationInitializer.APPROVAL_GATE_LABEL_KEY;
             const labelValue = firstGate?.metadata?.labels?.[labelKey];
@@ -316,7 +334,7 @@ export class MigrationInitializer {
 
             const errFile = `/tmp/k8s-handler-${entry.kind}-${entry.name}.$$`;
 
-            if (entry.category === 'approvalgate') {
+            if (entry.category === 'approvalgate' && !preserveExisting) {
                 lines.push(`# ApprovalGate: ${entry.name}`);
                 lines.push('(');
                 lines.push(`  run_kubectl create -f "$RESOURCES_DIR/${entry.file}"`);
@@ -325,7 +343,7 @@ export class MigrationInitializer {
                 lines.push(') &');
                 lines.push('pids="$pids $!"');
 
-            } else if (entry.category === 'rootcr') {
+            } else if (entry.category === 'rootcr' || entry.category === 'approvalgate') {
                 lines.push(`# Root CR: ${entry.kind} ${entry.name}`);
                 lines.push('(');
                 lines.push(`  err_file="${errFile}"`);
@@ -333,6 +351,11 @@ export class MigrationInitializer {
                 if (statusPatchCmd) lines.push(`    ${statusPatchCmd}`);
                 lines.push(`    echo "RESULT ${entry.kind} ${entry.name} CREATED"`);
                 lines.push(`  elif grep -q 'AlreadyExists' "$err_file"; then`);
+                if (preserveExisting && statusItem?.kind === 'ApprovalGate') {
+                    // Resubmission may rename the root workflow; keep its existing gate discoverable without resetting approval.
+                    const patch = JSON.stringify({metadata: {labels: statusItem.metadata.labels}}).replace(/'/g, "'\\''");
+                    lines.push(`    run_kubectl patch approvalgates.${MigrationInitializer.CRD_GROUP}/${entry.name} --type=merge -p '${patch}'`);
+                }
                 lines.push(`    echo "RESULT ${entry.kind} ${entry.name} ALREADY_EXISTS - reusing existing resource"`);
                 lines.push(`  else`);
                 lines.push(`    cat "$err_file" >&2`);
@@ -347,7 +370,9 @@ export class MigrationInitializer {
             } else if (entry.category === 'configmap') {
                 lines.push(`# ConfigMap: ${entry.name}`);
                 lines.push('(');
-                lines.push(`  run_kubectl apply -f "$RESOURCES_DIR/${entry.file}"`);
+                lines.push(preserveExisting
+                    ? `  run_kubectl patch configmap ${entry.name} --type=merge --patch-file "$RESOURCES_DIR/${entry.file}"`
+                    : `  run_kubectl apply -f "$RESOURCES_DIR/${entry.file}"`);
                 lines.push(`  echo "RESULT ${entry.kind} ${entry.name} APPLIED"`);
                 lines.push(') &');
                 lines.push('pids="$pids $!"');
@@ -374,8 +399,13 @@ export class MigrationInitializer {
         return `run_kubectl patch ${plural}/${item.metadata.name} --subresource=status --type=merge -p '${patch}'`;
     }
 
-    private generateConcurrencyConfigMaps(userConfig: any) {
-        const semaphoreKeys = this.generateSemaphoreKeys(userConfig);
+    private generateConcurrencyConfigMaps(userConfig: any, workflows?: WorkflowConfig) {
+        // Keep explicit snapshot/backup keys and include keys produced by repeat-policy expansion.
+        const semaphoreKeys = [...new Set([
+            ...this.generateSemaphoreKeys(userConfig),
+            ...(workflows?.snapshots ?? []).flatMap(snapshot =>
+                snapshot.createSnapshotConfig.map(config => config.semaphoreKey)),
+        ])];
         const semaphoreData: Record<string, string> = {};
         
         // Add each semaphore key with count=1
@@ -802,7 +832,8 @@ export class MigrationInitializer {
                 migration.migrationLabel,
             ];
             const resourcePath = this.makeCrdName(...approvalNameParts);
-            // Step approval gates: ordered by workflow execution sequence (all inside migrateFromSnapshot)
+            // Step approval gates, in workflow execution order: the metadata gates inside
+            // migrateFromSnapshot, then the backfill gate in runSingleSnapshotMigration.
             items.push(this.makeApprovalGateResource(
                 ['evaluatemetadata', resourcePath],
                 migLabels,

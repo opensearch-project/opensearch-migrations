@@ -12,13 +12,13 @@ from pathlib import Path
 
 from console_link.workflow.models.utils import load_k8s_config
 from console_link.workflow.commands.autocomplete_workflows import DEFAULT_WORKFLOW_NAME
-from console_link.workflow.commands.argo_utils import DEFAULT_ARGO_SERVER_URL
+from console_link.workflow.commands.argo_utils import DEFAULT_ARGO_SERVER_URL, workflow_pod_selector
+from console_link.workflow.child_workflows import include_child_workflows, workflow_nodes
 
 logger = logging.getLogger(__name__)
 
 _LABEL_CACHE_TTL = 120
 COMPONENT_LABEL = 'migrations.opensearch.org/component'
-WORKFLOW_LABEL = 'workflows.argoproj.io/workflow'
 _FILTER_OPTION_LABELS = {
     'source': 'source',
     'target': 'target',
@@ -56,8 +56,8 @@ def _fetch_workflow_labels(workflow_name: str, namespace: str, argo_server: str,
     if response.status_code != 200:
         return {}, []
 
-    data = response.json()
-    nodes = data.get('status', {}).get('nodes', {})
+    data = include_child_workflows(response.json(), argo_server, namespace, headers, insecure)
+    nodes = workflow_nodes(data)
 
     label_map = {}
     combos = set()
@@ -134,7 +134,7 @@ def fetch_component_values(namespace: str, workflow_name) -> set:
     load_k8s_config()
     selector = COMPONENT_LABEL
     if workflow_name:
-        selector += f",{WORKFLOW_LABEL}={workflow_name}"
+        selector += f",{workflow_pod_selector(namespace, workflow_name)}"
     pods = client.CoreV1Api().list_namespaced_pod(namespace, label_selector=selector)
     return {pod.metadata.labels[COMPONENT_LABEL] for pod in pods.items}
 

@@ -3,6 +3,7 @@ import logging
 
 from click.shell_completion import CompletionItem
 from kubernetes import client
+from ..child_workflows import PARENT_WORKFLOW_LABEL
 from ..models.utils import load_k8s_config
 
 logger = logging.getLogger(__name__)
@@ -29,6 +30,8 @@ def get_workflow_completions(ctx, _, incomplete):
             CompletionItem(wf['metadata']['name'])
             for wf in workflows.get('items', [])
             if wf['metadata']['name'].startswith(incomplete)
+            # Snapshot rounds are children of the workflow a user names, never a workflow to name themselves.
+            and PARENT_WORKFLOW_LABEL not in (wf['metadata'].get('labels') or {})
         ]
     except Exception:
         pass

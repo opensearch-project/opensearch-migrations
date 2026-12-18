@@ -22,6 +22,7 @@ import {
     TRANSFORM_PIPELINE,
     TRANSFORM_CONTEXT_VALUE,
     DEPLOYMENT_DEFAULTS_CONFIG,
+    repeatRoundLabelPattern,
     FAILED_DOCUMENT_STREAM_CONFIG,
     parseK8sQuantity,
 } from '@opensearch-migrations/schemas';
@@ -34,6 +35,8 @@ import { generateSemaphoreKey, resolveSerializeSnapshotCreation } from './semaph
 import { crdName } from './crdNaming';
 import {validateInputAgainstUnifiedSchema} from "./unifiedSchemaValidator";
 import {FileSourceRegistry} from "./fileSourceUtils";
+import {planSnapshotSequences} from "./snapshotSequencePlanner";
+import {expandBackfillPolicies, ExpandedUserConfig} from "./expandBackfillPolicies";
 import {
     KAFKA_VERSION,
     kafkaClusterNameForReference,
@@ -89,7 +92,30 @@ export type NormalizedUserConfig = Omit<InputConfig, "sourceClusters" | "traffic
     };
 };
 
+/** A validated config with repeat entries expanded, plus the original input every round revalidates. */
+export type ValidatedUserConfig = ExpandedUserConfig & {backfillMaterializationConfig?: string};
+
 export {KAFKA_VERSION} from "./kafkaConfigResolution";
+
+/** Keys of the unreleased pre-flat successive-backfill design, rejected instead of being split into slices. */
+const RETIRED_SNAPSHOT_MIGRATION_KEYS = ["backfill", "snapshotSequence"] as const;
+
+function rejectRetiredSnapshotMigrationKeys(data: unknown): void {
+    const migrations = (data as {snapshotMigrationConfigs?: unknown} | null)?.snapshotMigrationConfigs;
+    if (!Array.isArray(migrations)) {
+        return;
+    }
+    const elements = migrations.flatMap((migration, index) =>
+        migration && typeof migration === "object" && !Array.isArray(migration)
+            ? RETIRED_SNAPSHOT_MIGRATION_KEYS.filter(key => Object.hasOwn(migration, key)).map(key =>
+                new InputValidationElement(["snapshotMigrationConfigs", String(index), key],
+                    `Unrecognized key '${key}'. Successive backfills are configured with 'repeat' or ` +
+                    `'previousSnapshot' on individual snapshotMigrationConfigs entries.`))
+            : []);
+    if (elements.length > 0) {
+        throw new InputValidationError(elements);
+    }
+}
 
 async function rewriteLocalStackEndpointForRuntime(s3Endpoint: string): Promise<string> {
     // Determine protocol based on localstack vs localstacks
@@ -949,6 +975,55 @@ function applySolrCollectionAllowlist<T extends {indexAllowlist?: string[]} | un
     } as T;
 }
 
+type SnapshotMigrationEntry = NormalizedUserConfig["snapshotMigrationConfigs"][number];
+
+/**
+ * Return the migration entries with each successive-backfill sequence in chain order, at the position of its
+ * first listed member, and record each member's sequence name. Validation guarantees that a sequence owns
+ * its source and target, so the pair identifies it. Entries outside sequences keep their order.
+ */
+function orderSnapshotSequences(
+    userConfig: ValidatedUserConfig,
+    sequenceNames: Map<SnapshotMigrationEntry, string>,
+): SnapshotMigrationEntry[] {
+    const migrations = userConfig.snapshotMigrationConfigs;
+    const pairOf = (mc: SnapshotMigrationEntry) => JSON.stringify([mc.fromSource, mc.toTarget]);
+    const sequencePairs = new Set([
+        ...migrations.filter(mc => mc.previousSnapshot !== undefined).map(pairOf),
+        ...(userConfig.repeatSequences ?? []).map(sequence =>
+            JSON.stringify([sequence.fromSource, sequence.toTarget])),
+    ]);
+    if (sequencePairs.size === 0) {
+        return migrations;
+    }
+    const ordered: SnapshotMigrationEntry[] = [];
+    const emitted = new Set<string>();
+    for (const mc of migrations) {
+        const pair = pairOf(mc);
+        if (!sequencePairs.has(pair)) {
+            ordered.push(mc);
+            continue;
+        }
+        if (emitted.has(pair)) {
+            continue;
+        }
+        emitted.add(pair);
+        const members = migrations.filter(member => pairOf(member) === pair);
+        const name = crdName(mc.fromSource, mc.toTarget);
+        let current = members.find(member => member.previousSnapshot === undefined);
+        while (current && !sequenceNames.has(current)) {
+            sequenceNames.set(current, name);
+            ordered.push(current);
+            const predecessor: SnapshotMigrationEntry = current;
+            current = members.find(member => member.previousSnapshot === predecessor.fromSnapshot);
+        }
+        if (members.some(member => !sequenceNames.has(member))) {
+            throw new Error(`Snapshot sequence '${name}' is not a single chain of previousSnapshot links`);
+        }
+    }
+    return ordered;
+}
+
 export interface MigrationConfigTransformerOptions {
     resolveLocalStackDns?: boolean;
 }
@@ -964,7 +1039,29 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
         super(OVERALL_MIGRATION_CONFIG, ARGO_MIGRATION_CONFIG_PRE_ENRICH);
     }
 
-    validateInput(data: unknown): NormalizedUserConfig {
+    validateInput(data: unknown): ValidatedUserConfig {
+        return this.withFirstRound(this.validateUnexpandedInput(data), data);
+    }
+
+    /** Expand each repeat entry into its first round; a config without one is returned as is. */
+    private withFirstRound(userConfig: NormalizedUserConfig, data: unknown): ValidatedUserConfig {
+        const expanded = expandBackfillPolicies(userConfig);
+        if (expanded === userConfig) {
+            return userConfig;
+        }
+        // Retain the original input so every round applies the same validation, defaults, and
+        // normalization. Re-parsing normalized options can change checksum field order.
+        return {
+            ...expanded,
+            backfillMaterializationConfig: JSON.stringify({
+                userConfig: data, deploymentDefaults: this.deploymentDefaults,
+            }),
+        };
+    }
+
+    /** Validate and normalize without expanding repeat entries into their rounds. */
+    validateUnexpandedInput(data: unknown): NormalizedUserConfig {
+        rejectRetiredSnapshotMigrationKeys(data);
         // First pass: zod schema validation (including refinements)
         const parsed = super.validateInput(data);
         const validationNormalized = normalizeUserConfigForValidation(parsed);
@@ -979,7 +1076,7 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
         return normalizeUserConfig(parsed);
     }
 
-    async transform(input: NormalizedUserConfig): Promise<OutputConfig> {
+    async transform(input: ValidatedUserConfig): Promise<OutputConfig> {
         const processedInput = await this.preprocessInput(input);
         return await this.transformSync(processedInput);
     }
@@ -988,12 +1085,17 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
         userConfig: NormalizedUserConfig;
         workflowConfig: OutputConfig;
     }> {
-        const userConfig = await this.preprocessInput(this.validateInput(rawData));
-        const workflowConfig = this.validateOutput(await this.transformSync(userConfig));
+        const authored = this.validateUnexpandedInput(rawData);
+        const firstRound = this.withFirstRound(authored, rawData);
+        const submitted = await this.preprocessInput(firstRound);
+        const workflowConfig = this.validateOutput(await this.transformSync(submitted));
+        // The resource view lists what the user wrote, at the path they wrote it. A repeat entry's
+        // snapshot definition is shown there, not the first round generated from it.
+        const userConfig = firstRound === authored ? submitted : await this.preprocessInput(authored);
         return {userConfig, workflowConfig};
     }
 
-    private async preprocessInput(input: NormalizedUserConfig): Promise<NormalizedUserConfig> {
+    private async preprocessInput<T extends NormalizedUserConfig>(input: T): Promise<T> {
         const processedSourceClusters = {...input.sourceClusters};
 
         for (const [name, cluster] of Object.entries(input.sourceClusters)) {
@@ -1014,7 +1116,10 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
         return { ...input, sourceClusters: processedSourceClusters };
     }
 
-    private async transformSync(userConfig: NormalizedUserConfig): Promise<OutputConfig> {
+    private async transformSync(userConfig: ValidatedUserConfig): Promise<OutputConfig> {
+        if (userConfig.snapshotMigrationConfigs.some(migration => migration.repeat)) {
+            throw new Error("Repeated backfills must be validated from their original user configuration");
+        }
         const kafkaClusters = this.buildKafkaClusters(userConfig);
         const proxies = this.buildProxies(userConfig, userConfig.skipApprovals ?? false);
         const s3TrafficLoaders = this.buildS3TrafficLoaders(userConfig);
@@ -1160,7 +1265,8 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
                     targetConnectionIdentity,
                     snapshotConfigChecksum,
                     m.snapshotNameResolution,
-                    snapshotRepoIdentity
+                    snapshotRepoIdentity,
+                    ...(m.delta ? [m.delta] : [])
                 ),
                 checksumForReplayer: cs(targetConnectionIdentity, replayerMaterialPart),
                 workloadIdentityChecksum: cs(
@@ -1170,22 +1276,42 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
                     snapshotRepoIdentity,
                     snapshotConfigChecksum,
                     m.migrationLabel,
-                    workloadIdentityMaterialPart
+                    workloadIdentityMaterialPart,
+                    ...(m.delta ? [m.delta] : [])
                 ),
             };
         });
 
-        const replaysWithChecksums = trafficReplays.map(r => {
+        const repeatPolicies = new Map((userConfig.repeatSequences ?? []).map(sequence =>
+            [sequence.name, sequence.policy] as const));
+        const sequencePlan = planSnapshotSequences(snapshotsWithChecksums, migrationsWithChecksums, repeatPolicies);
+        for (const plan of sequencePlan.snapshotSequences ?? []) {
+            if (plan.repeat && userConfig.backfillMaterializationConfig) {
+                plan.materializationConfig = userConfig.backfillMaterializationConfig;
+            }
+        }
+
+        const replaysWithChecksums = trafficReplays.map((r, replayIndex) => {
             // Resolve the upstream checksum from either the proxy or the s3 loader.
             // (One and only one will exist; super-refine guarantees no name collisions.)
             const fromCapturedTrafficChecksum =
                 proxyChecksumForReplayer.get(r.fromCapturedTraffic) ??
                 s3LoaderChecksumForReplayer.get(r.fromCapturedTraffic) ??
                 '';
+            // A replay to a repeated backfill's target waits for the whole policy, whose later rounds
+            // do not exist yet; the workflow runs it after the final round.
+            const snapshotSequenceName = (userConfig.repeatSequences ?? [])
+                .find(sequence => sequence.toTarget === r.toTarget.label)?.name;
+            const sequence = sequencePlan.snapshotSequences?.find(plan => plan.name === snapshotSequenceName);
+            if (sequence) sequence.replayIndices = [...(sequence.replayIndices ?? []), replayIndex];
             return ({
                 ...r,
+                ...(snapshotSequenceName ? {snapshotSequenceName} : {}),
                 dependsOn: [
                     r.fromCapturedTraffic,
+                    ...migrationsWithChecksums
+                        .filter(migration => snapshotSequenceName && migration.sequenceName === snapshotSequenceName)
+                        .map(migration => migration.resourceName),
                     ...((r.dependsOnSnapshotMigrations ?? []).flatMap(dep =>
                         migrationsWithChecksums
                             .filter(m =>
@@ -1226,8 +1352,9 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
             ...(kafkasWithChecksums.length > 0 ? { kafkaClusters: kafkasWithChecksums } : {}),
             ...(proxiesWithChecksums.length > 0 ? { proxies: proxiesWithChecksums } : {}),
             ...(s3LoadersWithChecksums.length > 0 ? { s3TrafficLoaders: s3LoadersWithChecksums } : {}),
-            ...(snapshotsWithChecksums.length > 0 ? { snapshots: snapshotsWithChecksums } : {}),
+            ...(sequencePlan.snapshots.length > 0 ? { snapshots: sequencePlan.snapshots } : {}),
             ...(migrationsWithChecksums.length > 0 ? { snapshotMigrations: migrationsWithChecksums } : {}),
+            ...(sequencePlan.snapshotSequences ? {snapshotSequences: sequencePlan.snapshotSequences} : {}),
             ...(replaysWithChecksums.length > 0 ? { trafficReplays: replaysWithChecksums } : {})
         };
 
@@ -1314,7 +1441,7 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
     }
 
     /** Build snapshot creation configs grouped by source cluster. */
-    private buildSnapshots(userConfig: NormalizedUserConfig) {
+    private buildSnapshots(userConfig: ValidatedUserConfig) {
         // Build a map of source → proxy names for dependsOnProxySetups
         const proxyNamesBySource = new Map<string, string[]>();
         for (const [proxyName, proxy] of Object.entries(userConfig.traffic?.proxies || {})) {
@@ -1342,10 +1469,14 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
 
                 const proxyDeps = proxyNamesBySource.get(sourceName);
 
+                // Every round of a repeat policy shares its template's key, which the initial submission creates.
+                const repeatSequence = (userConfig.repeatSequences ?? []).find(sequence =>
+                    sequence.fromSource === sourceName &&
+                    repeatRoundLabelPattern(sequence.templateSnapshot).test(snapshotName));
                 const semaphore = this.generateSemaphoreConfig(
                     sourceCluster.version,
                     sourceName,
-                    snapshotName,
+                    repeatSequence?.templateSnapshot ?? snapshotName,
                     snapshotInfo?.serializeSnapshotCreation
                 );
 
@@ -1413,10 +1544,12 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
     }
 
     /** Build one resolved SnapshotMigration config for each authored slice. */
-    private async buildSnapshotMigrations(userConfig: NormalizedUserConfig) {
+    private async buildSnapshotMigrations(userConfig: ValidatedUserConfig) {
         const results: any[] = [];
+        const sequenceNames = new Map<SnapshotMigrationEntry, string>();
+        const previousResults = new Map<SnapshotMigrationEntry, any>();
 
-        for (const mc of userConfig.snapshotMigrationConfigs) {
+        for (const mc of orderSnapshotSequences(userConfig, sequenceNames)) {
             const {
                 fromSource,
                 toTarget,
@@ -1464,6 +1597,7 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
                 snapshotNameResolution = { dataSnapshotResourceName: globallyUniqueSnapshotName };
             }
 
+            const sequenceName = sequenceNames.get(mc);
             const skipApprovals = mc.skipApprovals ?? userConfig.skipApprovals ?? false;
             const solrCollectionAllowlist = isSolrSourceVersion(sourceCluster.version)
                 ? solrCollectionAllowlistForSnapshot(snapshotDef)
@@ -1488,13 +1622,16 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
                 skipApprovals,
                 mc
             );
-            results.push({
+            const current = {
                     label: fromSnapshot,
                     migrationLabel,
                     snapshotNameResolution,
                     snapshotConfigChecksum: '',
                     metadataMigrationConfig,
-                    documentBackfillConfig,
+                    // A delta applies updates and deletes by document ID, so every round preserves source IDs.
+                    documentBackfillConfig: sequenceName && documentBackfillConfig
+                        ? {...documentBackfillConfig, serverGeneratedIds: "NEVER"}
+                        : documentBackfillConfig,
                     sourceConnectionIdentity,
                     targetConnectionIdentity,
                     sourceVersion: sourceCluster.version || "",
@@ -1511,8 +1648,22 @@ export class MigrationConfigTransformer extends StreamSchemaTransformer<
                                 repoName: snapshotDef.repoName
                             }
                         } : {})
-                    }
+                    },
+                    ...(sequenceName ? {sequenceName} : {}),
+                };
+            const previous = mc.previousSnapshot === undefined
+                ? undefined
+                : [...previousResults.entries()].find(([entry]) =>
+                    entry.fromSource === fromSource && entry.toTarget === toTarget &&
+                    entry.slice === migrationLabel && entry.fromSnapshot === mc.previousSnapshot)?.[1];
+            if (sequenceName && previous) {
+                Object.assign(current, {
+                    delta: {previousSnapshotNameResolution: previous.snapshotNameResolution},
+                    previousMigrationResourceName: crdName(fromSource, toTarget, mc.previousSnapshot!, migrationLabel),
                 });
+            }
+            previousResults.set(mc, current);
+            results.push(current);
         }
         return results;
     }

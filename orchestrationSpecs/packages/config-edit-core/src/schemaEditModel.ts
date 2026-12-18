@@ -495,6 +495,13 @@ function blankReferenceValue(value: unknown): boolean {
     return value === undefined || value === null || value === "";
 }
 
+// An optional reference without a default (for example previousSnapshot) means
+// "none" when omitted, so a sole choice must not be chosen on the user's behalf.
+function omittableWithoutDefault(schema: any): boolean {
+    const result = schema?.safeParse?.(undefined);
+    return result?.success === true && result.data === undefined;
+}
+
 /**
  * Fills reference fields only when the current configuration offers one choice.
  *
@@ -527,7 +534,7 @@ export function applyUniqueReferenceDefaults(
         visited.add(key);
         const fieldPath = [...currentPath, key];
         const inputHint = uiHintOf(fieldSchema);
-        if (inputHint?.kind === "reference" && blankReferenceValue(value[key])) {
+        if (inputHint?.kind === "reference" && blankReferenceValue(value[key]) && !omittableWithoutDefault(fieldSchema)) {
             const options = resolveReferenceOptions(inputHint, fieldPath, context);
             if (options?.length === 1) {
                 value[key] = options[0].value;
