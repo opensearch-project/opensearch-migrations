@@ -130,22 +130,24 @@ public class HttpJsonTransformingConsumer<R> implements IPacketFinalizingConsume
                 channel.writeInbound(new EndOfInput());   // so send our own version of 'EOF'
             }
         } catch (RequestFilteredException e) {
-            log.atInfo().setMessage("Request filtered - skipping").log();
+            log.atInfo().setMessage("Request filtered - skipping: {}").addArgument(e::getMessage).log();
             channel.finishAndReleaseAll();
             channel.close();
             transformationContext.onTransformSkip();
             return TextTrackedFuture.completedFuture(
-                new TransformedOutputAndResult<>(null, HttpRequestTransformationStatus.skipped()),
+                new TransformedOutputAndResult<>(null, e.toSkippedStatus()),
                 () -> FILTERED_REQUEST_FUTURE_LABEL
             );
         } catch (Exception e) {
-            if (hasRequestFilteredCause(e)) {
-                log.atInfo().setMessage("Request filtered (wrapped) - skipping").log();
+            var filtered = RequestFilteredException.findInCauseChain(e);
+            if (filtered.isPresent()) {
+                log.atInfo().setMessage("Request filtered (wrapped) - skipping: {}")
+                    .addArgument(() -> filtered.get().getMessage()).log();
                 channel.finishAndReleaseAll();
                 channel.close();
                 transformationContext.onTransformSkip();
                 return TextTrackedFuture.completedFuture(
-                    new TransformedOutputAndResult<>(null, HttpRequestTransformationStatus.skipped()),
+                    new TransformedOutputAndResult<>(null, filtered.get().toSkippedStatus()),
                     () -> FILTERED_REQUEST_FUTURE_LABEL
                 );
             }
@@ -278,12 +280,13 @@ public class HttpJsonTransformingConsumer<R> implements IPacketFinalizingConsume
         return offloadingHandler.getPacketReceiverCompletionFuture().getDeferredFutureThroughHandle((v, t) -> {
             if (t != null) {
                 t = TrackedFuture.unwindPossibleCompletionException(t);
-                if (hasRequestFilteredCause(t)) {
+                var filtered = RequestFilteredException.findInCauseChain(t);
+                if (filtered.isPresent()) {
                     transformationContext.onTransformSkip();
                     return TextTrackedFuture.completedFuture(
                         new TransformedOutputAndResult<>(
                             null,
-                            HttpRequestTransformationStatus.skipped()
+                            filtered.get().toSkippedStatus()
                         ),
                         () -> FILTERED_REQUEST_FUTURE_LABEL
                     );
@@ -334,13 +337,5 @@ public class HttpJsonTransformingConsumer<R> implements IPacketFinalizingConsume
     private static HttpRequestTransformationStatus makeStatusForRedrive(Throwable reason) {
         return reason == null
             ? HttpRequestTransformationStatus.completed() : HttpRequestTransformationStatus.makeError(reason);
-    }
-
-    private static boolean hasRequestFilteredCause(Throwable t) {
-        while (t != null) {
-            if (t instanceof RequestFilteredException) return true;
-            t = t.getCause();
-        }
-        return false;
     }
 }

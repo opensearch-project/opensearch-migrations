@@ -74,6 +74,20 @@ public class SigV4Signer {
         this.timestampSupplier = timestampSupplier;
     }
 
+    /**
+     * @return whether the SigV4 signer can sign a request with this HTTP method
+     */
+    public static boolean isSignableMethod(String method) {
+        if (method == null) {
+            return false;
+        }
+        try {
+            return SdkHttpMethod.fromValue(method) != null;
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
     public void consumeNextPayloadPart(ByteBuffer payloadChunk) {
         if (payloadChunk.remaining() <= 0) {
             return;

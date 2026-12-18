@@ -163,6 +163,21 @@ There is a level of precedence that will determine which or if any Auth header s
 2. If the user provides no auth header option and incoming captured requests have an auth header, this auth header will try to be reused for outgoing requests. **Note**: Reusing existing auth headers has a certain level of risk. Reusing Basic Auth headers may work without issue, but reusing SigV4 headers likely won't unless the content AND headers are NOT reformatted
 3. If the user provides no auth header option and incoming captured requests have no auth header, then no auth header will be used for outgoing requests
 
+## Request Filtering
+
+`--request-filter-config` takes a predicate configuration: a JSON object with one key, the predicate provider name,
+whose value configures the predicate, for example `{"JsonJMESPathPredicateProvider":{"script":"method != 'DELETE'"}}`.
+In the migration workflow, the same value is set with `requestFilterConfig` under `traffic.replayers.<name>.replayerConfig`.
+A request that fails the predicate is skipped: nothing is sent to the target, the request is not retried, and its
+tuple records the reason in `skipReason`. Replay continues with later requests and Kafka commits advance past the
+skipped request.
+
+When no request filter is configured and `--sigv4-auth-header-service-region` is set, the replayer applies a default
+filter. After the request transformations run, and before signing, it skips any request that SigV4 can't sign: one
+with no `Host` header, or one whose HTTP method the AWS signer doesn't support (anything other than GET, POST, PUT,
+DELETE, HEAD, PATCH and OPTIONS). Without this, such a request fails during signing and is retried on the same Kafka
+record, blocking the requests behind it. Configuring a request filter replaces this default.
+
 ## Diagnostic Dump Modes
 
 In addition to replaying traffic, the replayer binary supports three diagnostic modes that print
