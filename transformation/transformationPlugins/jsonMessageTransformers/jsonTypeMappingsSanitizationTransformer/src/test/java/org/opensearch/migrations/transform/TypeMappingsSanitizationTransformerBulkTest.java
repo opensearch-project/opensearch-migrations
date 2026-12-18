@@ -153,4 +153,108 @@ public class TypeMappingsSanitizationTransformerBulkTest {
             .log();
     }
 
+    @Test
+    public void testSingleDeleteBulkInlinedJsonBody() throws Exception {
+        var testString =
+            "{\n" +
+                "  \"" + JsonKeysForHttpMessage.METHOD_KEY + "\": \"POST\",\n" +
+                "  \"" + JsonKeysForHttpMessage.PROTOCOL_KEY + "\": \"HTTP/1.1\",\n" +
+                "  \"" + JsonKeysForHttpMessage.URI_KEY + "\": \"/my-index/_bulk\",\n" +
+                "  \"" + JsonKeysForHttpMessage.HEADERS_KEY + "\": {},\n" +
+                "  \"" + JsonKeysForHttpMessage.PAYLOAD_KEY + "\": {\n" +
+                "    \"" + JsonKeysForHttpMessage.INLINED_JSON_BODY_DOCUMENT_KEY + "\": " +
+                "{ \"delete\": { \"_id\": \"1\" } }\n" +
+                "  }\n" +
+                "}";
+        var expectedString =
+            "{\n" +
+                "  \"" + JsonKeysForHttpMessage.METHOD_KEY + "\": \"POST\",\n" +
+                "  \"" + JsonKeysForHttpMessage.PROTOCOL_KEY + "\": \"HTTP/1.1\",\n" +
+                "  \"" + JsonKeysForHttpMessage.URI_KEY + "\": \"/my-index/_bulk\",\n" +
+                "  \"" + JsonKeysForHttpMessage.HEADERS_KEY + "\": {},\n" +
+                "  \"" + JsonKeysForHttpMessage.PAYLOAD_KEY + "\": {\n" +
+                "    \"" + JsonKeysForHttpMessage.INLINED_NDJSON_BODIES_DOCUMENT_KEY + "\": [\n" +
+                "{ \"delete\": { \"_id\": \"1\" } }\n" +
+                "    ]\n" +
+                "  }\n" +
+                "}";
+
+        assertBulkRewrite(testString, expectedString);
+    }
+
+    @Test
+    public void testSingleIndexActionBulkInlinedJsonBody() throws Exception {
+        var testString =
+            "{\n" +
+                "  \"" + JsonKeysForHttpMessage.METHOD_KEY + "\": \"POST\",\n" +
+                "  \"" + JsonKeysForHttpMessage.PROTOCOL_KEY + "\": \"HTTP/1.1\",\n" +
+                "  \"" + JsonKeysForHttpMessage.URI_KEY + "\": \"/indexa/type1/_bulk\",\n" +
+                "  \"" + JsonKeysForHttpMessage.HEADERS_KEY + "\": {},\n" +
+                "  \"" + JsonKeysForHttpMessage.PAYLOAD_KEY + "\": {\n" +
+                "    \"" + JsonKeysForHttpMessage.INLINED_JSON_BODY_DOCUMENT_KEY + "\": " +
+                "{ \"index\": { \"_id\": \"1\" } }\n" +
+                "  }\n" +
+                "}";
+        var expectedString =
+            "{\n" +
+                "  \"" + JsonKeysForHttpMessage.METHOD_KEY + "\": \"POST\",\n" +
+                "  \"" + JsonKeysForHttpMessage.PROTOCOL_KEY + "\": \"HTTP/1.1\",\n" +
+                "  \"" + JsonKeysForHttpMessage.URI_KEY + "\": \"/indexa_1/_bulk\",\n" +
+                "  \"" + JsonKeysForHttpMessage.HEADERS_KEY + "\": {},\n" +
+                "  \"" + JsonKeysForHttpMessage.PAYLOAD_KEY + "\": {\n" +
+                "    \"" + JsonKeysForHttpMessage.INLINED_NDJSON_BODIES_DOCUMENT_KEY + "\": [\n" +
+                "{ \"index\": { \"_id\": \"1\" } }\n" +
+                "    ]\n" +
+                "  }\n" +
+                "}";
+
+        assertBulkRewrite(testString, expectedString);
+    }
+
+    @Test
+    public void testBulkSequenceRemovesStaleInlinedJsonBody() throws Exception {
+        var testString =
+            "{\n" +
+                "  \"" + JsonKeysForHttpMessage.METHOD_KEY + "\": \"PUT\",\n" +
+                "  \"" + JsonKeysForHttpMessage.PROTOCOL_KEY + "\": \"HTTP/1.1\",\n" +
+                "  \"" + JsonKeysForHttpMessage.URI_KEY + "\": \"/_bulk\",\n" +
+                "  \"" + JsonKeysForHttpMessage.HEADERS_KEY + "\": {},\n" +
+                "  \"" + JsonKeysForHttpMessage.PAYLOAD_KEY + "\": {\n" +
+                "    \"" + JsonKeysForHttpMessage.INLINED_JSON_BODY_DOCUMENT_KEY + "\": " +
+                "{ \"delete\": { \"_id\": \"stale\" } },\n" +
+                "    \"" + JsonKeysForHttpMessage.INLINED_NDJSON_BODIES_DOCUMENT_KEY + "\": [\n" +
+                "{ \"index\": { \"_index\": \"indexa\", \"_type\": \"type1\", \"_id\": \"1\" } },\n" +
+                "{ \"field1\": \"value1\" }\n" +
+                "    ]\n" +
+                "  }\n" +
+                "}";
+        var expectedString =
+            "{\n" +
+                "  \"" + JsonKeysForHttpMessage.METHOD_KEY + "\": \"PUT\",\n" +
+                "  \"" + JsonKeysForHttpMessage.PROTOCOL_KEY + "\": \"HTTP/1.1\",\n" +
+                "  \"" + JsonKeysForHttpMessage.URI_KEY + "\": \"/_bulk\",\n" +
+                "  \"" + JsonKeysForHttpMessage.HEADERS_KEY + "\": {},\n" +
+                "  \"" + JsonKeysForHttpMessage.PAYLOAD_KEY + "\": {\n" +
+                "    \"" + JsonKeysForHttpMessage.INLINED_NDJSON_BODIES_DOCUMENT_KEY + "\": [\n" +
+                "{ \"index\": { \"_index\": \"indexa_1\", \"_id\": \"1\" } },\n" +
+                "{ \"field1\": \"value1\" }\n" +
+                "    ]\n" +
+                "  }\n" +
+                "}";
+
+        assertBulkRewrite(testString, expectedString);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void assertBulkRewrite(String testString, String expectedString) throws Exception {
+        var input = OBJECT_MAPPER.readValue(testString, LinkedHashMap.class);
+        var result = (Map<String, Object>) indexTypeMappingRewriter.transformJson(input);
+        var payload = (Map<String, Object>) result.get(JsonKeysForHttpMessage.PAYLOAD_KEY);
+        Assertions.assertFalse(
+            payload.containsKey(JsonKeysForHttpMessage.INLINED_JSON_BODY_DOCUMENT_KEY),
+            () -> "inlinedJsonBody still present: " + payload.keySet());
+        Assertions.assertTrue(payload.containsKey(JsonKeysForHttpMessage.INLINED_NDJSON_BODIES_DOCUMENT_KEY));
+        Assertions.assertEquals(JsonNormalizer.fromString(expectedString), JsonNormalizer.fromObject(result));
+    }
+
 }
