@@ -1206,10 +1206,6 @@ spec:
         command: [sh, -c]
         args:
           - |
-            # Add OpenSearch Helm repository
-            helm repo add opensearch https://opensearch-project.github.io/helm-charts/
-            helm repo update
-            
             # Create OpenSearch configuration
             cat > /tmp/opensearch.yml << EOF
             cluster.name: {{inputs.parameters.cluster-name}}
@@ -1243,11 +1239,24 @@ spec:
                 - "repository-s3"
             EOF
             
-            # Install OpenSearch 1.3
-            helm install {{inputs.parameters.cluster-name}} opensearch/opensearch --set rbac.create=false --set rbac.serviceAccountName=migration-console-access-role \
-              --namespace {{inputs.parameters.namespace}} \
-              --values /tmp/opensearch-values.yaml \
-              --set-file config."opensearch\.yml"=/tmp/opensearch.yml
+            # Install OpenSearch 1.3. The chart tgz downloads from github.com release assets,
+            # which intermittently fail in CI: retry the repo refresh and install together,
+            # and fail the pod if they never succeed rather than letting the test time out.
+            attempt=1
+            until helm repo add opensearch https://opensearch-project.github.io/helm-charts/ --force-update \
+              && helm repo update \
+              && helm upgrade --install {{inputs.parameters.cluster-name}} opensearch/opensearch --version 3.11.0 \
+                --set rbac.create=false --set rbac.serviceAccountName=migration-console-access-role \
+                --namespace {{inputs.parameters.namespace}} \
+                --values /tmp/opensearch-values.yaml \
+                --set-file config."opensearch\.yml"=/tmp/opensearch.yml; do
+              if [ "$attempt" -ge 5 ]; then
+                echo "OpenSearch chart install failed after $attempt attempts" >&2
+                exit 1
+              fi
+              attempt=$((attempt + 1))
+              sleep $((attempt * 15))
+            done
             
             # Create cluster credentials secret (OpenSearch 1.3 default: admin/admin)
             kubectl create secret generic "{{inputs.parameters.cluster-name}}-creds" \
@@ -1298,10 +1307,6 @@ spec:
         command: [sh, -c]
         args:
           - |
-            # Add OpenSearch Helm repository
-            helm repo add opensearch https://opensearch-project.github.io/helm-charts/
-            helm repo update
-            
             # Create OpenSearch configuration
             cat > /tmp/opensearch.yml << EOF
             cluster.name: {{inputs.parameters.cluster-name}}
@@ -1338,11 +1343,24 @@ spec:
                 - "repository-s3"
             EOF
             
-            # Install OpenSearch 2.19.1
-            helm install {{inputs.parameters.cluster-name}} opensearch/opensearch --set rbac.create=false --set rbac.serviceAccountName=migration-console-access-role \
-              --namespace {{inputs.parameters.namespace}} \
-              --values /tmp/opensearch-values.yaml \
-              --set-file config."opensearch\.yml"=/tmp/opensearch.yml
+            # Install OpenSearch 2.19.1. The chart tgz downloads from github.com release assets,
+            # which intermittently fail in CI: retry the repo refresh and install together,
+            # and fail the pod if they never succeed rather than letting the test time out.
+            attempt=1
+            until helm repo add opensearch https://opensearch-project.github.io/helm-charts/ --force-update \
+              && helm repo update \
+              && helm upgrade --install {{inputs.parameters.cluster-name}} opensearch/opensearch --version 3.11.0 \
+                --set rbac.create=false --set rbac.serviceAccountName=migration-console-access-role \
+                --namespace {{inputs.parameters.namespace}} \
+                --values /tmp/opensearch-values.yaml \
+                --set-file config."opensearch\.yml"=/tmp/opensearch.yml; do
+              if [ "$attempt" -ge 5 ]; then
+                echo "OpenSearch chart install failed after $attempt attempts" >&2
+                exit 1
+              fi
+              attempt=$((attempt + 1))
+              sleep $((attempt * 15))
+            done
             
             # Create cluster credentials secret for compatibility with older test helpers.
             kubectl create secret generic "{{inputs.parameters.cluster-name}}-creds" \
