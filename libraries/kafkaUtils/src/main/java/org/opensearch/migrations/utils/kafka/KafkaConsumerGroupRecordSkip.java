@@ -47,6 +47,7 @@ public final class KafkaConsumerGroupRecordSkip {
         ALREADY_PAST
     }
 
+    @SuppressWarnings({"java:S100", "java:S1172", "java:S1186"})
     public record Result(
         @NonNull String consumerGroup,
         @NonNull TopicPartition topicPartition,

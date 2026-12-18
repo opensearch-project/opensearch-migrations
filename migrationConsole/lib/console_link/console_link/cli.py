@@ -44,6 +44,7 @@ import os
 logger = logging.getLogger(__name__)
 
 DISABLE_LEGACY_COMMANDS = os.getenv("MIGRATIONS_CLI_CONSOLE_DISABLE_LEGACY_COMMANDS", "").lower() == "true"
+ABORTING_COMMAND_MESSAGE = "Aborting command."
 
 # ################### UNIVERSAL ####################
 
@@ -518,7 +519,7 @@ def clear_indices_cmd(ctx, acknowledge_risk, cluster, target_selector, source_se
             click.echo(f"Performing clear indices operation on {cluster.lower()} cluster...")
             click.echo(clusters_.clear_indices(cluster_focus))
         else:
-            click.echo("Aborting command.")
+            click.echo(ABORTING_COMMAND_MESSAGE)
 
 
 def parse_headers(header: str) -> Dict:
@@ -1245,7 +1246,7 @@ def delete_topic_cmd(ctx, kafka_selector, acknowledge_risk, topic_name):
             result = kafka_.delete_topic(kafka_resource, topic_name=topic_name)
             click.echo(result.value)
         else:
-            click.echo("Aborting command.")
+            click.echo(ABORTING_COMMAND_MESSAGE)
 
 
 DEFAULT_LEGACY_CONSUMER_GROUP = "logging-group-default"
@@ -1397,7 +1398,7 @@ def skip_record_cmd(ctx, kafka_selector, topic_name, partition, expected_offset,
     """
     kafka_resource = resolve_kafka_resource(ctx, kafka_selector)
     if not acknowledge_risk and not click.confirm(SKIP_RECORD_CONFIRMATION):
-        click.echo("Aborting command.")
+        click.echo(ABORTING_COMMAND_MESSAGE)
         return
     result = kafka_.skip_consumer_group_record(
         kafka_resource,
