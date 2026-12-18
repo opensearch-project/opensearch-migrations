@@ -1,0 +1,78 @@
+name: Detect documentation-only changes
+
+# Decides whether a pull request only adds or edits Markdown files, so callers can skip jobs
+# that such a change cannot affect. Deleting or renaming a Markdown file is not docs-only:
+# some are build inputs (migrationConsole/kafkaCmdRef.md is copied into the migration console
+# image), and removing one can break the build.
+#
+# Editing a Markdown file that a test reads is not docs-only either, because the skipped test
+# could start failing on a later pull request. Those files are listed in TESTED_DOCS below.
+#
+# Callers skip jobs with a job-level `if` instead of `paths-ignore`, because a workflow skipped
+# by `paths-ignore` never reports its required status checks and leaves the pull request
+# blocked.
+#
+# Anything other than a pull_request event, and any failure to list the changed files,
+# reports docs-only=false so the full suite runs.
+
+on:
+  workflow_call:
+    outputs:
+      docs-only:
+        description: "'true' when the pull request only adds or edits Markdown files"
+        value: ${{ jobs.detect.outputs.docs-only }}
+
+jobs:
+  detect:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      docs-only: ${{ steps.detect.outputs.docs-only }}
+    steps:
+      - id: detect
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
+          # Markdown files that tests read, separated by spaces. Editing one runs everything.
+          # docs/reconfiguringWorkflows.md: orchestrationSpecs/packages/schemas/tests/reconfiguringWorkflowsDocTable.test.ts
+          TESTED_DOCS: docs/reconfiguringWorkflows.md
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "Not a pull request; running everything."
+            echo "docs-only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if ! listing=$(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/files" \
+            --jq '.[] | "\(.status)\t\(.filename)"'); then
+            echo "Could not list the changed files; running everything."
+            echo "docs-only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          listed=$(printf '%s\n' "$listing" | grep -c . || true)
+
+          # The files API lists at most 3000 files; a truncated list cannot prove the change is docs-only.
+          if ! [[ "$CHANGED_FILES" =~ ^[0-9]+$ ]] || [ "$listed" -eq 0 ] || [ "$listed" -lt "$CHANGED_FILES" ]; then
+            echo "Listed $listed of $CHANGED_FILES changed files; running everything."
+            echo "docs-only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Run everything if any file is removed or renamed, is not Markdown, or is Markdown a test reads.
+          non_docs=$(printf '%s\n' "$listing" | awk -F'\t' -v tested="$TESTED_DOCS" '
+            BEGIN { n = split(tested, list, " "); for (i = 1; i <= n; i++) tested_doc[list[i]] = 1 }
+            NF && ($1 != "added" && $1 != "modified" || $2 !~ /\.[mM][dD]$/ || $2 in tested_doc)' || true)
+          if [ -n "$non_docs" ]; then
+            echo "Changes other than added or edited Markdown files that no test reads; running everything:"
+            printf '%s\n' "$non_docs" | head -20
+            echo "docs-only=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Only Markdown files changed ($listed); skipping jobs that do not check documentation."
+            echo "docs-only=true" >> "$GITHUB_OUTPUT"
+          fi

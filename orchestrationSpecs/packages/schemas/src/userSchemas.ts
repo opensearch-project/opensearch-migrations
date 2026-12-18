@@ -1742,9 +1742,9 @@ export const USER_REPLAYER_PROCESS_OPTIONS = withOtelExportOptions(z.object({
             "ends the wait, so on a quiet partition it waits for the next record. A 409 on a rewritten single write " +
             "finishes without a retry. A custom nonRetryableDocExceptionTypes list must include " +
             "version_conflict_engine_exception for bulk create conflicts to stop retrying. Don't use with Amazon " +
-            "OpenSearch Serverless vector search collections, which require service-generated IDs. IDs can't be " +
-            "recovered when the client filters _id out of bulk responses with filter_path, as the Beats and Logstash " +
-            "Elasticsearch outputs do by default.")
+            "OpenSearch Serverless vector search or time series collections, which require service-generated IDs. " +
+            "IDs can't be recovered when the client filters _id out of bulk responses with filter_path, as the " +
+            "Beats and Logstash Elasticsearch outputs do by default.")
         .changeRestriction('gated'),
     removeAuthHeader: z.boolean().default(false).optional()
         .describe("Remove the Authorization header from replayed requests without replacing it. Useful when the target uses a different auth mechanism (e.g. SigV4) configured separately.")
