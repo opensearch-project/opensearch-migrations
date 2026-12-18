@@ -22,7 +22,16 @@ on:
       - '.github/workflows/release-drafter.yml'
 
 jobs:
+  # Pull requests that only add or edit Markdown skip schema generation.
+  changes:
+    uses: ./.github/workflows/detect-docs-only.yml
+    permissions:
+      contents: read
+      pull-requests: read
+
   generate-cache-key:
+    needs: changes
+    if: needs.changes.outputs.docs-only != 'true'
     runs-on: ubuntu-22.04
     outputs:
       docker_cache_key: ${{ steps.generate_docker_cache_key.outputs.key }}
@@ -37,7 +46,8 @@ jobs:
           echo "key=${key}" >> "$GITHUB_OUTPUT"
 
   generate-workflow-schema:
-    needs: [generate-cache-key]
+    needs: [changes, generate-cache-key]
+    if: needs.changes.outputs.docs-only != 'true'
     name: Generate workflow schema artifact
     runs-on: ubuntu-22.04
     services:
