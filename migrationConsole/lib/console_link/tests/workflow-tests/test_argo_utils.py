@@ -81,7 +81,8 @@ def test_wait_returns_as_soon_as_workflow_disappears(mocker):
 def test_wait_checks_once_more_at_deadline(mocker, still_exists, deleted):
     clock = mocker.patch.object(argo_utils, 'time')
     clock.monotonic.side_effect = [10, 10, 11]
-    mocker.patch.object(argo_utils, 'workflow_exists', side_effect=[True, still_exists])
+    exists = mocker.patch.object(argo_utils, 'workflow_exists', side_effect=[True, still_exists])
 
     assert argo_utils.wait_until_workflow_deleted('migration', 'reindex', timeout_seconds=1) is deleted
+    exists.assert_called_with('migration', 'reindex')
     clock.sleep.assert_called_once_with(1)
