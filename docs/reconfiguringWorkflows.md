@@ -289,6 +289,7 @@ Downstream dependencies that consume the proxy's checksum:
 | `spec.suppressCaptureForHeaderMatch` | **Gated**  | Traffic filtering changes | Yes (rolling) | ✅ | ✅ |
 | `spec.suppressCaptureForMethod` | **Gated**  | Traffic filtering changes | Yes (rolling) | ✅ | ✅ |
 | `spec.suppressCaptureForUriPath` | **Gated**  | Traffic filtering changes | Yes (rolling) | ✅ | ✅ |
+| `spec.suppressCaptureIfHeaderMissing` | **Gated**  | Traffic filtering changes | Yes (rolling) | ✅ | ✅ |
 | `spec.suppressMethodAndPath` | **Gated**  | Traffic filtering changes | Yes (rolling) | ✅ | ✅ |
 
 *(Note: Kafka and KafkaNodePool resources follow similar matrices established in Phase 1).*
