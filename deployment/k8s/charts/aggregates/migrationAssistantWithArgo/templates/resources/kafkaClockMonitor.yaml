@@ -1,0 +1,189 @@
+{{- $monitor := .Values.kafkaObservability.clockMonitor }}
+{{- if $monitor.enabled }}
+{{- $name := "kafka-clock-monitor" }}
+{{- /* Cluster-scoped objects carry the namespace so two releases in one cluster don't collide. */}}
+{{- $clusterName := printf "%s-kafka-clock-monitor" .Release.Namespace }}
+{{- $serviceAccountUser := printf "system:serviceaccount:%s:%s" .Release.Namespace $name }}
+{{- $poolName := include "migration.kafkaNodePoolName" . }}
+{{- $script := .Files.Get "files/kafka-clock-monitor/clock_monitor.py" }}
+{{- $remediatorScript := .Files.Get "files/kafka-clock-monitor/clock_remediator.py" }}
+{{- $labels := dict "app.kubernetes.io/name" $name "app.kubernetes.io/instance" .Release.Name }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+data:
+  clock_monitor.py: |
+{{ $script | indent 4 }}
+  clock_remediator.py: |
+{{ $remediatorScript | indent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $clusterName }}
+rules:
+  # Read the node's existing ClockSkew condition when a monitor pod starts.
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get"]
+  # Set the ClockSkew condition. RBAC can't limit this to the pod's own node or to one condition,
+  # so the ValidatingAdmissionPolicy below enforces both.
+  - apiGroups: [""]
+    resources: ["nodes/status"]
+    verbs: ["patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $clusterName }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $clusterName }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+# The API server records the node a pod runs on in that pod's service-account token, so the
+# node-name claim can't be set by the pod itself. A monitor pod may change only the ClockSkew
+# condition of its own node.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $clusterName }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["nodes/status"]
+  matchConditions:
+    - name: clock-monitor-service-account
+      expression: request.userInfo.username == {{ $serviceAccountUser | quote }}
+  validations:
+    - expression: >-
+        has(request.userInfo.extra) &&
+        'authentication.kubernetes.io/node-name' in request.userInfo.extra &&
+        request.userInfo.extra['authentication.kubernetes.io/node-name'] == [object.metadata.name]
+      message: The Kafka clock monitor may update only the node its pod runs on.
+    - expression: >-
+        !has(oldObject.status.conditions) ||
+        (has(object.status.conditions) &&
+        object.status.conditions.filter(c, c.type != 'ClockSkew') ==
+        oldObject.status.conditions.filter(c, c.type != 'ClockSkew'))
+      message: The Kafka clock monitor may change only the ClockSkew node condition.
+    - expression: >-
+        has(object.metadata.labels) == has(oldObject.metadata.labels) &&
+        (!has(object.metadata.labels) || object.metadata.labels == oldObject.metadata.labels) &&
+        has(object.metadata.annotations) == has(oldObject.metadata.annotations) &&
+        (!has(object.metadata.annotations) || object.metadata.annotations == oldObject.metadata.annotations)
+      message: The Kafka clock monitor may not change node labels or annotations.
+    - expression: >-
+        has(object.status.capacity) == has(oldObject.status.capacity) &&
+        (!has(object.status.capacity) || object.status.capacity == oldObject.status.capacity) &&
+        has(object.status.allocatable) == has(oldObject.status.allocatable) &&
+        (!has(object.status.allocatable) || object.status.allocatable == oldObject.status.allocatable)
+      message: The Kafka clock monitor may not change node capacity.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $clusterName }}
+spec:
+  policyName: {{ $clusterName }}
+  validationActions: ["Deny"]
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- toYaml $labels | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- toYaml $labels | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- toYaml $labels | nindent 8 }}
+      annotations:
+        checksum/script: {{ $script | sha256sum }}
+    spec:
+      serviceAccountName: {{ $name }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      {{- if $poolName }}
+      # Run wherever a Kafka broker can be scheduled: the Kafka (or shared) workload pool.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: migrations.opensearch.org/workload-pool
+                    operator: In
+                    values: [{{ $poolName | quote }}]
+      tolerations:
+        - key: migrations.opensearch.org/workload-pool
+          operator: Equal
+          value: {{ $poolName | quote }}
+          effect: NoSchedule
+      {{- end }}
+      containers:
+        - name: monitor
+          image: {{ include "migration.image" (dict "root" . "image" .Values.images.installer) }}
+          imagePullPolicy: {{ .Values.images.installer.pullPolicy }}
+          command: ["python3", "/opt/kafka-clock-monitor/clock_monitor.py"]
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: MAXIMUM_BACKWARD_SKEW_SECONDS
+              value: {{ $monitor.maximumBackwardSkewSeconds | toString | quote }}
+            - name: TIME_SERVER
+              value: {{ $monitor.timeServer | toString | quote }}
+            - name: CHECK_INTERVAL_SECONDS
+              value: {{ $monitor.checkIntervalSeconds | toString | quote }}
+            {{- if .Values.metrics.enabled }}
+            # The OTLP/HTTP receiver of the collector on this pod's node (otel-collector-local
+            # routes only to it), which forwards to Prometheus and, on EKS, CloudWatch. The
+            # cluster-wide Service would spread one node's points across every collector, each of
+            # which keeps exposing its last copy to Prometheus for minutes.
+            - name: METRICS_ENDPOINT
+              value: "http://otel-collector-local:4318/v1/metrics"
+            {{- end }}
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml $monitor.resources | nindent 12 }}
+          volumeMounts:
+            - name: script
+              mountPath: /opt/kafka-clock-monitor
+              readOnly: true
+      volumes:
+        - name: script
+          configMap:
+            name: {{ $name }}
+{{- end }}

@@ -27,6 +27,52 @@ free; dashboards convert them to utilization only at presentation time.
 {{- if lt (int $storage.projectedFillWarningHorizonHours) 1 -}}
   {{- fail "kafkaObservability.storage.projectedFillWarningHorizonHours must be at least 1" -}}
 {{- end -}}
+{{- $clockMonitor := .Values.kafkaObservability.clockMonitor -}}
+{{- if le (float64 $clockMonitor.maximumBackwardSkewSeconds) 0.0 -}}
+  {{- fail "kafkaObservability.clockMonitor.maximumBackwardSkewSeconds must be positive" -}}
+{{- end -}}
+{{- if not (regexMatch "^[A-Za-z0-9.:_-]*$" (toString $clockMonitor.timeServer)) -}}
+  {{- fail "kafkaObservability.clockMonitor.timeServer must be a host name or IP address" -}}
+{{- end -}}
+{{- if le (float64 $clockMonitor.checkIntervalSeconds) 0.0 -}}
+  {{- fail "kafkaObservability.clockMonitor.checkIntervalSeconds must be positive" -}}
+{{- end -}}
+{{- if le (float64 $clockMonitor.remediation.checkIntervalSeconds) 0.0 -}}
+  {{- fail "kafkaObservability.clockMonitor.remediation.checkIntervalSeconds must be positive" -}}
+{{- end -}}
+{{- if le (float64 $clockMonitor.remediation.replacementCooldownMinutes) 0.0 -}}
+  {{- fail "kafkaObservability.clockMonitor.remediation.replacementCooldownMinutes must be positive" -}}
+{{- end -}}
+{{- if not (regexMatch "^[1-9][0-9]*$" (toString $clockMonitor.remediation.replacementBudget)) -}}
+  {{- fail "kafkaObservability.clockMonitor.remediation.replacementBudget must be a whole number of at least 1" -}}
+{{- end -}}
+{{- if le (float64 $clockMonitor.remediation.replacementBudgetWindowHours) 0.0 -}}
+  {{- fail "kafkaObservability.clockMonitor.remediation.replacementBudgetWindowHours must be positive" -}}
+{{- end -}}
+{{- end -}}
+{{/*
+The Kafka clock alerts need the clock monitor and its metrics, a rule-evaluating Prometheus, and
+kube-state-metrics (for the ClockSkew condition) from the bundled kube-prometheus-stack. They don't
+need Alertmanager: Prometheus evaluates them and lists firing alerts without it.
+*/}}
+{{- define "migration.kafkaClockAlertsEnabled" -}}
+{{- $stack := (index .Values.charts "kube-prometheus-stack").values -}}
+{{- $monitor := .Values.kafkaObservability.clockMonitor -}}
+{{- if and $monitor.enabled $monitor.prometheusAlerts.enabled .Values.metrics.enabled
+      (get .Values.conditionalPackageInstalls "kube-prometheus-stack")
+      (dig "prometheus" "enabled" true $stack) (dig "kubeStateMetrics" "enabled" true $stack)
+      (not (dig "prometheus" "agentMode" false $stack)) }}true{{ end -}}
+{{- end -}}
+{{/*
+The workload NodePool that Kafka brokers are placed on, or "" when the custom EKS NodePools are
+disabled and brokers use ordinary Kubernetes scheduling. provider-config publishes this value to
+the workflows, and the Kafka clock monitor runs on the same nodes.
+*/}}
+{{- define "migration.kafkaNodePoolName" -}}
+{{- if .Values.cluster.useCustomKarpenterNodePool -}}
+{{- $sharedPoolName := .Values.workloadsNodePool.name | default "general-work-pool" -}}
+{{- ternary .Values.workloadsNodePool.dedicatedPools.kafka.name $sharedPoolName (eq (.Values.workloadsNodePool.mode | default "isolated") "isolated") -}}
+{{- end -}}
 {{- end -}}
 
 {{/*

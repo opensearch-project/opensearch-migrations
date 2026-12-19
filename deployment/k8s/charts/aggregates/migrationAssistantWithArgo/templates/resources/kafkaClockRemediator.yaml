@@ -1,0 +1,179 @@
+{{- $monitor := .Values.kafkaObservability.clockMonitor }}
+{{- $remediation := $monitor.remediation }}
+{{- $poolName := include "migration.kafkaNodePoolName" . }}
+{{- /* Only Karpenter brings back a removed node, so replace nodes only in the chart's Karpenter NodePools. */}}
+{{- if and $monitor.enabled $remediation.enabled $poolName }}
+{{- $name := "kafka-clock-remediator" }}
+{{- $clusterName := printf "%s-kafka-clock-remediator" .Release.Namespace }}
+{{- $serviceAccountUser := printf "system:serviceaccount:%s:%s" .Release.Namespace $name }}
+{{- $labels := dict "app.kubernetes.io/name" $name "app.kubernetes.io/instance" .Release.Name }}
+{{- $stateName := printf "%s-state" $name }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+---
+# The remediator records its replacements here, so a restart doesn't reset its replacement budget.
+# The manifest has no data, so a Helm upgrade leaves the recorded replacements in place.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $stateName }}
+  namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: [{{ $stateName | quote }}]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $clusterName }}
+rules:
+  # Read the Kafka nodes' ClockSkew conditions and owners.
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["list"]
+  # Find the nodes' NodeClaims and delete a flagged node's NodeClaim. RBAC can't limit deletion to
+  # one NodePool, so the ValidatingAdmissionPolicy below does.
+  - apiGroups: ["karpenter.sh"]
+    resources: ["nodeclaims"]
+    verbs: ["list", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $clusterName }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $clusterName }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+# The remediator may delete only NodeClaims of the NodePool that Kafka brokers run on.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $clusterName }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["karpenter.sh"]
+        apiVersions: ["*"]
+        operations: ["DELETE"]
+        resources: ["nodeclaims"]
+  matchConditions:
+    - name: clock-remediator-service-account
+      expression: request.userInfo.username == {{ $serviceAccountUser | quote }}
+  validations:
+    - expression: >-
+        has(oldObject.metadata.labels) &&
+        'karpenter.sh/nodepool' in oldObject.metadata.labels &&
+        oldObject.metadata.labels['karpenter.sh/nodepool'] == {{ $poolName | quote }}
+      message: The Kafka clock remediator may delete only NodeClaims of the {{ $poolName }} NodePool.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $clusterName }}
+spec:
+  policyName: {{ $clusterName }}
+  validationActions: ["Deny"]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- toYaml $labels | nindent 4 }}
+spec:
+  replicas: 1
+  # Never run two remediators at once: each decides from the cluster's state alone.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- toYaml $labels | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- toYaml $labels | nindent 8 }}
+      annotations:
+        checksum/script: {{ printf "%s%s" (.Files.Get "files/kafka-clock-monitor/clock_monitor.py") (.Files.Get "files/kafka-clock-monitor/clock_remediator.py") | sha256sum }}
+    spec:
+      serviceAccountName: {{ $name }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: remediator
+          image: {{ include "migration.image" (dict "root" . "image" .Values.images.installer) }}
+          imagePullPolicy: {{ .Values.images.installer.pullPolicy }}
+          command: ["python3", "/opt/kafka-clock-monitor/clock_remediator.py"]
+          env:
+            - name: KAFKA_NODE_POOL
+              value: {{ $poolName | quote }}
+            - name: CHECK_INTERVAL_SECONDS
+              value: {{ $remediation.checkIntervalSeconds | toString | quote }}
+            - name: REPLACEMENT_COOLDOWN_MINUTES
+              value: {{ $remediation.replacementCooldownMinutes | toString | quote }}
+            - name: REPLACEMENT_BUDGET
+              value: {{ $remediation.replacementBudget | toString | quote }}
+            - name: REPLACEMENT_BUDGET_WINDOW_HOURS
+              value: {{ $remediation.replacementBudgetWindowHours | toString | quote }}
+            - name: STATE_CONFIGMAP
+              value: {{ $stateName | quote }}
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: DRY_RUN
+              value: {{ $remediation.dryRun | toString | quote }}
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml $remediation.resources | nindent 12 }}
+          volumeMounts:
+            - name: scripts
+              mountPath: /opt/kafka-clock-monitor
+              readOnly: true
+      volumes:
+        - name: scripts
+          configMap:
+            name: kafka-clock-monitor
+{{- end }}
