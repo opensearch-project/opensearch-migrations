@@ -1,4 +1,4 @@
-FROM amazoncorretto:8-alpine
+FROM amazoncorretto:8-alpine@sha256:46dceb44197567d43d7e2df5563ebfce658a7053e8540a46a6e625ef0276845c
 
 ARG SOLR_VERSION=6.6.0
 ARG SOLR_SHA1=ab74116e049cfb603b84226e13d0f7c51de9aa23
