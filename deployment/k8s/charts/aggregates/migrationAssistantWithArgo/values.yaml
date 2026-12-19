@@ -256,7 +256,7 @@ defaultBucketConfiguration:
   endpoint: localstack
   serviceAccountName: "migrations-service-account"
   # renovate: depName=mirror.gcr.io/amazon/aws-cli
-  bucketOperationImage: "amazon/aws-cli:2.25.11"
+  bucketOperationImage: "amazon/aws-cli:2.44.5"
   bucketOperationImagePullPolicy: "IfNotPresent"
 
 gcsBucketConfiguration:
@@ -340,7 +340,7 @@ extraOtelConfiguration:
 
 # Shared OTEL collector image used by the metrics and trace collectors.
 # renovate: depName=public.ecr.aws/aws-observability/aws-otel-collector
-otelCollectorImage: "public.ecr.aws/aws-observability/aws-otel-collector:v0.49.0"
+otelCollectorImage: "public.ecr.aws/aws-observability/aws-otel-collector:v0.51.0"
 
 # For OTEL Operator
 otelConfiguration:
@@ -528,7 +528,7 @@ charts:
   cert-manager:
     # The chart publishes v-prefixed versions; the exact form matters for OCI
     # mirrors (private ECR), which pull charts by tag.
-    version: v1.17.4
+    version: v1.22.0
     repository: https://charts.jetstack.io
     values:
       crds:
@@ -592,7 +592,7 @@ charts:
 
   aws-privateca-issuer:
     # v-prefixed to match the published chart version; see cert-manager note.
-    version: "v1.4.1"
+    version: "v1.14.0"
     repository: "https://cert-manager.github.io/aws-privateca-issuer"
     dependsOn: cert-manager
     values:
@@ -603,7 +603,7 @@ charts:
         limits:   { cpu: 100m, memory: 128Mi }
 
   ack-acmpca-controller:
-    version: "1.8.0"
+    version: "1.10.0"
     repository: "oci://public.ecr.aws/aws-controllers-k8s/acmpca-chart"
     dependsOn: cert-manager
     values:
@@ -611,7 +611,7 @@ charts:
         name: ack-acmpca-controller
 
   ack-cloudwatch-controller:
-    version: "1.12.0"
+    version: "1.13.1"
     repository: "oci://public.ecr.aws/aws-controllers-k8s/cloudwatch-chart"
     deletionPolicy: delete
     values:
@@ -619,7 +619,7 @@ charts:
         name: ack-cloudwatch-controller
 
   opentelemetry-operator:
-    version: "0.86.4"
+    version: "0.132.0"
     repository: "https://open-telemetry.github.io/opentelemetry-helm-charts"
     timeout: 300
     dependsOn: cert-manager
@@ -635,11 +635,11 @@ charts:
         collectorImage:
           repository: "public.ecr.aws/aws-observability/aws-otel-collector"
           # renovate: depName=public.ecr.aws/aws-observability/aws-otel-collector
-          tag: "v0.49.0"
+          tag: "v0.51.0"
 
 
   strimzi-kafka-operator:
-    version: 1.3.1
+    version: 1.4.0
     repository: "https://strimzi.io/charts/"
     values:
       storageType: ephemeral # strimzi is stateless
@@ -662,7 +662,7 @@ charts:
 
 
   argo-workflows:
-    version: "1.0.5"
+    version: "1.1.1"
     repository: "https://argoproj.github.io/argo-helm"
     values:
       fullnameOverride: "argo"
@@ -763,13 +763,13 @@ charts:
           name: argo-workflow-executor
 
   fluent-bit:
-    version: "0.58.3"
+    version: "0.59.1"
     repository: "https://fluent.github.io/helm-charts"
     values:
       # Chart 0.58.3 defaults to 5.1.3; 5.2.0 has newer Debian security fixes.
       image:
         # renovate: depName=cr.fluentbit.io/fluent/fluent-bit
-        tag: "5.2.0"
+        tag: "5.2.2"
       resources:
         requests: { cpu: 50m, memory: 32Mi }
         limits:   { cpu: 200m, memory: 64Mi }
@@ -920,7 +920,7 @@ charts:
   # Will likely be required for auto-scaling.
   # Notice that we don't install otel-collector yet, so we can't take advantage of this anyway.
   kube-prometheus-stack:
-    version: "93.10.0"
+    version: "93.11.1"
     repository: "https://prometheus-community.github.io/helm-charts"
     values:
       crds:
@@ -989,7 +989,7 @@ charts:
       grafana:
         image:
           # renovate: depName=mirror.gcr.io/grafana/grafana
-          tag: "13.3.2-distroless"
+          tag: "13.4.0-distroless"
         # Grafana 13 uses ~290Mi; a 256Mi limit OOM-kills it at startup.
         resources:
           requests: { cpu: 100m, memory: 384Mi }
@@ -1001,7 +1001,7 @@ charts:
             # 1.30.11 never loads a dashboard: after loading the in-cluster config, its watches call
             # localhost:80. 2.14.1 loads them (checked on kind and EKS).
             # renovate: depName=quay.io/kiwigrid/k8s-sidecar
-            tag: 2.14.3
+            tag: 2.18.0
           dashboards:
             resources:
               requests: { cpu: 50m, memory: 100Mi }
@@ -1048,21 +1048,21 @@ charts:
 #      enableExternalData: true
 
   localstack:
-    version: "0.6.23"  # Or whichever version you want to use
+    version: "0.7.1"  # Or whichever version you want to use
     repository: "https://localstack.github.io/helm-charts"
     values:
       image:
         repository: "localstack/localstack"
         # renovate: depName=mirror.gcr.io/localstack/localstack
-        tag: "4.3.0"
+        tag: "4.14.0"
 
   grafana:
-    version: "14.5.0"
+    version: "14.9.0"
     repository: "https://grafana-community.github.io/helm-charts"
     values:
       image:
         # renovate: depName=mirror.gcr.io/grafana/grafana
-        tag: "13.3.2-distroless"
+        tag: "13.4.0-distroless"
       testFramework:
         enabled: false  # never run by the installer; its bats image is not mirrored
       ## Grafana data sources configuration
@@ -1093,7 +1093,7 @@ charts:
   jaeger:
     # Jaeger is optional and memory storage defaults to an unbounded trace count.
     # Keep installs bounded so trace collection cannot consume a whole node.
-    version: "3.2.0"
+    version: "3.4.1"
     repository: "https://jaegertracing.github.io/helm-charts"
     values:
       provisionDataStore:
@@ -1130,7 +1130,7 @@ charts:
       webhooks: true             # Delete mutating/validating webhook configs before uninstall
     postUninstallCleanup:
       crds: true                 # Delete CRDs after uninstall
-    version: "3.7.1"
+    version: "3.10.0"
     repository: "https://kyverno.github.io/kyverno/"
     namespace: kyverno-ma
     values:

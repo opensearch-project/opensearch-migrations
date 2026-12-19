@@ -42,7 +42,7 @@ def getRepoNameIfPublishing = { Map cfg ->
 }
 
 // Pinned by Corretto version tag and digest; keep in sync with the reindex_from_snapshot base below.
-def correttoBase = ptc.baseImageConfig("docker.io", "library", "amazoncorretto", "21.0.13-al2023-headless@sha256:f8a793166c52b283f647980492ca88312d2de60f30849c1db98b4da3015d1c9a")
+def correttoBase = ptc.baseImageConfig("docker.io", "library", "amazoncorretto", "21.0.13-al2023-headless@sha256:51b9de15f321a9b54c5f1726db26139a244ab724a304b8c58ee0b5ca50be9611")
 
 def defaultJvmFlags = ['-XX:MaxRAMPercentage=80.0', '-XX:+ExitOnOutOfMemoryError']
 
@@ -89,8 +89,8 @@ def buildKitProjects = [
                 // may be removed; keep in sync with the Dockerfile default (a dependency bot is expected to
                 // update both).
                 buildArgs: [
-                        BUILDER_IMAGE: ptc.rewrite("docker.io/library/amazonlinux:2023.12.20261120.0@sha256:edd3297df7d444ab9a7896b763d5305d4bab57d2fb3943e831c1713b97d32d9d"),
-                        RUNTIME_IMAGE: ptc.rewrite("docker.io/library/amazonlinux:2023.12.20261120.0@sha256:edd3297df7d444ab9a7896b763d5305d4bab57d2fb3943e831c1713b97d32d9d"),
+                        BUILDER_IMAGE: ptc.rewrite("docker.io/library/amazonlinux:2023.12.20261217.0@sha256:420626b3a88df1e5f87b9edb925aabe5ba35d1637b7ada340221f84895b61586"),
+                        RUNTIME_IMAGE: ptc.rewrite("docker.io/library/amazonlinux:2023.12.20261217.0@sha256:420626b3a88df1e5f87b9edb925aabe5ba35d1637b7ada340221f84895b61586"),
                 ]
         ],
         [
@@ -103,7 +103,7 @@ def buildKitProjects = [
                 // may be removed; keep in sync with the Dockerfile default (a dependency bot is expected to
                 // update both).
                 buildArgs: [
-                        BASE_IMAGE: ptc.rewrite("docker.io/library/amazoncorretto:21.0.13-al2023-headless@sha256:f8a793166c52b283f647980492ca88312d2de60f30849c1db98b4da3015d1c9a"),
+                        BASE_IMAGE: ptc.rewrite("docker.io/library/amazoncorretto:21.0.13-al2023-headless@sha256:51b9de15f321a9b54c5f1726db26139a244ab724a304b8c58ee0b5ca50be9611"),
                 ],
                 requiredDependencies: [
                         ":DocumentsFromSnapshotMigration:copyDockerRuntimeJars",
@@ -117,7 +117,7 @@ def buildKitProjects = [
                 buildArgs: [
                         BASE_IMAGE: RegistryImageBuildUtils.resolveBaseImageForContainer(
                                 intermediateRegistry, "migrations", "elasticsearch_test_console", internalImageTag("latest")),
-                        KAFKA_IMAGE: ptc.rewrite("docker.io/apache/kafka:3.9.2")
+                        KAFKA_IMAGE: ptc.rewrite("docker.io/apache/kafka:3.9.2@sha256:05b4616e0702ef2729327705d54ad6b50ea70b271c4b730fabd2320789fb7b02")
                 ],
                 requiredDependencies: [
                         ":migrationConsole:syncDockerBuildContext",
@@ -154,7 +154,7 @@ def k6Entry = [
     buildArgs: [
         GOPROXY: System.getenv("GOPROXY") ?: "",
         BUILDER_IMAGE: ptc.rewrite(
-            "docker.io/grafana/xk6:1.5.1@sha256:d1a2b492dd587d3d6e16bae37ec13ee7cbe2d6de89a700965ec4f453ee4d8c4f"
+            "docker.io/grafana/xk6:1.5.3@sha256:b2bd5cc79adfd1c3327987ef8f27d2d5c96522ec68bdb1ebb3b94214e6aa1c6c"
         ),
         RUNTIME_IMAGE: ptc.rewrite(
             "docker.io/grafana/k6:2.4.0@sha256:d41bb79cd8de5a7ad619b53570e3712633e8bff0937010a5c6c57a4747e7a276"
@@ -174,10 +174,10 @@ def k6OperatorEntry = [
     buildArgs: [
         GOPROXY: System.getenv("GOPROXY") ?: "",
         BUILDER_IMAGE: ptc.rewrite(
-            "docker.io/library/golang:1.26.4-alpine@sha256:3ad57304ad93bbec8548a0437ad9e06a455660655d9af011d58b993f6f615648"
+            "docker.io/library/golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa"
         ),
         RUNTIME_IMAGE: ptc.rewrite(
-            "gcr.io/distroless/static:nonroot@sha256:963fa6c544fe5ce420f1f54fb88b6fb01479f054c8056d0f74cc2c6000df5240"
+            "gcr.io/distroless/static:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5"
         )
     ]
 ]
@@ -217,9 +217,9 @@ def customESEntries = [
                 imageTag:   "1.5.2",
                 buildArgs: [
                         CORRETTO_VERSION: "8",
-                        BASE_IMAGE: ptc.rewrite("docker.io/library/amazoncorretto:8-alpine"),
-                        DOWNLOADER_IMAGE: ptc.rewrite("docker.io/library/amazonlinux:2023"),
-                        CONFIG_BUILDER_IMAGE: ptc.rewrite("docker.io/library/amazonlinux:2023"),
+                        BASE_IMAGE: ptc.rewrite("docker.io/library/amazoncorretto:8-alpine@sha256:46dceb44197567d43d7e2df5563ebfce658a7053e8540a46a6e625ef0276845c"),
+                        DOWNLOADER_IMAGE: ptc.rewrite("docker.io/library/amazonlinux:2023@sha256:420626b3a88df1e5f87b9edb925aabe5ba35d1637b7ada340221f84895b61586"),
+                        CONFIG_BUILDER_IMAGE: ptc.rewrite("docker.io/library/amazonlinux:2023@sha256:420626b3a88df1e5f87b9edb925aabe5ba35d1637b7ada340221f84895b61586"),
                         JAVA_HOME_PATH: "/usr/lib/jvm/java-8-amazon-corretto",
                         ES_VERSION: "1.5.2",
                         TARBALL_URL: "https://download.elastic.co/elasticsearch/elasticsearch/elasticsearch-1.5.2.tar.gz"
@@ -232,9 +232,9 @@ def customESEntries = [
                 imageTag:   "2.4.6",
                 buildArgs: [
                         CORRETTO_VERSION: "8",
-                        BASE_IMAGE: ptc.rewrite("docker.io/library/amazoncorretto:8-alpine"),
-                        DOWNLOADER_IMAGE: ptc.rewrite("docker.io/library/amazonlinux:2023"),
-                        CONFIG_BUILDER_IMAGE: ptc.rewrite("docker.io/library/amazonlinux:2023"),
+                        BASE_IMAGE: ptc.rewrite("docker.io/library/amazoncorretto:8-alpine@sha256:46dceb44197567d43d7e2df5563ebfce658a7053e8540a46a6e625ef0276845c"),
+                        DOWNLOADER_IMAGE: ptc.rewrite("docker.io/library/amazonlinux:2023@sha256:420626b3a88df1e5f87b9edb925aabe5ba35d1637b7ada340221f84895b61586"),
+                        CONFIG_BUILDER_IMAGE: ptc.rewrite("docker.io/library/amazonlinux:2023@sha256:420626b3a88df1e5f87b9edb925aabe5ba35d1637b7ada340221f84895b61586"),
                         JAVA_HOME_PATH: "/usr/lib/jvm/java-8-amazon-corretto",
                         ES_VERSION: "2.4.6",
                         TARBALL_URL: "https://download.elastic.co/elasticsearch/release/org/elasticsearch/distribution/tar/elasticsearch/2.4.6/elasticsearch-2.4.6.tar.gz"
@@ -247,9 +247,9 @@ def customESEntries = [
                 imageTag:   "5.6.16",
                 buildArgs: [
                         CORRETTO_VERSION: "8",
-                        BASE_IMAGE: ptc.rewrite("docker.io/library/amazoncorretto:8-alpine"),
-                        DOWNLOADER_IMAGE: ptc.rewrite("docker.io/library/amazonlinux:2023"),
-                        CONFIG_BUILDER_IMAGE: ptc.rewrite("docker.io/library/amazonlinux:2023"),
+                        BASE_IMAGE: ptc.rewrite("docker.io/library/amazoncorretto:8-alpine@sha256:46dceb44197567d43d7e2df5563ebfce658a7053e8540a46a6e625ef0276845c"),
+                        DOWNLOADER_IMAGE: ptc.rewrite("docker.io/library/amazonlinux:2023@sha256:420626b3a88df1e5f87b9edb925aabe5ba35d1637b7ada340221f84895b61586"),
+                        CONFIG_BUILDER_IMAGE: ptc.rewrite("docker.io/library/amazonlinux:2023@sha256:420626b3a88df1e5f87b9edb925aabe5ba35d1637b7ada340221f84895b61586"),
                         JAVA_HOME_PATH: "/usr/lib/jvm/java-8-amazon-corretto",
                         ES_VERSION: "5.6.16",
                         TARBALL_URL: "https://artifacts.elastic.co/downloads/elasticsearch/elasticsearch-5.6.16.tar.gz"
@@ -262,9 +262,9 @@ def customESEntries = [
                 imageTag:   "6.8.23",
                 buildArgs: [
                         CORRETTO_VERSION: "11",
-                        BASE_IMAGE: ptc.rewrite("docker.io/library/amazoncorretto:11-al2023-headless"),
-                        DOWNLOADER_IMAGE: ptc.rewrite("docker.io/library/amazonlinux:2023"),
-                        CONFIG_BUILDER_IMAGE: ptc.rewrite("docker.io/library/amazonlinux:2023"),
+                        BASE_IMAGE: ptc.rewrite("docker.io/library/amazoncorretto:11-al2023-headless@sha256:0345b82aa01a73517afa783ffbfffb3eb855a3088abb82d3f8a8d77d7889a180"),
+                        DOWNLOADER_IMAGE: ptc.rewrite("docker.io/library/amazonlinux:2023@sha256:420626b3a88df1e5f87b9edb925aabe5ba35d1637b7ada340221f84895b61586"),
+                        CONFIG_BUILDER_IMAGE: ptc.rewrite("docker.io/library/amazonlinux:2023@sha256:420626b3a88df1e5f87b9edb925aabe5ba35d1637b7ada340221f84895b61586"),
                         JAVA_HOME_PATH: "/usr/lib/jvm/java-11-amazon-corretto",
                         ES_VERSION: "6.8.23",
                         TARBALL_URL: "https://artifacts.elastic.co/downloads/elasticsearch/elasticsearch-6.8.23.tar.gz"
@@ -277,9 +277,9 @@ def customESEntries = [
                 imageTag:   "7.10.2",
                 buildArgs: [
                         CORRETTO_VERSION: "11",
-                        BASE_IMAGE: ptc.rewrite("docker.io/library/amazoncorretto:11-al2023-headless"),
-                        DOWNLOADER_IMAGE: ptc.rewrite("docker.io/library/amazonlinux:2023"),
-                        CONFIG_BUILDER_IMAGE: ptc.rewrite("docker.io/library/amazonlinux:2023"),
+                        BASE_IMAGE: ptc.rewrite("docker.io/library/amazoncorretto:11-al2023-headless@sha256:0345b82aa01a73517afa783ffbfffb3eb855a3088abb82d3f8a8d77d7889a180"),
+                        DOWNLOADER_IMAGE: ptc.rewrite("docker.io/library/amazonlinux:2023@sha256:420626b3a88df1e5f87b9edb925aabe5ba35d1637b7ada340221f84895b61586"),
+                        CONFIG_BUILDER_IMAGE: ptc.rewrite("docker.io/library/amazonlinux:2023@sha256:420626b3a88df1e5f87b9edb925aabe5ba35d1637b7ada340221f84895b61586"),
                         JAVA_HOME_PATH: "/usr/lib/jvm/java-11-amazon-corretto",
                         ES_VERSION: "7.10.2",
                         TARBALL_URL: "https://artifacts.elastic.co/downloads/elasticsearch/elasticsearch-7.10.2-linux-ARCH.tar.gz"
@@ -292,9 +292,9 @@ def customESEntries = [
                 imageTag:   "8.19.14",
                 buildArgs: [
                         CORRETTO_VERSION: "17",
-                        BASE_IMAGE: ptc.rewrite("docker.io/library/amazoncorretto:17-al2023-headless"),
-                        DOWNLOADER_IMAGE: ptc.rewrite("docker.io/library/amazonlinux:2023"),
-                        CONFIG_BUILDER_IMAGE: ptc.rewrite("docker.io/library/amazonlinux:2023"),
+                        BASE_IMAGE: ptc.rewrite("docker.io/library/amazoncorretto:17-al2023-headless@sha256:125c6992b9e3a8cfb1ce51a0c8aef174d04376f2cf85b969caef7db354c649a6"),
+                        DOWNLOADER_IMAGE: ptc.rewrite("docker.io/library/amazonlinux:2023@sha256:420626b3a88df1e5f87b9edb925aabe5ba35d1637b7ada340221f84895b61586"),
+                        CONFIG_BUILDER_IMAGE: ptc.rewrite("docker.io/library/amazonlinux:2023@sha256:420626b3a88df1e5f87b9edb925aabe5ba35d1637b7ada340221f84895b61586"),
                         JAVA_HOME_PATH: "/usr/lib/jvm/java-17-amazon-corretto",
                         ES_VERSION: "8.19.14",
                         TARBALL_URL: "https://artifacts.elastic.co/downloads/elasticsearch/elasticsearch-8.19.14-linux-ARCH.tar.gz"
