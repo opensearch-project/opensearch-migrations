@@ -1,0 +1,8 @@
+# Two workers so the clock monitor runs on more than one node and the admission policy can be
+# checked against another node.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+  - role: worker
+  - role: worker

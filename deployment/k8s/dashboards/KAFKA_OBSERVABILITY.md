@@ -369,3 +369,21 @@ to `false` to omit them.
 `MigrationAssistantKafkaBrokerClocksApart` uses the collector's last value for
 each node, which the collector keeps for up to 5 minutes, so it can keep firing
 for a few minutes after a skewed node was replaced.
+
+### Testing the clock monitor on kind
+
+`deployment/k8s/tests/kafkaClockMonitorTest.sh` runs in CI (the
+`kafka-clock-monitor-k8s-test` job) and can run against any kind cluster created
+with `deployment/k8s/tests/kafkaClockMonitor/kindConfig.yaml`:
+
+```bash
+kind create cluster --name clock-monitor --config deployment/k8s/tests/kafkaClockMonitor/kindConfig.yaml
+deployment/k8s/tests/kafkaClockMonitorTest.sh
+```
+
+kind nodes share the host's clock, so the monitor measures against a fake NTP
+server whose reported time the test shifts. Karpenter doesn't run on kind, so
+the remediator acts on Node objects that no machine backs, owned by NodeClaims
+of a minimal stand-in CRD. The test refuses to run against a cluster that isn't
+kind. It doesn't cover real node replacement, the Amazon Time Sync Service, or
+metrics export.
