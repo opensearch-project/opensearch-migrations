@@ -15,6 +15,8 @@ import sys
 import time
 
 MODE_FILE = os.environ.get("MODE_FILE", "/run/fake-ntp/mode")
+# The pod's own IP, which its Service delivers to; loopback when run outside a pod.
+BIND_ADDRESS = os.environ.get("BIND_ADDRESS") or "127.0.0.1"
 PORT = int(os.environ.get("PORT", "1123"))
 NTP_EPOCH_OFFSET = 2_208_988_800  # Seconds from 1900-01-01 (NTP) to 1970-01-01 (Unix).
 
@@ -44,8 +46,8 @@ def reply(request, offset_seconds):
 
 def main():
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.bind(("0.0.0.0", PORT))
-    print(f"fake NTP server listening on UDP {PORT}, mode file {MODE_FILE}", flush=True)
+    sock.bind((BIND_ADDRESS, PORT))
+    print(f"fake NTP server listening on UDP {BIND_ADDRESS}:{PORT}, mode file {MODE_FILE}", flush=True)
     last_mode = None
     while True:
         request, client = sock.recvfrom(512)

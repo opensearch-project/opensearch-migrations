@@ -27,6 +27,12 @@ spec:
         - name: server
           image: ${TEST_PYTHON_IMAGE}
           command: ["python3", "-u", "/opt/fake-ntp/fake_ntp_server.py"]
+          env:
+            # Listen on the pod IP only; the Service below delivers to it.
+            - name: BIND_ADDRESS
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
           ports:
             - name: ntp
               containerPort: 1123
