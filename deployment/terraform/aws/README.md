@@ -335,6 +335,17 @@ The next apply sets the group's retention to `log_retention_in_days`, which dele
 log events older than that. If the logs are not needed, delete the group first and
 the apply recreates it.
 
+If the cluster no longer exists, `terraform import` fails. Delete the log group, or
+use a temporary `import` block to keep its logs. Add it to a `.tf` file in this
+directory, apply, and then remove the block:
+
+```hcl
+import {
+  to = aws_cloudwatch_log_group.fluent_bit
+  id = "/migration-assistant-<stage>-<region>/logs"
+}
+```
+
 ## Validate
 
 The tests use Terraform mock providers and do not require AWS credentials:
