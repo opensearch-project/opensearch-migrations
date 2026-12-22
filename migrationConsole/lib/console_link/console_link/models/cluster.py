@@ -22,6 +22,12 @@ requests.packages.urllib3.disable_warnings()  # ignore: type
 
 logger = logging.getLogger(__name__)
 
+# opensearch-benchmark exits with 64 when a run fails, for example after its 2-second internet check timed out.
+# Any other non-zero code (command not found, wrong arguments, killed) will not be fixed by another attempt.
+BENCHMARK_FAILURE_EXIT_CODE = 64
+BENCHMARK_MAX_ATTEMPTS = 3
+BENCHMARK_RETRY_DELAY_SECONDS = 10
+
 AuthMethod = Enum("AuthMethod", ["NO_AUTH", "BASIC_AUTH", "SIGV4"])
 HttpMethod = Enum("HttpMethod", ["GET", "POST", "PUT", "DELETE", "HEAD"])
 SIGV4_SIGNING_ENDPOINT_KEY = "sigv4_signing_endpoint"
@@ -493,10 +499,18 @@ class Cluster:
         # e.g. username:admin,password:admin.
         display_command = command.replace(f"basic_auth_password:{password_to_censor}", "basic_auth_password:********")
         logger.info(f"Executing command: {display_command}")
-        result = subprocess.run(command, shell=True)
-        if result.returncode != 0:
+        # Each workload deletes and recreates its indices first, so a new attempt starts from a clean state.
+        for attempt in range(1, BENCHMARK_MAX_ATTEMPTS + 1):
+            result = subprocess.run(command, shell=True)
+            if result.returncode == 0:
+                return
             # Do not expose the command's credentials through a CalledProcessError.
-            raise RuntimeError(f"OpenSearch Benchmark workload '{workload}' failed with exit code {result.returncode}.")
+            failure = (f"OpenSearch Benchmark workload '{workload}' failed with exit code {result.returncode} "
+                       f"(attempt {attempt} of {BENCHMARK_MAX_ATTEMPTS}).")
+            if result.returncode != BENCHMARK_FAILURE_EXIT_CODE or attempt == BENCHMARK_MAX_ATTEMPTS:
+                raise RuntimeError(failure)
+            logger.warning(f"{failure} Retrying in {BENCHMARK_RETRY_DELAY_SECONDS} seconds.")
+            time.sleep(BENCHMARK_RETRY_DELAY_SECONDS)
 
     def scroll_hit_pages(self, index_name: str, search: dict) -> Generator[list, None, None]:
         """Yield pages from the same search snapshot and release the latest scroll ID on exit."""

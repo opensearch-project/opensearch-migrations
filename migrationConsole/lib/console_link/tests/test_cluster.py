@@ -12,7 +12,10 @@ from base64 import b64encode
 from botocore.auth import SigV4Auth
 from botocore.awsrequest import AWSRequest
 from console_link.models.client_options import ClientOptions
-from console_link.models.cluster import AuthMethod, Cluster, HttpMethod, SourceCluster
+from console_link.models.cluster import (
+    AuthMethod, BENCHMARK_FAILURE_EXIT_CODE, BENCHMARK_MAX_ATTEMPTS, BENCHMARK_RETRY_DELAY_SECONDS, Cluster,
+    HttpMethod, SourceCluster
+)
 from moto import mock_aws
 from tests.utils import create_valid_cluster
 from urllib.parse import parse_qsl, urlsplit
@@ -585,8 +588,10 @@ def test_run_benchmark_failure_does_not_expose_command_credentials(mocker):
     cluster = create_valid_cluster(auth_type=AuthMethod.BASIC_AUTH,
                                    details={"username": "test-user", "password": password})
     logger_mock = mocker.patch("console_link.models.cluster.logger")
+    mocker.patch("console_link.models.cluster.time.sleep")
     run_mock = mocker.patch("subprocess.run", autospec=True,
-                            side_effect=lambda command, **kwargs: subprocess.CompletedProcess(command, 1))
+                            side_effect=lambda command, **kwargs: subprocess.CompletedProcess(
+                                command, BENCHMARK_FAILURE_EXIT_CODE))
 
     with pytest.raises(RuntimeError) as excinfo:
         cluster.execute_benchmark_workload(workload="http_logs")
@@ -616,6 +621,33 @@ def test_run_benchmark_preserves_workload_options_on_success(mocker):
     assert "--workload-params=target_index_name:vectors " in command
     assert command.endswith(" --test-procedure=no-train-test-index-only")
     assert run_mock.call_args.kwargs == {"shell": True}
+
+
+def test_run_benchmark_retries_a_failed_workload(mocker):
+    cluster = create_valid_cluster(auth_type=AuthMethod.NO_AUTH)
+    sleep_mock = mocker.patch("console_link.models.cluster.time.sleep")
+    run_mock = mocker.patch("subprocess.run", autospec=True,
+                            side_effect=[subprocess.CompletedProcess([], BENCHMARK_FAILURE_EXIT_CODE),
+                                         subprocess.CompletedProcess([], 0)])
+
+    cluster.execute_benchmark_workload(workload="http_logs")
+
+    assert run_mock.call_count == 2
+    assert run_mock.call_args_list[0] == run_mock.call_args_list[1]
+    sleep_mock.assert_called_once_with(BENCHMARK_RETRY_DELAY_SECONDS)
+
+
+def test_run_benchmark_gives_up_after_the_last_attempt(mocker):
+    cluster = create_valid_cluster(auth_type=AuthMethod.NO_AUTH)
+    sleep_mock = mocker.patch("console_link.models.cluster.time.sleep")
+    run_mock = mocker.patch("subprocess.run", autospec=True,
+                            return_value=subprocess.CompletedProcess([], BENCHMARK_FAILURE_EXIT_CODE))
+
+    with pytest.raises(RuntimeError, match="'http_logs' failed with exit code 64"):
+        cluster.execute_benchmark_workload(workload="http_logs")
+
+    assert run_mock.call_count == BENCHMARK_MAX_ATTEMPTS
+    assert sleep_mock.call_count == BENCHMARK_MAX_ATTEMPTS - 1
 
 
 def test_run_benchmark_propagates_process_start_failure(mocker):
