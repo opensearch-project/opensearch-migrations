@@ -477,6 +477,46 @@ run "cloudwatch_logs_covers_the_otel_emf_default_group" {
   }
 }
 
+# Fluent Bit writes to this group for aws-bootstrap.sh installs too, so it must exist
+# without deploy_helm; otherwise Fluent Bit creates it with no retention and destroy leaves it.
+run "fluent_bit_log_group_is_managed_without_helm" {
+  command = plan
+
+  variables {
+    region      = "us-east-2"
+    stage       = "test"
+    deploy_helm = false
+  }
+
+  assert {
+    condition     = aws_cloudwatch_log_group.fluent_bit.name == "/migration-assistant-test-us-east-2/logs"
+    error_message = "The log group name must match the log_group_name in valuesEks.yaml."
+  }
+
+  assert {
+    condition     = aws_cloudwatch_log_group.fluent_bit.retention_in_days == 30
+    error_message = "The log group must default to 30 days of retention."
+  }
+
+  assert {
+    condition     = output.log_group_name == "/migration-assistant-test-us-east-2/logs"
+    error_message = "The log_group_name output must name the Fluent Bit log group."
+  }
+}
+
+run "fluent_bit_log_group_retention_is_configurable" {
+  command = plan
+
+  variables {
+    log_retention_in_days = 90
+  }
+
+  assert {
+    condition     = aws_cloudwatch_log_group.fluent_bit.retention_in_days == 90
+    error_message = "log_retention_in_days must set the log group's retention."
+  }
+}
+
 # Only GetSecretValue has a caller (the console fetches a credential secret by the ARN
 # it is handed). DescribeSecret and ListSecrets were granted without one; this guards
 # against them reappearing.
