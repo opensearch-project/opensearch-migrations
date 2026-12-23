@@ -450,6 +450,50 @@ kafkaObservability:
   brokerMetrics:
     enabled: true
     alertsEnabled: false
+  # Broker-time heartbeat expiration is safe only while broker clocks stay within the replayer's
+  # maximumBackwardSkewSeconds (S) of each other (docs/captureAndReplay/managedFleetCaptureRecovery.md
+  # section 2.1). This DaemonSet runs without privileges on every node that can host a Kafka broker
+  # and sets the node's ClockSkew condition to True once its clock is S/4 or more from true time.
+  clockMonitor:
+    enabled: true
+    # S. Must match the replayer's maximumBackwardSkewSeconds in the workflow configuration.
+    maximumBackwardSkewSeconds: 5
+    # An NTP server to measure each node's clock against, as a host name or IP address. Empty uses
+    # only the kernel's clock-synchronization state, which can report a jumped clock as
+    # synchronized until the node's time daemon polls again. valuesEks.yaml sets the Amazon Time
+    # Sync Service.
+    timeServer: ""
+    checkIntervalSeconds: 10
+    resources:
+      requests: { cpu: 10m, memory: 32Mi }
+      limits: { cpu: 100m, memory: 64Mi }
+    # Prometheus alerts on ClockSkew, broker clocks S apart, unchecked clocks and unavailable monitor
+    # pods. Unlike kafkaObservability.prometheusAlerts, they don't need Alertmanager: Prometheus
+    # evaluates them and lists firing alerts; configure Alertmanager to route notifications.
+    prometheusAlerts:
+      enabled: true
+    # Replaces a node whose ClockSkew condition is True by deleting its Karpenter NodeClaim.
+    # Installed only with the chart's Karpenter NodePools (cluster.useCustomKarpenterNodePool);
+    # elsewhere nothing would bring a removed node back, so ClockSkew only raises an alert.
+    remediation:
+      enabled: true
+      # Log the NodeClaim deletions it would make, and send them as server-side dry runs, without
+      # replacing any node.
+      dryRun: false
+      checkIntervalSeconds: 10
+      # Time to wait after a replacement, or after any node of the Kafka pool was created, before
+      # the next replacement, so a replaced broker can catch up first.
+      replacementCooldownMinutes: 10
+      # At most this many replacements per window. After that the remediator stops replacing and
+      # reports ReplacementBudgetExhausted until the oldest replacement leaves the window: when
+      # replacing every broker's node hasn't fixed the clocks, the cause is S or the time source,
+      # and more replacements would only restart brokers. The default matches the default broker
+      # count; set it to the broker count when that is larger.
+      replacementBudget: 3
+      replacementBudgetWindowHours: 24
+      resources:
+        requests: { cpu: 10m, memory: 32Mi }
+        limits: { cpu: 100m, memory: 64Mi }
 
 tracing:
   enabled: false

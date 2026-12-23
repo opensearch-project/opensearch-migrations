@@ -1,0 +1,75 @@
+{{- /*
+Alerts for the Kafka broker node clock monitor (docs/captureAndReplay/managedFleetCaptureRecovery.md
+section 2.1). Broker-time expiration is safe only while broker clocks stay within S of each other. The
+monitor flags a node at S/4, and the clock remediator replaces flagged Karpenter nodes; without
+Karpenter, these alerts are the response.
+*/ -}}
+{{- $monitor := .Values.kafkaObservability.clockMonitor -}}
+{{- $skew := $monitor.maximumBackwardSkewSeconds -}}
+{{- $limit := divf (float64 $skew) 4 -}}
+{{- $condition := `kube_node_status_condition{job="kube-state-metrics",condition="ClockSkew",status="%s"}` -}}
+{{- $flagged := printf `max by (node) (%s) == 1` (printf $condition "true") -}}
+{{- $unknown := printf `max by (node) (%s) == 1` (printf $condition "unknown") -}}
+{{- $offset := printf `kafkaNodeClockOffset_seconds{namespace="%s",exported_job="kafka-clock-monitor"}` .Release.Namespace -}}
+groups:
+  - name: migration-assistant-kafka-clock
+    rules:
+      - alert: MigrationAssistantKafkaNodeClockSkew
+        expr: |
+          {{ $flagged }}
+        labels:
+          severity: warning
+        annotations:
+          summary: "Kafka broker node clock is too far from the time server"
+          description: >-
+            Node {{ "{{ $labels.node }}" }} has ClockSkew=True: its clock is {{ $limit }}s (S/4) or more
+            from the time server, or unsynchronized. On Karpenter-managed Kafka nodes the clock
+            remediator replaces the node.
+      - alert: MigrationAssistantKafkaNodeClockSkewPersisting
+        expr: |
+          {{ $flagged }}
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Kafka broker node clock has been skewed for 15 minutes"
+          description: >-
+            Node {{ "{{ $labels.node }}" }} still has ClockSkew=True after 15 minutes. Without
+            Karpenter, replace the node by hand. With Karpenter, the kafka-clock-remediator log says
+            why it holds back (ReplacementBudgetExhausted, MostNodesFlagged, NotKarpenterManaged).
+      # Two brokers can be wrong in opposite directions, so the spread of the measured offsets is
+      # the distance between broker clocks.
+      - alert: MigrationAssistantKafkaBrokerClocksApart
+        expr: |
+          max({{ $offset }}) - min({{ $offset }}) >= {{ $skew }}
+        labels:
+          severity: critical
+        annotations:
+          summary: "Kafka broker clocks are S or more apart"
+          description: >-
+            The measured clocks of the Kafka broker nodes are {{ "{{ $value }}" }}s apart, at least
+            S={{ $skew }}s. Broker-time expiration in the replayer may have released connection state
+            too early, so treat this run's capture as compromised and start a fresh workflow with a
+            new topic.
+      - alert: MigrationAssistantKafkaNodeClockUnchecked
+        expr: |
+          {{ $unknown }}
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A Kafka broker node's clock hasn't been checked for 10 minutes"
+          description: >-
+            Node {{ "{{ $labels.node }}" }} has ClockSkew=Unknown: the time server isn't answering or
+            the clock monitor stopped. The node isn't replaced while its clock is unknown.
+      - alert: MigrationAssistantKafkaClockMonitorUnavailable
+        expr: |
+          max by (namespace, daemonset) (kube_daemonset_status_number_unavailable{job="kube-state-metrics",namespace="{{ .Release.Namespace }}",daemonset="kafka-clock-monitor"}) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Kafka clock monitor pods are unavailable"
+          description: >-
+            {{ "{{ $value }}" }} kafka-clock-monitor pods in {{ "{{ $labels.namespace }}" }} have been
+            unavailable for 10 minutes, so those nodes' clocks aren't checked.

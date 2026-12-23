@@ -1,0 +1,23 @@
+# A minimal stand-in for Karpenter's NodeClaim CRD, so the clock remediator can be tested without
+# Karpenter. It accepts any fields and has no status subresource, so a test can set status.nodeName
+# when it creates a NodeClaim. Nothing provisions or terminates instances for these objects.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: nodeclaims.karpenter.sh
+spec:
+  group: karpenter.sh
+  scope: Cluster
+  names:
+    kind: NodeClaim
+    listKind: NodeClaimList
+    plural: nodeclaims
+    singular: nodeclaim
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          x-kubernetes-preserve-unknown-fields: true

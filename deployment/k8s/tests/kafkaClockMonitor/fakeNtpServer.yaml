@@ -1,0 +1,69 @@
+# The fake NTP server the clock monitor measures against. The test script creates the
+# fake-ntp-server ConfigMap from fake_ntp_server.py and substitutes ${TEST_PYTHON_IMAGE}.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fake-ntp
+  labels:
+    app: fake-ntp
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: fake-ntp
+  template:
+    metadata:
+      labels:
+        app: fake-ntp
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: server
+          image: ${TEST_PYTHON_IMAGE}
+          command: ["python3", "-u", "/opt/fake-ntp/fake_ntp_server.py"]
+          env:
+            # Listen on the pod IP only; the Service below delivers to it.
+            - name: BIND_ADDRESS
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+          ports:
+            - name: ntp
+              containerPort: 1123
+              protocol: UDP
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: script
+              mountPath: /opt/fake-ntp
+              readOnly: true
+            - name: mode
+              mountPath: /run/fake-ntp
+      volumes:
+        - name: script
+          configMap:
+            name: fake-ntp-server
+        - name: mode
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fake-ntp
+spec:
+  selector:
+    app: fake-ntp
+  ports:
+    - name: ntp
+      port: 123
+      targetPort: ntp
+      protocol: UDP

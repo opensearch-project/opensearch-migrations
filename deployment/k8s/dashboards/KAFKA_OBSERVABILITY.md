@@ -227,3 +227,163 @@ traffic and do not export topic or partition labels. CloudWatch uses
 Migration Assistant does not expose Strimzi `kafkaExporter` through the
 workflow schema initially; broker health is supplied by JMX while default
 cardinality remains bounded.
+
+## Broker node clock monitor
+
+The replayer's broker-time heartbeat expiration is safe only while the clocks
+of the Kafka brokers stay within the replayer's `maximumBackwardSkewSeconds`
+(`S`) of each other; see
+[Managed Fleet Capture Recovery §2.1](../../../docs/captureAndReplay/managedFleetCaptureRecovery.md#21-kafka-broker-clock-skew-requirement).
+The replayer detects a violated bound only after the fact, and only when broker
+timestamps on one partition move backward by more than `S`. A clock that is
+wrong but corrected gradually is invisible to it.
+
+The `kafka-clock-monitor` DaemonSet runs one pod on every node that can host a
+Kafka broker: the Kafka workload pool, the shared pool in `shared` mode, or every
+node when the custom EKS NodePools are disabled. Two brokers can be wrong in
+opposite directions, so each pod flags its node once the node's clock is `S`/4
+or more from true time, which leaves time to act before the brokers drift `S`
+apart.
+
+```yaml
+kafkaObservability:
+  clockMonitor:
+    enabled: true
+    maximumBackwardSkewSeconds: 5  # S; must match the replayer's setting
+    timeServer: ""                 # valuesEks.yaml: "169.254.169.123"
+    checkIntervalSeconds: 10
+```
+
+Every `checkIntervalSeconds`, each pod checks its node's clock:
+
+- With a `timeServer`, it measures the node's offset from that NTP server
+  directly, keeping the shortest of three round trips, and adds half the round
+  trip as uncertainty. On EKS the server is the Amazon Time Sync Service. The
+  measurement decides the condition, because the kernel reports only the node
+  time daemon's belief: after a clock jump, chrony can report the clock as
+  synchronized for several minutes, until it polls its source again.
+- Without a `timeServer`, the kernel's clock-synchronization state decides:
+  an unsynchronized clock, or a maximum error of `S`/4 or more.
+
+The result is the node's `ClockSkew` condition:
+
+| Status | Reason | Meaning |
+|---|---|---|
+| `True` | `ClockOffsetExceeded` | The measured offset plus its uncertainty reached `S`/4. |
+| `True` | `ClockUnsynchronized` | No time server: the kernel reports the clock unsynchronized, for example after it was set by hand. |
+| `True` | `ClockErrorBoundExceeded` | No time server: the clock's maximum error reached `S`/4. |
+| `False` | `ClockWithinBound` | The clock is within `S`/4. |
+| `Unknown` | `TimeServerUnreachable` | The time server didn't answer three checks in a row. |
+| `Unknown` | `ClockStateUnavailable` or `MonitorStopped` | The kernel state couldn't be read, or the monitor pod stopped (also briefly during a rollout). |
+
+kube-state-metrics exports the condition as
+`kube_node_status_condition{condition="ClockSkew"}`. When `metrics.enabled` is
+true, each pod also sends these gauges, labeled with `node`, to the
+OpenTelemetry collector on its own node over OTLP/HTTP (`otel-collector-local`). The collector forwards them to
+Prometheus and, on EKS, to CloudWatch in the `OpenSearchMigrations` namespace.
+
+| Metric | Unit | Meaning |
+|---|---|---|
+| `kafkaNodeClockOffset` | seconds | The node's clock minus the time server's. |
+| `kafkaNodeClockOffsetUncertainty` | seconds | Half the measurement's round trip. |
+| `kafkaNodeClockKernelMaxError` | seconds | The kernel's maximum clock error, kept by the node's time daemon. |
+| `kafkaNodeClockKernelUnsynchronized` | 0 or 1 | 1 while the kernel reports the clock unsynchronized. |
+| `kafkaNodeClockSkew` | 0 or 1 | 1 while the `ClockSkew` condition is `True`. |
+| `kafkaNodeClockCheckUnknown` | 0 or 1 | 1 while the clock can't be checked. |
+
+Prometheus appends the unit, for example `kafkaNodeClockOffset_seconds`.
+
+The monitor runs without privileges: as a non-root user, with every Linux
+capability dropped and a read-only root filesystem, because measuring and
+reading the clock need none. Its service account may read nodes and patch node
+status, and a `ValidatingAdmissionPolicy` limits those patches to the
+`ClockSkew` condition of the node that the calling pod runs on. The API server
+records that node in the pod's service-account token, so a pod can't claim
+another node.
+
+## Replacing nodes with a skewed clock
+
+Restarting a broker whose node clock is wrong isn't enough, because the broker
+can start again on the same node. When the chart creates the Karpenter
+NodePools (`cluster.useCustomKarpenterNodePool`, set in `valuesEks.yaml`), a
+single `kafka-clock-remediator` pod replaces a node whose `ClockSkew` condition
+is `True` by deleting the node's Karpenter NodeClaim. Karpenter launches a
+replacement node, drains the old one, and terminates it. The drain respects the
+Kafka PodDisruptionBudget, so one broker moves at a time, and the broker
+restarts on the new node with its own data volume.
+
+Without Karpenter nothing would bring a removed node back, so the remediator
+isn't installed and `ClockSkew` only raises an alert.
+
+```yaml
+kafkaObservability:
+  clockMonitor:
+    remediation:
+      enabled: true
+      dryRun: false
+      checkIntervalSeconds: 10
+      replacementCooldownMinutes: 10
+      replacementBudget: 3
+      replacementBudgetWindowHours: 24
+```
+
+`Unknown` never causes a replacement. The remediator also holds back, and logs
+the reason, in these cases:
+
+| Reason | When |
+|---|---|
+| `NotKarpenterManaged` | The flagged node has no NodeClaim in the Kafka NodePool. |
+| `ReplacementInProgress` | A NodeClaim of the pool is being deleted. |
+| `MostNodesFlagged` | More than half of the monitored nodes, and more than one, are flagged at once. The time source or `S` is the likelier cause. |
+| `ReplacementBudgetExhausted` | `replacementBudget` replacements happened within the last `replacementBudgetWindowHours`. Replacing every broker's node didn't fix the clocks, so the cause is likely `S` or the time source. Set the budget to the broker count when that is larger than 3. |
+| `Cooldown` | Less than `replacementCooldownMinutes` passed since the last replacement or since a node of the pool was created. |
+
+The remediator records each replacement in the `kafka-clock-remediator-state`
+ConfigMap before deleting the NodeClaim, so a restart doesn't reset the budget.
+If the record can't be read or written, it deletes nothing. With `dryRun`, it
+logs the replacements it would make, sends the deletions as server-side dry
+runs, and keeps its budget in memory instead of the ConfigMap.
+
+Its service account may list nodes, list and delete NodeClaims, and read and
+patch its state ConfigMap. A `ValidatingAdmissionPolicy` limits deletions to
+NodeClaims of the Kafka NodePool.
+
+## Clock alerts
+
+The chart adds these Prometheus alerts when the clock monitor, `metrics.enabled`,
+and the bundled kube-prometheus-stack (Prometheus and kube-state-metrics) are
+enabled. Unlike the Kafka storage and broker alerts, they don't need
+Alertmanager: Prometheus evaluates them and lists firing alerts on its Alerts
+page. Enable and configure the kube-prometheus-stack Alertmanager to route
+notifications, or set `kafkaObservability.clockMonitor.prometheusAlerts.enabled`
+to `false` to omit them.
+
+| Alert | Severity | Fires when |
+|---|---|---|
+| `MigrationAssistantKafkaNodeClockSkew` | warning | A node's `ClockSkew` condition is `True`. On Karpenter nodes the remediator replaces the node. |
+| `MigrationAssistantKafkaNodeClockSkewPersisting` | critical | `ClockSkew` has stayed `True` for 15 minutes: the node wasn't replaced (no Karpenter, or the remediator held back) or the replacement didn't help. |
+| `MigrationAssistantKafkaBrokerClocksApart` | critical | The measured offsets of the broker nodes are `S` or more apart. The replayer may have expired connection state too early, so treat the run's capture as compromised and start a fresh workflow with a new topic. |
+| `MigrationAssistantKafkaNodeClockUnchecked` | warning | `ClockSkew` has been `Unknown` for 10 minutes, for example because the time server stopped answering. |
+| `MigrationAssistantKafkaClockMonitorUnavailable` | warning | Monitor pods have been unavailable for 10 minutes. |
+
+`MigrationAssistantKafkaBrokerClocksApart` uses the collector's last value for
+each node, which the collector keeps for up to 5 minutes, so it can keep firing
+for a few minutes after a skewed node was replaced.
+
+### Testing the clock monitor on kind
+
+`deployment/k8s/tests/kafkaClockMonitorTest.sh` runs in CI (the
+`kafka-clock-monitor-k8s-test` job) and can run against any kind cluster created
+with `deployment/k8s/tests/kafkaClockMonitor/kindConfig.yaml`:
+
+```bash
+kind create cluster --name clock-monitor --config deployment/k8s/tests/kafkaClockMonitor/kindConfig.yaml
+deployment/k8s/tests/kafkaClockMonitorTest.sh
+```
+
+kind nodes share the host's clock, so the monitor measures against a fake NTP
+server whose reported time the test shifts. Karpenter doesn't run on kind, so
+the remediator acts on Node objects that no machine backs, owned by NodeClaims
+of a minimal stand-in CRD. The test refuses to run against a cluster that isn't
+kind. It doesn't cover real node replacement, the Amazon Time Sync Service, or
+metrics export.

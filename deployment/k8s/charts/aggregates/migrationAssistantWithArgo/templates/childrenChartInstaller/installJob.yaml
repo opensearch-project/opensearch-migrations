@@ -243,6 +243,10 @@ spec:
               {{- $rule := tpl ($.Files.Get "files/metrics/rfs-fleet-memory-rule.yaml") $ | fromYaml }}
               {{- $values = mergeOverwrite (deepCopy $values) (dict "additionalPrometheusRulesMap" (dict "rfs-fleet-memory" $rule)) }}
             {{- end }}
+            {{- if and (eq $name "kube-prometheus-stack") (include "migration.kafkaClockAlertsEnabled" $) }}
+              {{- $rule := tpl ($.Files.Get "files/metrics/kafka-clock-skew-rule.yaml") $ | fromYaml }}
+              {{- $values = mergeOverwrite (deepCopy $values) (dict "additionalPrometheusRulesMap" (dict "kafka-clock-skew" $rule)) }}
+            {{- end }}
               VALUES_B64="{{ $values | toYaml | b64enc }}"
               echo "$VALUES_B64" | base64 -d > /tmp/values-{{ $name }}.yaml
               VALUE_PARAM="--values /tmp/values-{{ $name }}.yaml"
