@@ -13,6 +13,11 @@ to choose one.
 console tuples show --limit 5 --pretty
 ```
 
+> **Note:** If you reset and recreate a `TrafficReplay`, `console tuples show` warns when displayed
+> tuples come from files last modified before the new `TrafficReplay` was created. Resubmitting the
+> same `TrafficReplay` with changes preserves its creation time, so the warning can't distinguish those runs.
+> Use `--since 15m` to show only tuples from files modified in the last 15 minutes.
+
 ## Configuration
 
 Set `tupleOutput.type` to `s3` to persist replay result tuples, or to `disabled` to use the configured

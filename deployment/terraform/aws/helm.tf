@@ -28,6 +28,10 @@ resource "helm_release" "migration_assistant" {
       value = data.aws_caller_identity.current.account_id
     },
     {
+      name  = "aws.eksClusterName"
+      value = aws_eks_cluster.migration.name
+    },
+    {
       name  = "defaultBucketConfiguration.snapshotRoleArn"
       value = var.create_opensearch_service_snapshot_role ? aws_iam_role.snapshot[0].arn : ""
     },
@@ -90,6 +94,8 @@ resource "helm_release" "migration_assistant" {
   # `helm uninstall`. Without these edges the graph leaves the release unordered against
   # networking, and a destroy can tear down endpoints, NAT, and routes while the uninstall
   # hooks are still running, which fails the uninstall and aborts the destroy partway.
+  # The NAT gateways and public subnets reach the internet through the public routes, so those are
+  # part of the path.
   depends_on = [
     aws_eks_access_policy_association.account_readonly,
     aws_eks_pod_identity_association.migration,
@@ -97,6 +103,10 @@ resource "helm_release" "migration_assistant" {
     aws_vpc_endpoint.interface,
     aws_nat_gateway.migration,
     aws_route.private_ipv4,
+    aws_route.private_ipv6,
     aws_route_table_association.private,
+    aws_route.public_ipv4,
+    aws_route.public_ipv6,
+    aws_route_table_association.public,
   ]
 }

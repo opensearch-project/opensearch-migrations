@@ -5,12 +5,17 @@ import os
 import pytest
 import re
 import json
+import subprocess
+import traceback
 
 from base64 import b64encode
 from botocore.auth import SigV4Auth
 from botocore.awsrequest import AWSRequest
 from console_link.models.client_options import ClientOptions
-from console_link.models.cluster import AuthMethod, Cluster, HttpMethod, SourceCluster
+from console_link.models.cluster import (
+    AuthMethod, BENCHMARK_FAILURE_EXIT_CODE, BENCHMARK_MAX_ATTEMPTS, BENCHMARK_RETRY_DELAY_SECONDS, Cluster,
+    HttpMethod, SourceCluster
+)
 from moto import mock_aws
 from tests.utils import create_valid_cluster
 from urllib.parse import parse_qsl, urlsplit
@@ -487,6 +492,7 @@ def test_source_proxy_preserves_proxy_client_cert_config():
 def test_run_benchmark_executes_correctly_no_auth(mocker):
     cluster = create_valid_cluster(auth_type=AuthMethod.NO_AUTH)
     mock = mocker.patch("subprocess.run", autospec=True)
+    mock.return_value.returncode = 0
     workload = "nyctaxis"
     cluster.execute_benchmark_workload(workload=workload)
     mock.assert_called_once_with("opensearch-benchmark run"
@@ -509,6 +515,7 @@ def test_run_benchmark_includes_client_cert_options(mocker):
         },
     })
     mock = mocker.patch("subprocess.run", autospec=True)
+    mock.return_value.returncode = 0
     workload = "nyctaxis"
 
     cluster.execute_benchmark_workload(workload=workload)
@@ -527,6 +534,7 @@ def test_run_benchmark_includes_client_cert_options(mocker):
 def test_run_benchmark_executes_correctly_sigv4_auth(mocker):
     cluster = create_valid_cluster(auth_type=AuthMethod.SIGV4, details={"region": "eu-west-1", "service": "aoss"})
     mock = mocker.patch("subprocess.run", autospec=True)
+    mock.return_value.returncode = 0
     workload = "nyctaxis"
     cluster.execute_benchmark_workload(workload=workload)
     mock.assert_called_once_with("opensearch-benchmark run"
@@ -547,6 +555,7 @@ def test_run_benchmark_executes_correctly_basic_auth_and_https(mocker):
     cluster.allow_insecure = False
 
     mock = mocker.patch("subprocess.run", autospec=True)
+    mock.return_value.returncode = 0
     workload = "nyctaxis"
     cluster.execute_benchmark_workload(workload=workload)
     mock.assert_called_once_with("opensearch-benchmark run"
@@ -558,6 +567,99 @@ def test_run_benchmark_executes_correctly_basic_auth_and_https(mocker):
                                  "--client-options=use_ssl:true,"
                                  f"basic_auth_user:{auth_details['username']},"
                                  f"basic_auth_password:{auth_details['password']}", shell=True)
+
+
+@pytest.mark.parametrize("returncode", [1, 2, 127, -15])
+def test_run_benchmark_raises_on_nonzero_exit(mocker, returncode):
+    cluster = create_valid_cluster(auth_type=AuthMethod.NO_AUTH)
+    run_mock = mocker.patch("subprocess.run", autospec=True,
+                            return_value=subprocess.CompletedProcess(args=[], returncode=returncode))
+
+    with pytest.raises(RuntimeError) as excinfo:
+        cluster.execute_benchmark_workload(workload="http_logs")
+
+    assert "http_logs" in str(excinfo.value)
+    assert f"exit code {returncode}" in str(excinfo.value)
+    run_mock.assert_called_once()
+
+
+def test_run_benchmark_failure_does_not_expose_command_credentials(mocker):
+    password = "benchmark-test-password"
+    cluster = create_valid_cluster(auth_type=AuthMethod.BASIC_AUTH,
+                                   details={"username": "test-user", "password": password})
+    logger_mock = mocker.patch("console_link.models.cluster.logger")
+    mocker.patch("console_link.models.cluster.time.sleep")
+    run_mock = mocker.patch("subprocess.run", autospec=True,
+                            side_effect=lambda command, **kwargs: subprocess.CompletedProcess(
+                                command, BENCHMARK_FAILURE_EXIT_CODE))
+
+    with pytest.raises(RuntimeError) as excinfo:
+        cluster.execute_benchmark_workload(workload="http_logs")
+
+    command = run_mock.call_args.args[0]
+    assert f"basic_auth_password:{password}" in command
+    assert password not in str(excinfo.value)
+    assert command not in str(excinfo.value)
+    assert password not in "".join(traceback.format_exception(excinfo.value))
+    assert password not in str(logger_mock.mock_calls)
+    assert "basic_auth_password:********" in str(logger_mock.mock_calls)
+
+
+def test_run_benchmark_preserves_workload_options_on_success(mocker):
+    cluster = create_valid_cluster(auth_type=AuthMethod.NO_AUTH)
+    run_mock = mocker.patch("subprocess.run", autospec=True,
+                            return_value=subprocess.CompletedProcess(args=[], returncode=0))
+
+    result = cluster.execute_benchmark_workload(
+        workload="vectorsearch", workload_params="target_index_name:vectors", test_procedure="no-train-test-index-only"
+    )
+
+    assert result is None
+    run_mock.assert_called_once()
+    command = run_mock.call_args.args[0]
+    assert "--workload=vectorsearch " in command
+    assert "--workload-params=target_index_name:vectors " in command
+    assert command.endswith(" --test-procedure=no-train-test-index-only")
+    assert run_mock.call_args.kwargs == {"shell": True}
+
+
+def test_run_benchmark_retries_a_failed_workload(mocker):
+    cluster = create_valid_cluster(auth_type=AuthMethod.NO_AUTH)
+    sleep_mock = mocker.patch("console_link.models.cluster.time.sleep")
+    run_mock = mocker.patch("subprocess.run", autospec=True,
+                            side_effect=[subprocess.CompletedProcess([], BENCHMARK_FAILURE_EXIT_CODE),
+                                         subprocess.CompletedProcess([], 0)])
+
+    cluster.execute_benchmark_workload(workload="http_logs")
+
+    assert run_mock.call_count == 2
+    assert run_mock.call_args_list[0] == run_mock.call_args_list[1]
+    sleep_mock.assert_called_once_with(BENCHMARK_RETRY_DELAY_SECONDS)
+
+
+def test_run_benchmark_gives_up_after_the_last_attempt(mocker):
+    cluster = create_valid_cluster(auth_type=AuthMethod.NO_AUTH)
+    sleep_mock = mocker.patch("console_link.models.cluster.time.sleep")
+    run_mock = mocker.patch("subprocess.run", autospec=True,
+                            return_value=subprocess.CompletedProcess([], BENCHMARK_FAILURE_EXIT_CODE))
+
+    with pytest.raises(RuntimeError, match="'http_logs' failed with exit code 64"):
+        cluster.execute_benchmark_workload(workload="http_logs")
+
+    assert run_mock.call_count == BENCHMARK_MAX_ATTEMPTS
+    assert sleep_mock.call_count == BENCHMARK_MAX_ATTEMPTS - 1
+
+
+def test_run_benchmark_propagates_process_start_failure(mocker):
+    cluster = create_valid_cluster(auth_type=AuthMethod.NO_AUTH)
+    error = OSError("Unable to start benchmark process")
+    run_mock = mocker.patch("subprocess.run", autospec=True, side_effect=error)
+
+    with pytest.raises(OSError) as excinfo:
+        cluster.execute_benchmark_workload(workload="geonames")
+
+    assert excinfo.value is error
+    run_mock.assert_called_once()
 
 
 @pytest.mark.parametrize("method, endpoint, data, has_body", [

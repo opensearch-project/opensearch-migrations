@@ -1,10 +1,61 @@
 import console_link.middleware.clusters as clusters_
 
+import pytest
 import requests
+import subprocess
 import unittest.mock as mock
 
 from console_link.models.cluster import AuthMethod, Cluster, HttpMethod
 from tests.utils import create_valid_cluster
+
+
+def test_run_test_benchmarks_runs_all_workloads_on_success(mocker):
+    cluster = create_valid_cluster(auth_type=AuthMethod.NO_AUTH)
+    run_mock = mocker.patch("subprocess.run", autospec=True,
+                            return_value=subprocess.CompletedProcess(args=[], returncode=0))
+
+    assert clusters_.run_test_benchmarks(cluster) is None
+
+    assert run_mock.call_count == 4
+    for call, workload in zip(run_mock.call_args_list, ["geonames", "http_logs", "nested", "nyc_taxis"]):
+        assert f"--workload={workload} " in call.args[0]
+
+
+@pytest.mark.parametrize("failure_index", [0, 1, 2, 3])
+def test_run_test_benchmarks_stops_at_failed_workload(mocker, failure_index):
+    cluster = create_valid_cluster(auth_type=AuthMethod.NO_AUTH)
+    workloads = ["geonames", "http_logs", "nested", "nyc_taxis"]
+    run_mock = mocker.patch("subprocess.run", autospec=True, side_effect=[
+        subprocess.CompletedProcess(args=[], returncode=1 if index == failure_index else 0)
+        for index in range(len(workloads))
+    ])
+
+    with pytest.raises(RuntimeError, match=workloads[failure_index]):
+        clusters_.run_test_benchmarks(cluster)
+
+    assert run_mock.call_count == failure_index + 1
+    for call, workload in zip(run_mock.call_args_list, workloads[:failure_index + 1]):
+        assert f"--workload={workload} " in call.args[0]
+
+
+@pytest.mark.parametrize("failure_index", [0, 5])
+def test_run_aoss_test_benchmarks_stops_at_failed_workload(mocker, failure_index):
+    cluster = create_valid_cluster(auth_type=AuthMethod.NO_AUTH)
+    workloads = ["geonames", "pmc", "so", "http_logs", "eventdata", "vectorsearch", "vectorsearch"]
+    ensure_workload = mocker.patch("console_link.middleware.clusters._ensure_vectorsearch_workload")
+    run_mock = mocker.patch("subprocess.run", autospec=True, side_effect=[
+        subprocess.CompletedProcess(args=[], returncode=1 if index == failure_index else 0)
+        for index in range(len(workloads))
+    ])
+
+    with pytest.raises(RuntimeError, match=workloads[failure_index]):
+        clusters_.run_aoss_test_benchmarks(cluster)
+
+    assert run_mock.call_count == failure_index + 1
+    if failure_index < 5:
+        ensure_workload.assert_not_called()
+    else:
+        ensure_workload.assert_called_once_with()
 
 
 def test_connection_check_with_exception(mocker):
