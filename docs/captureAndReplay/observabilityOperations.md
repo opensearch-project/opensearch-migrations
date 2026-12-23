@@ -200,9 +200,9 @@ stop retrying because `version_conflict_engine_exception` is non-retryable by de
 `nonRetryableDocExceptionTypes` list replaces the default, so it must include
 `version_conflict_engine_exception`.
 
-Don't set the option when replaying to Amazon OpenSearch Serverless vector search collections,
-whether or not the target is collection-routed. They require the service to generate document IDs (see
-[Document IDs](../serverlessCollectionRouting.md#document-ids)).
+Don't set the option when replaying to Amazon OpenSearch Serverless vector search or time series
+collections, whether or not the target is collection-routed. Both require the service to generate
+document IDs (see [Document IDs](../serverlessCollectionRouting.md#document-ids)).
 
 | Instrument | Type / unit | Bounded attributes | Healthy expectation |
 |---|---|---|---|

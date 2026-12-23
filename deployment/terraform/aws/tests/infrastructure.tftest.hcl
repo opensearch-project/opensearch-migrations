@@ -141,6 +141,22 @@ run "helm_requires_an_image_version" {
   ]
 }
 
+# The chart requires aws.eksClusterName while CloudWatch metrics are enabled, which is the
+# chart's default, so a release without it fails to render.
+run "helm_passes_the_eks_cluster_name" {
+  command = plan
+
+  variables {
+    deploy_helm                 = true
+    migration_assistant_version = "3.4.2"
+  }
+
+  assert {
+    condition     = contains([for s in helm_release.migration_assistant[0].set : s.value if s.name == "aws.eksClusterName"], aws_eks_cluster.migration.name)
+    error_message = "The Helm release must pass the EKS cluster name as aws.eksClusterName."
+  }
+}
+
 run "default_new_vpc_is_not_isolated" {
   command = plan
 
@@ -458,6 +474,46 @@ run "cloudwatch_logs_covers_the_otel_emf_default_group" {
       if s.sid == "CloudWatchLogs"
     ])
     error_message = "The CloudWatchLogs statement must still cover the Migration Assistant log group."
+  }
+}
+
+# Fluent Bit writes to this group for aws-bootstrap.sh installs too, so it must exist
+# without deploy_helm; otherwise Fluent Bit creates it with no retention and destroy leaves it.
+run "fluent_bit_log_group_is_managed_without_helm" {
+  command = plan
+
+  variables {
+    region      = "us-east-2"
+    stage       = "test"
+    deploy_helm = false
+  }
+
+  assert {
+    condition     = aws_cloudwatch_log_group.fluent_bit.name == "/migration-assistant-test-us-east-2/logs"
+    error_message = "The log group name must match the log_group_name in valuesEks.yaml."
+  }
+
+  assert {
+    condition     = aws_cloudwatch_log_group.fluent_bit.retention_in_days == 30
+    error_message = "The log group must default to 30 days of retention."
+  }
+
+  assert {
+    condition     = output.log_group_name == "/migration-assistant-test-us-east-2/logs"
+    error_message = "The log_group_name output must name the Fluent Bit log group."
+  }
+}
+
+run "fluent_bit_log_group_retention_is_configurable" {
+  command = plan
+
+  variables {
+    log_retention_in_days = 90
+  }
+
+  assert {
+    condition     = aws_cloudwatch_log_group.fluent_bit.retention_in_days == 90
+    error_message = "log_retention_in_days must set the log group's retention."
   }
 }
 

@@ -10,6 +10,9 @@ This README focuses on the helm installation of the [Migration Assistant](charts
 chart, which will install the migration console and resources required for it to perform migrations (e.g. Argo
 Workflows, metrics collectors, etc).
 
+For a map of the available deployment tools, see the [Helm chart reference](charts/README.md) and the
+[scripts reference](#scripts) below.
+
 **Notice**: The user is responsible for the cost of any underlying infrastructure required to operate the solution. We
 welcome feedback and contributions to optimize costs.
 
