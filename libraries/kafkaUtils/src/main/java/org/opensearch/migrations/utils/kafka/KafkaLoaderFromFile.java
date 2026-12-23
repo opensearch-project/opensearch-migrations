@@ -11,6 +11,7 @@ import com.beust.jcommander.ParameterException;
 import com.beust.jcommander.ParametersDelegate;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.common.TopicPartition;
 
 @Slf4j
 public class KafkaLoaderFromFile {
@@ -42,6 +43,27 @@ public class KafkaLoaderFromFile {
                 arity = 1,
                 description = "Describe offset and replay-time progress for this consumer group.")
         public String consumerGroupProgress;
+        @Parameter(required = false,
+                names = { "--skipRecordConsumerGroup" },
+                arity = 1,
+                description = "Advance this inactive consumer group past one record. Requires "
+                    + "--skipRecordTopic, --skipRecordPartition, and --skipRecordExpectedOffset.")
+        public String skipRecordConsumerGroup;
+        @Parameter(required = false,
+                names = { "--skipRecordTopic" },
+                arity = 1,
+                description = "Topic of the record to skip.")
+        public String skipRecordTopic;
+        @Parameter(required = false,
+                names = { "--skipRecordPartition" },
+                arity = 1,
+                description = "Partition of the record to skip.")
+        public Integer skipRecordPartition;
+        @Parameter(required = false,
+                names = { "--skipRecordExpectedOffset" },
+                arity = 1,
+                description = "Offset of the record to skip. The group's committed offset must equal it.")
+        public Long skipRecordExpectedOffset;
         @ParametersDelegate
         public KafkaConfig.KafkaParameters kafkaParameters = new KafkaConfig.KafkaParameters();
     }
@@ -53,6 +75,10 @@ public class KafkaLoaderFromFile {
             jCommander.parse(args);
             if (p.kafkaParameters.kafkaBrokers == null) {
                 throw new ParameterException("Missing required parameter: --kafkaBrokers");
+            }
+            validateSkipRecordArgs(p);
+            if (p.skipRecordConsumerGroup != null) {
+                return p;
             }
             if (p.consumerGroupProgress != null && (p.stdin || p.inputFile != null)) {
                 throw new ParameterException(
@@ -74,8 +100,48 @@ public class KafkaLoaderFromFile {
         }
     }
 
+    private static void validateSkipRecordArgs(Parameters p) {
+        var skipArgsGiven = p.skipRecordTopic != null || p.skipRecordPartition != null
+            || p.skipRecordExpectedOffset != null;
+        if (p.skipRecordConsumerGroup == null) {
+            if (skipArgsGiven) {
+                throw new ParameterException(
+                        "--skipRecordTopic, --skipRecordPartition, and --skipRecordExpectedOffset require "
+                            + "--skipRecordConsumerGroup");
+            }
+            return;
+        }
+        if (p.skipRecordTopic == null || p.skipRecordPartition == null || p.skipRecordExpectedOffset == null) {
+            throw new ParameterException(
+                    "--skipRecordConsumerGroup requires --skipRecordTopic, --skipRecordPartition, and "
+                        + "--skipRecordExpectedOffset");
+        }
+        if (p.consumerGroupProgress != null || p.stdin || p.inputFile != null) {
+            throw new ParameterException(
+                    "--skipRecordConsumerGroup cannot be combined with --consumerGroupProgress, --inputFile, "
+                        + "or --stdin");
+        }
+    }
+
+    /** Exit code when a skip request is refused before any offset changes. */
+    static final int SKIP_RECORD_REFUSED_EXIT_CODE = 3;
+
     public static void main(String[] args) throws Exception {
         var params = parseArgs(args);
+        if (params.skipRecordConsumerGroup != null) {
+            try (var admin = Admin.create(KafkaConfig.buildAdminProperties(params.kafkaParameters))) {
+                System.out.print(KafkaConsumerGroupRecordSkip.render(KafkaConsumerGroupRecordSkip.skip(
+                        admin,
+                        params.skipRecordConsumerGroup,
+                        new TopicPartition(params.skipRecordTopic, params.skipRecordPartition),
+                        params.skipRecordExpectedOffset)));
+            } catch (KafkaConsumerGroupRecordSkip.RefusedException e) {
+                System.out.println("Refused: " + e.getMessage());
+                System.out.flush();
+                System.exit(SKIP_RECORD_REFUSED_EXIT_CODE);
+            }
+            return;
+        }
         if (params.consumerGroupProgress != null) {
             try (var admin = Admin.create(KafkaConfig.buildAdminProperties(params.kafkaParameters))) {
                 System.out.print(KafkaConsumerGroupProgress.render(
