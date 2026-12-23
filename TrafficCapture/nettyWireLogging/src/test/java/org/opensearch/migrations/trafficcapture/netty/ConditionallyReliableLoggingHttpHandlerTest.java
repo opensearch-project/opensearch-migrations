@@ -775,12 +775,36 @@ public class ConditionallyReliableLoggingHttpHandlerTest {
     @ParameterizedTest
     @ValueSource(booleans = { false, true })
     public void testThatHealthCheckCaptureCanBeSuppressed(boolean singleBytes) throws Exception {
+        assertRequestIsForwardedButNotCaptured(
+            singleBytes,
+            HeaderValueFilteringCapturePredicate.builder()
+                .suppressCaptureHeaderPairs(Map.of("user-Agent", ".*uploader.*")).build(),
+            SimpleRequests.HEALTH_CHECK
+        );
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    public void testThatRequestWithoutHostCaptureCanBeSuppressed(boolean singleBytes) throws Exception {
+        assertRequestIsForwardedButNotCaptured(
+            singleBytes,
+            HeaderValueFilteringCapturePredicate.builder()
+                .suppressCaptureIfHeadersMissing(List.of("host")).build(),
+            SimpleRequests.POST_WITHOUT_HOST
+        );
+    }
+
+    /**
+     * Sends {@code suppressedRequest} followed by {@link SimpleRequests#SMALL_POST} and checks that both reach
+     * the downstream channel but only SMALL_POST (and its response) is captured.
+     */
+    private void assertRequestIsForwardedButNotCaptured(boolean singleBytes,
+                                                        RequestCapturePredicate headerCapturePredicate,
+                                                        String suppressedRequest) throws Exception {
         try (var rootInstrumenter = new TestRootContext()) {
             var streamMgr = new TestStreamManager();
             var offloader = new StreamChannelConnectionCaptureSerializer("Test", "connection", streamMgr);
 
-            var headerCapturePredicate = HeaderValueFilteringCapturePredicate.builder()
-                .suppressCaptureHeaderPairs(Map.of("user-Agent", ".*uploader.*")).build();
             EmbeddedChannel channel = new EmbeddedChannel(
                 new ConditionallyReliableLoggingHttpHandler(
                     rootInstrumenter,
@@ -792,13 +816,13 @@ public class ConditionallyReliableLoggingHttpHandlerTest {
                     failOpenCaptureState()
                 )
             );
-            getWriter(singleBytes, true, SimpleRequests.HEALTH_CHECK.getBytes(StandardCharsets.UTF_8)).accept(channel);
+            getWriter(singleBytes, true, suppressedRequest.getBytes(StandardCharsets.UTF_8)).accept(channel);
             channel.writeOutbound(Unpooled.wrappedBuffer("response1".getBytes(StandardCharsets.UTF_8)));
             getWriter(singleBytes, true, SimpleRequests.SMALL_POST.getBytes(StandardCharsets.UTF_8)).accept(channel);
             var bytesForResponsePreserved = "response2".getBytes(StandardCharsets.UTF_8);
             channel.writeOutbound(Unpooled.wrappedBuffer(bytesForResponsePreserved));
             channel.close();
-            var requestBytes = (SimpleRequests.HEALTH_CHECK + SimpleRequests.SMALL_POST).getBytes(
+            var requestBytes = (suppressedRequest + SimpleRequests.SMALL_POST).getBytes(
                 StandardCharsets.UTF_8
             );
 
