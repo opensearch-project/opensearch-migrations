@@ -140,7 +140,11 @@ function processBulkCommand(lines, ndi, defaultSourceIndex, defaultType, default
 }
 
 function rewriteBulk(match, context) {
-    const lines = context.request.payload.inlinedJsonSequenceBodies;
+    const payload = context.request.payload;
+    let lines = payload.inlinedJsonSequenceBodies;
+    if (lines == null && payload.inlinedJsonBody != null) {
+        lines = [payload.inlinedJsonBody];
+    }
     const newLines = [];
     let ndi = 0;
 
@@ -175,7 +179,15 @@ function rewriteBulk(match, context) {
         }
     }
 
-    context.request.payload.inlinedJsonSequenceBodies = newLines;
+    payload.inlinedJsonSequenceBodies = newLines;
+    if (payload.inlinedJsonBody != null) {
+        if (typeof payload.delete === 'function') {
+            payload.delete('inlinedJsonBody');
+        }
+        if (payload.inlinedJsonBody != null) {
+            delete payload.inlinedJsonBody;
+        }
+    }
     return context.request;
 }
 
