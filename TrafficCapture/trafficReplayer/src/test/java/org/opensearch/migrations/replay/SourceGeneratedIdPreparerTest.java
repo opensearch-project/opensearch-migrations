@@ -12,9 +12,13 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.stream.Collectors;
 import java.util.zip.GZIPOutputStream;
 
+import org.opensearch.migrations.replay.lifecycle.ReplayOutcomes;
 import org.opensearch.migrations.replay.lifecycle.RequestReplayOwner;
 import org.opensearch.migrations.replay.tracing.SourceGeneratedIdMetrics;
 import org.opensearch.migrations.replay.tracing.SourceGeneratedIdMetrics.BulkItemOutcome;
@@ -426,7 +430,7 @@ class SourceGeneratedIdPreparerTest {
     void beginRecordsTheRequestAndItemCounters() {
         try (var telemetry = new InMemoryInstrumentationBundle(false, true)) {
             var preparer = new SourceGeneratedIdPreparer<Object>(
-                (id, source, context) -> null,
+                (id, source, context) -> operation(CompletableFuture.completedFuture(null)),
                 new SourceGeneratedIdMetrics(telemetry.openTelemetrySdk.getMeter("source-generated-id-test"))
             );
             preparer.begin(
@@ -461,6 +465,54 @@ class SourceGeneratedIdPreparerTest {
                     SourceGeneratedIdMetrics.BULK_ITEM_OUTCOME_ATTRIBUTE)
             );
         }
+    }
+
+    @Test
+    void passesLazySourceResponseOnAndCountsOnlyTheRunThatDoesNotWaitForIt() {
+        try (var telemetry = new InMemoryInstrumentationBundle(false, true)) {
+            RequestReplayOwner.SourceAwareRequestPreparer<
+                HttpMessageAndTimestamp.Request, Object, HttpMessageAndTimestamp.Response
+            > delegate = (id, source, context, sourceResponse) -> {
+                try {
+                    Assertions.assertNotNull(sourceResponse.get());
+                    return operation(CompletableFuture.completedFuture(null));
+                } catch (RequestReplayOwner.SourceResponsePendingException pending) {
+                    return operation(CompletableFuture.failedFuture(pending));
+                }
+            };
+            var preparer = new SourceGeneratedIdPreparer<>(
+                delegate,
+                new SourceGeneratedIdMetrics(telemetry.openTelemetrySdk.getMeter("source-generated-id-test"))
+            );
+            var original = request("POST /logs/_doc HTTP/1.1\r\n" + HEADERS + BODY);
+            var response = jsonResponse(201, "{\"_id\":\"a\"}");
+            preparer.begin(null, original, null, new RequestReplayOwner.SourceResponseUnavailableForRetry<>(),
+                () -> { throw new RequestReplayOwner.SourceResponsePendingException(); });
+            preparer.begin(null, original, null, new RequestReplayOwner.SourceResponseUnavailableForRetry<>(),
+                () -> response);
+
+            Assertions.assertEquals(
+                Map.of("SOURCE_RESPONSE_UNAVAILABLE", 1L),
+                sumsByAttribute(telemetry.getFinishedMetrics(), SourceGeneratedIdMetrics.MetricNames.REQUESTS,
+                    SourceGeneratedIdMetrics.OUTCOME_ATTRIBUTE)
+            );
+        }
+    }
+
+    private static <T> RequestReplayOwner.PreparationOperation<T> operation(
+        CompletableFuture<ReplayOutcomes.RequestPreparationResult<T>> completion
+    ) {
+        return new RequestReplayOwner.PreparationOperation<>() {
+            @Override
+            public CompletionStage<ReplayOutcomes.RequestPreparationResult<T>> completion() {
+                return completion;
+            }
+
+            @Override
+            public void cancel(CancellationException cause) {
+                completion.cancel(false);
+            }
+        };
     }
 
     private static Map<String, Long> sumsByAttribute(

@@ -18,6 +18,7 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -27,6 +28,7 @@ import org.opensearch.migrations.replay.tracing.IReplayContexts;
 import org.opensearch.migrations.replay.tracing.SourceGeneratedIdMetrics;
 import org.opensearch.migrations.replay.tracing.SourceGeneratedIdMetrics.BulkItemOutcome;
 import org.opensearch.migrations.replay.tracing.SourceGeneratedIdMetrics.Outcome;
+import org.opensearch.migrations.utils.TrackedFuture;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -138,13 +140,37 @@ public final class SourceGeneratedIdPreparer<P> implements RequestReplayOwner.Re
         ReplayRequestId requestId,
         HttpMessageAndTimestamp.Request sourceRequest,
         IReplayContexts.IRequestTransformationContext replayContext,
-        RequestReplayOwner.RetrySourceResponse<HttpMessageAndTimestamp.Response> sourceResponse
+        RequestReplayOwner.RetrySourceResponse<HttpMessageAndTimestamp.Response> retrySourceResponse
+    ) {
+        return begin(requestId, sourceRequest, replayContext, retrySourceResponse, () -> null);
+    }
+
+    @Override
+    public RequestReplayOwner.PreparationOperation<P> begin(
+        ReplayRequestId requestId,
+        HttpMessageAndTimestamp.Request sourceRequest,
+        IReplayContexts.IRequestTransformationContext replayContext,
+        RequestReplayOwner.RetrySourceResponse<HttpMessageAndTimestamp.Response> retrySourceResponse,
+        Supplier<HttpMessageAndTimestamp.Response> sourceResponse
     ) {
         // The delegate may also have asked for the source response; only requests this preparer selected count.
-        if (!isSelected(parseRequestLine(sourceRequest))) {
-            return delegate.begin(requestId, sourceRequest, replayContext, sourceResponse);
+        if (retrySourceResponse == null || !isSelected(parseRequestLine(sourceRequest))) {
+            return delegate.begin(requestId, sourceRequest, replayContext, retrySourceResponse, sourceResponse);
         }
-        var result = withSourceGeneratedId(sourceRequest, sourceResponse);
+        var result = withSourceGeneratedId(sourceRequest, retrySourceResponse);
+        var operation = delegate.begin(
+            requestId, result.request(), replayContext, retrySourceResponse, sourceResponse);
+        // A preparation that stops to wait for the source response runs again; count only the final run.
+        operation.completion().whenComplete((prepared, failure) -> {
+            if (!(TrackedFuture.unwindPossibleCompletionException(failure)
+                    instanceof RequestReplayOwner.SourceResponsePendingException)) {
+                record(requestId, result);
+            }
+        });
+        return operation;
+    }
+
+    private void record(ReplayRequestId requestId, Result result) {
         metrics.request(result.outcome());
         result.bulkItems().forEach(metrics::bulkItems);
         if (result.outcome() != Outcome.REWRITTEN) {
@@ -154,7 +180,6 @@ public final class SourceGeneratedIdPreparer<P> implements RequestReplayOwner.Re
                 .addArgument(result.outcome())
                 .log();
         }
-        return delegate.begin(requestId, result.request(), replayContext, sourceResponse);
     }
 
     static Result withSourceGeneratedId(

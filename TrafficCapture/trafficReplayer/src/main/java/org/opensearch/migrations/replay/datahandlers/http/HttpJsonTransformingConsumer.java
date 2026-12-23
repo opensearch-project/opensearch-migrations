@@ -120,6 +120,15 @@ public class HttpJsonTransformingConsumer<R> implements IPacketFinalizingConsume
             }, () -> "");
     }
 
+    public void discardUnfinalizedRequest() {
+        try {
+            channel.finishAndReleaseAll();
+        } finally {
+            chunks.forEach(ByteBuf::release);
+            chunks.clear();
+        }
+    }
+
     public TrackedFuture<String, TransformedOutputAndResult<R>> finalizeRequest() {
         try {
             channel.checkException();
