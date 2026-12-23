@@ -7,7 +7,7 @@ your migration from a console pod inside the cluster.
 deployment. For a high-level overview of all Kubernetes deployment options,
 see the [K8s README](../README.md). For broader Migration Assistant
 documentation, see the
-[project wiki](https://github.com/opensearch-project/opensearch-migrations/wiki).
+[Migration Assistant documentation](https://docs.opensearch.org/latest/migration-assistant/).
 
 To provision equivalent EKS infrastructure without CloudFormation, use the
 additive [AWS Terraform module](../../terraform/aws/README.md). The Terraform
@@ -298,7 +298,7 @@ which do move running pods.
 To check an override file without deploying, run
 [`examples/check-nodepool-overrides.sh`](./examples/check-nodepool-overrides.sh)
 with it. The script runs `helm lint` and prints the NodePools that would be
-rendered. It only needs `helm`. The bootstrap itself checks that each
+rendered from the locally built chart. The bootstrap itself checks that each
 `--helm-values` file exists before doing anything else. Once the cluster
 exists, and before it mirrors or builds images, it also renders the workload
 NodePools from those files and validates them against the cluster's NodePool
@@ -375,6 +375,6 @@ deployment's S3 bucket.
 
 - Run `./deployment/k8s/aws/aws-bootstrap.sh --help` for the complete option
   list.
-- [Project wiki](https://github.com/opensearch-project/opensearch-migrations/wiki)
+- [docs.opensearch.org](https://docs.opensearch.org/latest/migration-assistant/)
   for full Migration Assistant documentation.
 - [`../README.md`](../README.md) for the overall Kubernetes deployment project.

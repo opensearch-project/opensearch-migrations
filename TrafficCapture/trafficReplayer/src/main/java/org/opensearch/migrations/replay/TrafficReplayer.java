@@ -344,6 +344,14 @@ public class TrafficReplayer {
             DEFAULT_SOURCE_RESPONSE_RETRY_WINDOW_SECONDS;
         @Parameter(
             required = false,
+            names = { "--preserve-source-generated-ids" },
+            arity = 0,
+            description = "Replay writes that let the source generate the document ID with the ID the source "
+                + "generated. Selected requests wait for their source response before preparation. A 409 on a "
+                + "rewritten single write finishes without a retry.")
+        boolean preserveSourceGeneratedIds;
+        @Parameter(
+            required = false,
             names = {
                 "--ready-requests-buffer-per-thread",
                 "--readyRequestsBufferPerThread"
@@ -1380,15 +1388,19 @@ public class TrafficReplayer {
             connectionId -> selectDeployedTargetEventLoop(eventLoops, connectionId),
             eventLoops,
             TrafficReplayerTopLevel.deployedOwnerTaskRunner(),
-            (connectionId, connectionContext) ->
-                TrafficReplayerTopLevel.deployedRequestPreparer(
+            (connectionId, connectionContext) -> {
+                var preparer = TrafficReplayerTopLevel.deployedRequestPreparer(
                     requestTransformerSupplier,
                     authTransformerFactory,
                     params.speedupFactor,
                     rootContext.getResourceOwnershipMetrics(),
                     requestTupleTransformerSupplier,
                     () -> transformationLoader.getTransformerFactoryLoader(targetUri.getHost(), params.userAgent, null)
-                ),
+                );
+                return params.preserveSourceGeneratedIds
+                    ? new SourceGeneratedIdPreparer<>(preparer, rootContext.getSourceGeneratedIdMetrics())
+                    : preparer;
+            },
             new OpenSearchDefaultRetry(errorClassifier, retryPacing),
             (connectionId, eventLoop, connectionContext) ->
                 NettyPacketToHttpConsumer.create(

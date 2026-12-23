@@ -66,6 +66,8 @@ kind --version
    - an Elasticsearch 7.10 source (`elasticsearch-oss` behind nginx, HTTPS with `admin:admin`);
    - an OpenSearch target.
 
+   For other versions, see [Test other source and target versions](#test-other-source-and-target-versions).
+
 ```shell
 ./kindTesting.sh
 ```
@@ -152,6 +154,22 @@ console clusters curl target /qs-test/_count
 console kafka describe-consumer-group           # LAG 0 when replay has caught up
 console tuples show --limit 3 --pretty          # source vs. target for the newest replayed requests
 ```
+
+## Test other source and target versions
+
+To test a pair other than Elasticsearch 7.10 to OpenSearch, build the test cluster images, then run
+the [test runner](../../libraries/testAutomation/README.md) against your kind cluster.
+
+```shell
+../../gradlew -p ../.. :buildImages:buildKitTestAll_amd64 -Pbuilder=builder-kind-ma -PregistryEndpoint=localhost:5001
+cd ../../libraries/testAutomation && pipenv install --deploy
+pipenv run app --dev --skip-install --kube-context=kind-ma --registry-prefix=docker-registry:5001/ \
+  --source-version=ES_5.6 --target-version=OS_2.19 --test-ids=0001
+pipenv run app --delete-clusters-only --kube-context=kind-ma   # remove the test source and target
+```
+
+Keep `--skip-install`, or the runner deletes the `ma` namespace and reinstalls the chart. Run
+`pipenv run app --help` for the supported versions.
 
 ## Access the Migration Console
 

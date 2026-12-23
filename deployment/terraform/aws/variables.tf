@@ -248,6 +248,12 @@ variable "pod_identity_service_accounts" {
   ]
 }
 
+variable "log_retention_in_days" {
+  description = "Retention of the CloudWatch Logs group that Fluent Bit writes Migration Assistant pod logs to."
+  type        = number
+  default     = 30
+}
+
 variable "deploy_helm" {
   description = "Install the repository's Migration Assistant Helm chart after the EKS cluster is ready."
   type        = bool

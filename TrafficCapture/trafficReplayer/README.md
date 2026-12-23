@@ -130,6 +130,9 @@ A request tuple configuration uses the existing provider-list format. For exampl
 
 Save this as `request-tuples.json` and pass `--request-tuple-transformer-config-file request-tuples.json`.
 
+For the common case of keeping source-generated document IDs, use `--preserve-source-generated-ids` instead.
+It rewrites the request before the stages above, so do not combine it with a transform that appends the ID too.
+
 Reading a pending response suspends preparation for that request. The parsed final response triggers
 preparation to run again from the captured request. A captured close without response data supplies
 `{"Exception": "Response not received"}` in both this stage and the post-replay tuple. Malformed

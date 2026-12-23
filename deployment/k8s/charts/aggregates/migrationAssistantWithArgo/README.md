@@ -30,8 +30,11 @@ a schema baked into the container image.
 
 ## Installation
 
+From the repository root, build the chart and install it:
+
 ```bash
-helm install migration-assistant ./deployment/k8s/charts/aggregates/migrationAssistantWithArgo
+ma_chart=$(./deployment/k8s/stageHelmChart.sh)
+helm install migration-assistant "$ma_chart"
 ```
 
 ## Upgrading from Strimzi 0.5x releases

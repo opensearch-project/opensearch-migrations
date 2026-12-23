@@ -3,12 +3,15 @@
 Audience: This document is meant for **DEVELOPERS** looking to build/maintain a Kubernetes deployment of the Migration
 Assistant tools from this (opensearch-migrations) repository to support customers that want to Migrate their
 configurations and data from a source cluster to a target cluster. End-users should consult
-the [project's wiki](https://github.com/opensearch-project/opensearch-migrations/wiki) for detailed instructions to
+the [Migration Assistant documentation](https://docs.opensearch.org/latest/migration-assistant/) for detailed instructions to
 deploy and operate a production environment.
 
 This README focuses on the helm installation of the [Migration Assistant](charts/aggregates/migrationAssistantWithArgo)
 chart, which will install the migration console and resources required for it to perform migrations (e.g. Argo
 Workflows, metrics collectors, etc).
+
+For a map of the available deployment tools, see the [Helm chart reference](charts/README.md) and the
+[scripts reference](#scripts) below.
 
 **Notice**: The user is responsible for the cost of any underlying infrastructure required to operate the solution. We
 welcome feedback and contributions to optimize costs.
@@ -27,8 +30,7 @@ welcome feedback and contributions to optimize costs.
 | kindCleanup.sh                    | Cleanups the loal kind deployment                                                               |
 | kindTesting.sh                    | (Re)deploys a local kind cluster and installs the migration assistant with a source and target  |
 | localTestingCommon.sh             | Contains shared code for kindTesting.sh and kindCleanup.sh                                      |
-| package-transoforms.sh            | Builds and pushes an OCI image containing user transform files                                  |
-| redeployMigrationConsole.sh       | Removes possible image cache in kind and calls `helm upgrade` to redeploy the migration console |
+| package-transforms.sh             | Builds and pushes an OCI image containing user transform files                                  |
 | update_deps.sh                    | Updates dependencies of helm charts                                                             |
 | updateArgoWorkflowTemplate.sh     | Updates `clusterWorkflows.yaml` in case changes were made to it and need update in running argo |
 | workflowWeb.sh                    | Starts and port-forwards the packaged Workflow Web UI from the migration console                 |
@@ -72,6 +74,14 @@ Run `kindTesting.sh` first — it expects the control plane and clusters to exis
 
 ## Quick Start
 
+Run the source-install examples below from `deployment/k8s`. Build the chart after changing a dashboard generator or chart source:
+
+```bash
+ma_chart=$(./stageHelmChart.sh)
+```
+
+This runs `:deployment:k8s:stageMigrationAssistantHelmChart` and prints the installable chart directory. Release users can pass the published `.tgz` directly to Helm.
+
 ### EKS
 
 If you're looking to use EKS as your Kubernetes cluster, follow the
@@ -89,14 +99,13 @@ If you're looking to use Google Kubernetes Engine (GKE) as your Kubernetes clust
 the [GCP Terraform module](../terraform/gcp/README.md) provisions a GKE cluster, a GCS bucket for snapshots, and the
 Google Service Account / Workload Identity bindings required by the migration workflows.
 
-After `terraform apply` succeeds and you've fetched cluster credentials with
-`gcloud container clusters get-credentials`, install the Helm chart using the GKE overlay
+Terraform installs the chart as part of `terraform apply`. For a direct Helm install on an existing GKE cluster, use the GKE overlay
 [valuesGke.yaml](charts/aggregates/migrationAssistantWithArgo/valuesGke.yaml):
 
 ```bash
 helm install --create-namespace -n ma ma \
-  charts/aggregates/migrationAssistantWithArgo \
-  --values charts/aggregates/migrationAssistantWithArgo/valuesGke.yaml \
+  "$ma_chart" \
+  --values "$ma_chart/valuesGke.yaml" \
   --set gcp.project=<your-gcp-project>
 ```
 
@@ -105,14 +114,16 @@ workflow config) rather than at Helm-install time, in the same way S3 repositori
 
 ### AKS
 
-On Azure Kubernetes Service (AKS), install the Helm chart using the AKS overlay
+On Azure Kubernetes Service (AKS), the [Azure Terraform module](../terraform/azure/README.md) provisions the
+cluster, Blob Storage for snapshots, and the Workload ID federation, and can install the chart. To install it
+yourself, use the AKS overlay
 [valuesAks.yaml](charts/aggregates/migrationAssistantWithArgo/valuesAks.yaml), passing the client ID of the
 managed identity that Microsoft Entra Workload ID federates to the chart's service accounts:
 
 ```bash
 helm install --create-namespace -n ma ma \
-  charts/aggregates/migrationAssistantWithArgo \
-  --values charts/aggregates/migrationAssistantWithArgo/valuesAks.yaml \
+  "$ma_chart" \
+  --values "$ma_chart/valuesAks.yaml" \
   --set azure.workloadIdentityClientId=<managed-identity-client-id> \
   --set azureStorageConfiguration.accountName=<storage-account>
 ```
@@ -129,9 +140,9 @@ kubectl create secret generic azure-monitor-logs-credentials -n ma \
   --from-file=clientSecret=<path-to-client-secret-file>
 
 helm install -n ma ma \
-  charts/aggregates/migrationAssistantWithArgo \
-  --values charts/aggregates/migrationAssistantWithArgo/valuesAks.yaml \
-  --values charts/aggregates/migrationAssistantWithArgo/valuesAksMonitor.yaml \
+  "$ma_chart" \
+  --values "$ma_chart/valuesAks.yaml" \
+  --values "$ma_chart/valuesAksMonitor.yaml" \
   --set azure.workloadIdentityClientId=<managed-identity-client-id> \
   --set azureStorageConfiguration.accountName=<storage-account> \
   --set azure.monitor.tenantId=<tenant-id> \
@@ -210,6 +221,103 @@ If you want the kind cluster to run on OrbStack instead of Docker Desktop, switc
 running the script so `docker` and
 `kind` target the same backend.
 
+Before running `kindTesting.sh` for the first time, check these requirements.
+
+* Use kind v0.31.0 or later. The chart requires Kubernetes 1.35 or later, and older kind releases create clusters
+  with an older Kubernetes version by default, so the chart install fails.
+* Raise the host's inotify limits. kind nodes share the host kernel's limits, and Fluent Bit crashes with
+  `Too many open files` when they are low.
+
+  ```bash
+  sudo sysctl -w fs.inotify.max_user_instances=512 fs.inotify.max_user_watches=524288
+  ```
+
+* Set up the migration console's Python environment. Building the migration console image generates the Workflow
+  Web UI's OpenAPI document, which needs a Python environment that can import `console_link`.
+
+  ```bash
+  cd migrationConsole && PIPENV_VENV_IN_PROJECT=1 pipenv install --deploy
+  ```
+
+## Testing a Code Change in a Local kind Cluster
+
+After `kindTesting.sh` has deployed the Migration Assistant, you don't need to rerun it for every change. Rebuild
+only the image you changed, push it to the local registry, and restart the pods that use it.
+
+`kindTesting.sh` installs every Migration Assistant image with the `latest` tag, or with `LOCAL_IMAGE_TAG` if you set
+it, and with `pullPolicy: Always`. It passes the same policy to the pods that workflows create. A pod pulls the newest
+image for its tag whenever it starts, so pods started after the push run your change. Pods that are already running
+keep the old image until they restart.
+
+### 1. Rebuild the image you changed
+
+Run the Gradle task for the changed image from the repository root.
+
+| Code you changed | Gradle task |
+|------------------|-------------|
+| Migration console (`migrationConsole`), the Workflow Web UI, or the workflow templates and config processor in `orchestrationSpecs` | `:buildKit_migrationConsole_amd64` |
+| Reindex-from-Snapshot (`DocumentsFromSnapshotMigration` and the libraries it uses) | `:buildKit_reindexFromSnapshot_amd64` |
+| Traffic replayer | `:TrafficCapture:trafficReplayer:jib_amd64` |
+| Capture proxy | `:TrafficCapture:trafficCaptureProxyServer:jib_amd64` |
+
+Pass the same builder and registry that `kindTesting.sh` uses. This example rebuilds the migration console.
+
+```bash
+./gradlew :buildKit_migrationConsole_amd64 -Pbuilder=builder-kind-ma -PregistryEndpoint=localhost:5001
+```
+
+On an arm64 machine, such as Apple Silicon, replace `_amd64` with `_arm64`. Without a suffix, the task builds the image
+for both architectures, which takes longer and isn't needed for a local cluster.
+
+If you set `KIND_CLUSTER_NAME`, the builder is `builder-kind-<cluster name>`, and the kube context in the commands below
+is `kind-<cluster name>`. Always pass `-Pbuilder`, because without it Gradle derives the builder name from your current
+kube context, which may point at a different cluster.
+
+If you set `LOCAL_IMAGE_TAG` when you ran `kindTesting.sh`, pass the same tag to the build. Otherwise the build pushes
+`latest`, and the cluster doesn't pick up your change.
+
+```bash
+./gradlew :buildKit_migrationConsole_amd64 -Pbuilder=builder-kind-ma -PregistryEndpoint=localhost:5001 \
+  -PimageVersion=<your LOCAL_IMAGE_TAG> -PimageVersionOnly=true
+```
+
+Each task rebuilds the image and the base images it depends on, then pushes the image to the local registry. A
+migration console rebuild takes about a minute when nothing else has changed.
+
+### 2. Run the new image
+
+* **Migration console.** Restart the console so it pulls the new image.
+
+  ```bash
+  kubectl --context kind-ma -n ma rollout restart statefulset/migration-console
+  kubectl --context kind-ma -n ma rollout status statefulset/migration-console
+  ```
+
+* **Workflow templates.** The workflow templates are built into the migration console image, but a Helm hook
+  applies them to the cluster, so restarting the console does not update them. Build the chart and run a Helm
+  upgrade to apply them. `--reuse-values` keeps the image settings that `kindTesting.sh` passed on its command line.
+
+  ```bash
+  cd deployment/k8s
+  ma_chart=$(./stageHelmChart.sh)
+  helm --kube-context kind-ma -n ma upgrade ma "$ma_chart" --reuse-values --wait --timeout 10m
+  ```
+
+* **Reindex-from-Snapshot, traffic replayer and capture proxy.** Workflows create these pods, and new pods use the
+  new image. Submit a new workflow, or delete the running pods so their Deployments recreate them with the new
+  image.
+
+* **Helm chart changes.** Rerun `kindTesting.sh`. It reuses the existing cluster, rebuilds and pushes the images,
+  skipping build steps that are up to date, and upgrades both Helm releases with the right values. It doesn't
+  restart pods whose specification is unchanged, so if you also changed the migration console, restart it as
+  shown above.
+
+To confirm that a pod runs the new image, check that its image digest changes after the restart.
+
+```bash
+kubectl --context kind-ma -n ma get pod migration-console-0 -o jsonpath='{.status.containerStatuses[0].imageID}'
+```
+
 ## Deploying
 
 ### What Helm Manages (and what it doesn't manage)
@@ -254,7 +362,8 @@ uses those generated files for workflow-config validation.
 Run this to install this chart to a new K8s namespace named 'ma'
 
 ```bash
-helm install --create-namespace -n ma ma charts/aggregates/migrationAssistantWithArgo
+ma_chart=$(./stageHelmChart.sh)
+helm install --create-namespace -n ma ma "$ma_chart"
 ```
 
 To see what has been installed, run

@@ -7,7 +7,6 @@ MIGRATIONS_REPO_ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && git rev-parse 
 KUBE_CONTEXT="${KUBE_CONTEXT:-kind-release-schema-verification}"
 NAMESPACE="${NAMESPACE:-ma}"
 RELEASE_NAME="${RELEASE_NAME:-ma}"
-CHART_PATH="${CHART_PATH:-deployment/k8s/charts/aggregates/migrationAssistantWithArgo}"
 OUTPUT_PATH="${OUTPUT_PATH:-${PWD}/workflowMigration.schema.json}"
 HELM_TIMEOUT="${HELM_TIMEOUT:-5m}"
 ROLLOUT_TIMEOUT="${ROLLOUT_TIMEOUT:-300s}"
@@ -62,7 +61,11 @@ EOF
 
 cd "${MIGRATIONS_REPO_ROOT_DIR}"
 
-helm dependency update "${CHART_PATH}"
+if [[ -z "${CHART_PATH:-}" ]]; then
+  CHART_PATH=$(deployment/k8s/stageHelmChart.sh)
+elif [[ -d "$CHART_PATH" ]]; then
+  helm dependency update "$CHART_PATH"
+fi
 
 HELM_ARGS=(
   --kube-context "${KUBE_CONTEXT}"

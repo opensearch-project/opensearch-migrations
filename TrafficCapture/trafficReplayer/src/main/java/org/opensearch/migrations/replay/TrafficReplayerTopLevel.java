@@ -131,7 +131,7 @@ public final class TrafficReplayerTopLevel<P extends AutoCloseable, R, T>
         @NonNull BiFunction<
             ConnectionProcessingId,
             IReplayContexts.IConnectionContext,
-            RequestReplayOwner.RequestPreparer<HttpMessageAndTimestamp.Request, P>
+            RequestReplayOwner.RequestPreparer<HttpMessageAndTimestamp.Request, P, HttpMessageAndTimestamp.Response>
         > requestPreparerFactory,
         @NonNull RequestReplayOwner.RetryPolicy<P, R, HttpMessageAndTimestamp.Response> retryPolicy,
         @NonNull TargetChannelFactory<P, R> targetChannelFactory,
@@ -168,7 +168,7 @@ public final class TrafficReplayerTopLevel<P extends AutoCloseable, R, T>
             @NonNull BiFunction<
                 ConnectionProcessingId,
                 IReplayContexts.IConnectionContext,
-                RequestReplayOwner.RequestPreparer<HttpMessageAndTimestamp.Request, P>
+                RequestReplayOwner.RequestPreparer<HttpMessageAndTimestamp.Request, P, HttpMessageAndTimestamp.Response>
             > requestPreparerFactory,
             @NonNull RequestReplayOwner.RetryPolicy<P, R, HttpMessageAndTimestamp.Response> retryPolicy,
             @NonNull TargetChannelFactory<P, R> targetChannelFactory,
@@ -228,7 +228,7 @@ public final class TrafficReplayerTopLevel<P extends AutoCloseable, R, T>
             @NonNull BiFunction<
                 ConnectionProcessingId,
                 IReplayContexts.IConnectionContext,
-                RequestReplayOwner.RequestPreparer<HttpMessageAndTimestamp.Request, P>
+                RequestReplayOwner.RequestPreparer<HttpMessageAndTimestamp.Request, P, HttpMessageAndTimestamp.Response>
             > requestPreparerFactory,
             @NonNull RequestReplayOwner.RetryPolicy<P, R, HttpMessageAndTimestamp.Response> retryPolicy,
             @NonNull TargetChannelFactory<P, R> targetChannelFactory,
@@ -896,7 +896,8 @@ public final class TrafficReplayerTopLevel<P extends AutoCloseable, R, T>
 
     public static RequestReplayOwner.RequestPreparer<
         HttpMessageAndTimestamp.Request,
-        NettyPacketToHttpConsumer.PreparedRequest
+        NettyPacketToHttpConsumer.PreparedRequest,
+        HttpMessageAndTimestamp.Response
     > deployedRequestPreparer(
         @NonNull Supplier<IJsonTransformer> transformerSupplier,
         IAuthTransformerFactory authTransformerFactory,
@@ -916,7 +917,8 @@ public final class TrafficReplayerTopLevel<P extends AutoCloseable, R, T>
 
     public static RequestReplayOwner.RequestPreparer<
         HttpMessageAndTimestamp.Request,
-        NettyPacketToHttpConsumer.PreparedRequest
+        NettyPacketToHttpConsumer.PreparedRequest,
+        HttpMessageAndTimestamp.Response
     > deployedRequestPreparer(
         @NonNull Supplier<IJsonTransformer> transformerSupplier,
         IAuthTransformerFactory authTransformerFactory,
@@ -928,7 +930,9 @@ public final class TrafficReplayerTopLevel<P extends AutoCloseable, R, T>
     }
 
     public static RequestReplayOwner.RequestPreparer<
-        HttpMessageAndTimestamp.Request, NettyPacketToHttpConsumer.PreparedRequest
+        HttpMessageAndTimestamp.Request,
+        NettyPacketToHttpConsumer.PreparedRequest,
+        HttpMessageAndTimestamp.Response
     > deployedRequestPreparer(
         @NonNull Supplier<IJsonTransformer> transformerSupplier,
         IAuthTransformerFactory authTransformerFactory,
@@ -980,7 +984,8 @@ public final class TrafficReplayerTopLevel<P extends AutoCloseable, R, T>
 
     static RequestReplayOwner.RequestPreparer<
         HttpMessageAndTimestamp.Request,
-        NettyPacketToHttpConsumer.PreparedRequest
+        NettyPacketToHttpConsumer.PreparedRequest,
+        HttpMessageAndTimestamp.Response
     > deployedRequestPreparer(
         @NonNull Supplier<IJsonTransformer> transformerSupplier,
         IAuthTransformerFactory authTransformerFactory,
@@ -996,7 +1001,8 @@ public final class TrafficReplayerTopLevel<P extends AutoCloseable, R, T>
 
     private static RequestReplayOwner.RequestPreparer<
         HttpMessageAndTimestamp.Request,
-        NettyPacketToHttpConsumer.PreparedRequest
+        NettyPacketToHttpConsumer.PreparedRequest,
+        HttpMessageAndTimestamp.Response
     > deployedRequestPreparer(
         @NonNull Supplier<IJsonTransformer> transformerSupplier,
         IAuthTransformerFactory authTransformerFactory,
@@ -1007,7 +1013,9 @@ public final class TrafficReplayerTopLevel<P extends AutoCloseable, R, T>
         Supplier<IJsonTransformer> finalRequestTransformerSupplier
     ) {
         return (RequestReplayOwner.SourceAwareRequestPreparer<
-            HttpMessageAndTimestamp.Request, NettyPacketToHttpConsumer.PreparedRequest
+            HttpMessageAndTimestamp.Request,
+            NettyPacketToHttpConsumer.PreparedRequest,
+            HttpMessageAndTimestamp.Response
         >) (requestId, sourceRequest, replayContext, sourceResponse) -> {
             var completion = new CompletableFuture<RequestPreparationResult<
                 NettyPacketToHttpConsumer.PreparedRequest
@@ -1022,7 +1030,8 @@ public final class TrafficReplayerTopLevel<P extends AutoCloseable, R, T>
                 public Object get() {
                     if (!loaded) {
                         try {
-                            if (sourceResponse.get() instanceof HttpMessageAndTimestamp.Response response) {
+                            var response = sourceResponse.get();
+                            if (response != null) {
                                 value = ParsedHttpMessagesAsDicts.parseResponse(replayContext, response.packetBytes,
                                     response.getRequestForwardedTimestamp(), response.getFirstDataTimestamp(),
                                     response.getLastPacketTimestamp());
@@ -1126,7 +1135,8 @@ public final class TrafficReplayerTopLevel<P extends AutoCloseable, R, T>
                                         transformed.transformedOutput
                                     ),
                                     "packet interval factory returned null"
-                                )
+                                ),
+                                sourceRequest instanceof SourceGeneratedIdPreparer.SingleWriteWithSourceId
                             );
                         var result = new RequestPreparationReady<>(
                             prepared,

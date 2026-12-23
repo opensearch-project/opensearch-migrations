@@ -15,45 +15,37 @@ def helmChartVersionProvider = providers.environmentVariable('HELM_CHART_VERSION
         .orElse(provider { project.version.toString() })
 
 def chartSourceDir = layout.projectDirectory.dir('charts/aggregates/migrationAssistantWithArgo')
+def generatedDashboards = layout.buildDirectory.dir('generated/helm-dashboards')
 def stagedChartDirProvider = layout.buildDirectory.dir('helm-staging/migrationAssistantWithArgo')
 def packagedChartDirProvider = layout.buildDirectory.dir('helm-package-staging/migration-assistant')
 def helmPackageDirProvider = layout.buildDirectory.dir('helm-package')
 def cfnTemplatesDir = rootProject.layout.projectDirectory.dir('deployment/migration-assistant-solution/cdk.out-minified')
 
-tasks.register('stageMigrationAssistantHelmChart', Sync) {
-    description = 'Stage the Migration Assistant Helm chart with release-only distribution assets'
+def generateHelmDashboards = tasks.register('generateHelmDashboards', Exec) {
+    description = 'Generate the CloudWatch and Grafana dashboards for the Helm chart'
     group = 'helm'
-    dependsOn ':deployment:migration-assistant-solution:cdkSynthMinified'
+    inputs.files(fileTree('scripts') { include 'generate-*.py', 'generate-helm-dashboards.sh' })
+    outputs.dir generatedDashboards
+    commandLine 'bash', 'scripts/generate-helm-dashboards.sh', generatedDashboards.get().asFile
+}
 
+tasks.register('stageMigrationAssistantHelmChart', Sync) {
+    description = 'Build the installable Migration Assistant Helm chart with its dashboards'
+    group = 'helm'
     into stagedChartDirProvider
 
     from(chartSourceDir) {
         exclude 'infra/cfn/**'
+        rename 'Chart.yaml.in', 'Chart.yaml'
     }
-    from(cfnTemplatesDir) {
-        include '*-eks.template.json'
-        into 'infra/cfn'
-    }
-    doLast {
-        def stagedDir = stagedChartDirProvider.get().asFile
-        def cfnFiles = fileTree(new File(stagedDir, 'infra/cfn')) {
-            include '*-eks.template.json'
-        }.files
-        if (cfnFiles.size() < 2) {
-            throw new GradleException("expected EKS CFN templates in ${new File(stagedDir, 'infra/cfn')}, found ${cfnFiles.size()}")
-        }
-        def mirrorManifest = new File(stagedDir, 'infra/mirror/private-ecr-manifest.yaml')
-        if (!mirrorManifest.isFile()) {
-            throw new GradleException("missing ECR mirror manifest in staged chart: ${mirrorManifest}")
-        }
-    }
+    from(generateHelmDashboards)
 }
 
 tasks.register('stageMigrationAssistantHelmPackage', Sync) {
-    description = 'Stage the Migration Assistant Helm chart with release chart metadata'
+    description = 'Stage the Migration Assistant Helm chart with release metadata and bootstrap templates'
     group = 'helm'
-    dependsOn 'stageMigrationAssistantHelmChart'
-
+    dependsOn 'stageMigrationAssistantHelmChart', ':deployment:migration-assistant-solution:cdkSynthMinified'
+    inputs.property 'chartVersion', helmChartVersionProvider
     into packagedChartDirProvider
 
     from(stagedChartDirProvider) {
@@ -68,6 +60,23 @@ tasks.register('stageMigrationAssistantHelmPackage', Sync) {
                 return "appVersion: \"${helmChartVersionProvider.get()}\""
             }
             return line
+        }
+    }
+    from(cfnTemplatesDir) {
+        include '*-eks.template.json'
+        into 'infra/cfn'
+    }
+    doLast {
+        def stagedDir = packagedChartDirProvider.get().asFile
+        def cfnFiles = fileTree(new File(stagedDir, 'infra/cfn')) {
+            include '*-eks.template.json'
+        }.files
+        if (cfnFiles.size() < 2) {
+            throw new GradleException("expected EKS CFN templates in ${new File(stagedDir, 'infra/cfn')}, found ${cfnFiles.size()}")
+        }
+        def mirrorManifest = new File(stagedDir, 'infra/mirror/private-ecr-manifest.yaml')
+        if (!mirrorManifest.isFile()) {
+            throw new GradleException("missing ECR mirror manifest in staged chart: ${mirrorManifest}")
         }
     }
 }
@@ -95,13 +104,6 @@ tasks.register('testCaptureReplayGamedayScript', Exec) {
     description = 'Runs the capture/replay gameday helper parser self-test'
     group = 'verification'
     commandLine 'bash', layout.projectDirectory.file('scripts/capture-replay-gameday.sh').asFile, 'self-test'
-}
-
-tasks.register('test', Exec) {
-    description = 'Runs the Kubernetes deployment helper unit tests'
-    group = 'verification'
-    workingDir layout.projectDirectory
-    commandLine 'python3', '-m', 'unittest', 'discover', '-s', 'scripts/tests', '-p', 'test_*.py', '-v'
 }
 
 // The verification tasks below render the chart with `helm template`. Rather than requiring a local install, resolve
@@ -161,6 +163,15 @@ tasks.register('installHelmClient', Sync) {
     into helmClientDir
 }
 
+tasks.register('test', Exec) {
+    description = 'Runs the Kubernetes deployment helper unit tests'
+    group = 'verification'
+    dependsOn 'installHelmClient', 'stageMigrationAssistantHelmChart'
+    environment 'HELM', helmExecutable.get().asFile
+    workingDir layout.projectDirectory
+    commandLine 'python3', '-m', 'unittest', 'discover', '-s', 'scripts/tests', '-p', 'test_*.py', '-v'
+}
+
 tasks.register('verifyCaptureReplayObservability', Exec) {
     description = 'Smoke-tests Grafana and ACK dashboard wiring through the Helm chart'
     group = 'verification'
@@ -169,11 +180,11 @@ tasks.register('verifyCaptureReplayObservability', Exec) {
             layout.projectDirectory.file(
                     'scripts/verify-capture-replay-observability.py'
             ).asFile,
-            chartSourceDir.asFile,
+            stagedChartDirProvider.get().asFile,
             '--helm',
             helmExecutable.get().asFile
     )
-    dependsOn 'installHelmClient'
+    dependsOn 'installHelmClient', 'stageMigrationAssistantHelmChart'
 }
 
 tasks.register('verifyKafkaObservability', Exec) {
@@ -182,11 +193,11 @@ tasks.register('verifyKafkaObservability', Exec) {
     commandLine(
             'python3',
             layout.projectDirectory.file('scripts/verify-kafka-observability.py').asFile,
-            chartSourceDir.asFile,
+            stagedChartDirProvider.get().asFile,
             '--helm',
             helmExecutable.get().asFile
     )
-    dependsOn 'installHelmClient'
+    dependsOn 'installHelmClient', 'stageMigrationAssistantHelmChart'
 }
 
 tasks.register('verifyHelmUninstallTeardown', Exec) {
@@ -195,11 +206,11 @@ tasks.register('verifyHelmUninstallTeardown', Exec) {
     commandLine(
             'python3',
             layout.projectDirectory.file('scripts/verify-helm-uninstall-teardown.py').asFile,
-            chartSourceDir.asFile,
+            stagedChartDirProvider.get().asFile,
             '--helm',
             helmExecutable.get().asFile
     )
-    dependsOn 'installHelmClient'
+    dependsOn 'installHelmClient', 'stageMigrationAssistantHelmChart'
 }
 
 tasks.register('verifyWorkloadZoneSpread', Exec) {
@@ -208,11 +219,11 @@ tasks.register('verifyWorkloadZoneSpread', Exec) {
     commandLine(
             'python3',
             layout.projectDirectory.file('scripts/verify-workload-zone-spread.py').asFile,
-            chartSourceDir.asFile,
+            stagedChartDirProvider.get().asFile,
             '--helm',
             helmExecutable.get().asFile
     )
-    dependsOn 'installHelmClient'
+    dependsOn 'installHelmClient', 'stageMigrationAssistantHelmChart'
 }
 
 tasks.register('verifyAzureMonitorLogs', Exec) {
@@ -221,11 +232,11 @@ tasks.register('verifyAzureMonitorLogs', Exec) {
     commandLine(
             'python3',
             layout.projectDirectory.file('scripts/verify-azure-monitor-logs.py').asFile,
-            chartSourceDir.asFile,
+            stagedChartDirProvider.get().asFile,
             '--helm',
             helmExecutable.get().asFile
     )
-    dependsOn 'installHelmClient'
+    dependsOn 'installHelmClient', 'stageMigrationAssistantHelmChart'
 }
 
 tasks.register('verifyStrimziCrdUpgrade', Exec) {
@@ -234,11 +245,11 @@ tasks.register('verifyStrimziCrdUpgrade', Exec) {
     commandLine(
             'python3',
             layout.projectDirectory.file('scripts/verify-strimzi-crd-upgrade.py').asFile,
-            chartSourceDir.asFile,
+            stagedChartDirProvider.get().asFile,
             '--helm',
             helmExecutable.get().asFile
     )
-    dependsOn 'installHelmClient'
+    dependsOn 'installHelmClient', 'stageMigrationAssistantHelmChart'
 }
 
 tasks.register('verifyFluentBitPipeline', Exec) {
@@ -247,11 +258,11 @@ tasks.register('verifyFluentBitPipeline', Exec) {
     commandLine(
             'python3',
             layout.projectDirectory.file('scripts/verify-fluent-bit-pipeline.py').asFile,
-            chartSourceDir.asFile,
+            stagedChartDirProvider.get().asFile,
             '--helm',
             helmExecutable.get().asFile
     )
-    dependsOn 'installHelmClient'
+    dependsOn 'installHelmClient', 'stageMigrationAssistantHelmChart'
 }
 
 tasks.named('check') {

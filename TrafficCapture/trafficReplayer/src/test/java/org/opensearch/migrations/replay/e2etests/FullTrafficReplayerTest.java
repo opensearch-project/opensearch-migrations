@@ -398,15 +398,13 @@ public class FullTrafficReplayerTest {
                 TrafficReplayerTopLevel.deployedOwnerTaskRunner(),
                 (connectionId, connectionContext) -> {
                     var preparer = (RequestReplayOwner.SourceAwareRequestPreparer<
-                        HttpMessageAndTimestamp.Request, NettyPacketToHttpConsumer.PreparedRequest
-                    >) TrafficReplayerTopLevel.deployedRequestPreparer(
+                        HttpMessageAndTimestamp.Request, NettyPacketToHttpConsumer.PreparedRequest, HttpMessageAndTimestamp.Response>) TrafficReplayerTopLevel.deployedRequestPreparer(
                         requestTransformerSupplier, null, 1.0, rootContext.getResourceOwnershipMetrics(), requestTupleTransformerSupplier,
                         requestTupleTransformerSupplier == null ? null
                             : () -> new TransformationLoader().getTransformerFactoryLoader("tuple-target", "tuple-tests", null));
                     return (RequestReplayOwner.SourceAwareRequestPreparer<
-                        HttpMessageAndTimestamp.Request, NettyPacketToHttpConsumer.PreparedRequest
-                    >) (requestId, sourceRequest, transformationContext, sourceResponse) -> {
-                        var operation = preparer.begin(requestId, sourceRequest, transformationContext, sourceResponse);
+                        HttpMessageAndTimestamp.Request, NettyPacketToHttpConsumer.PreparedRequest, HttpMessageAndTimestamp.Response>) (requestId, sourceRequest, transformationContext, sourceResponse) -> {
+                        var operation = preparer.beginWithLazySourceResponse(requestId, sourceRequest, transformationContext, sourceResponse);
                         operation.completion().whenComplete((result, failure) -> {
                             if (org.opensearch.migrations.utils.TrackedFuture.unwindPossibleCompletionException(failure)
                                 instanceof RequestReplayOwner.SourceResponsePendingException) {

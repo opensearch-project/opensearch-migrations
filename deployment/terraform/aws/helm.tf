@@ -4,12 +4,13 @@ resource "helm_release" "migration_assistant" {
   name             = var.namespace
   namespace        = var.namespace
   create_namespace = true
-  chart            = "${path.module}/../../k8s/charts/aggregates/migrationAssistantWithArgo"
+  chart            = "${path.module}/../../k8s/build/helm-staging/migrationAssistantWithArgo"
   timeout          = var.helm_timeout_seconds
   wait             = true
   cleanup_on_fail  = true
 
   values = [
+    # Terraform evaluates file() during validation, even for infrastructure-only configurations.
     file("${path.module}/../../k8s/charts/aggregates/migrationAssistantWithArgo/valuesEks.yaml"),
   ]
 
@@ -25,6 +26,10 @@ resource "helm_release" "migration_assistant" {
     {
       name  = "aws.account"
       value = data.aws_caller_identity.current.account_id
+    },
+    {
+      name  = "aws.eksClusterName"
+      value = aws_eks_cluster.migration.name
     },
     {
       name  = "defaultBucketConfiguration.snapshotRoleArn"
@@ -89,6 +94,8 @@ resource "helm_release" "migration_assistant" {
   # `helm uninstall`. Without these edges the graph leaves the release unordered against
   # networking, and a destroy can tear down endpoints, NAT, and routes while the uninstall
   # hooks are still running, which fails the uninstall and aborts the destroy partway.
+  # The NAT gateways and public subnets reach the internet through the public routes, so those are
+  # part of the path.
   depends_on = [
     aws_eks_access_policy_association.account_readonly,
     aws_eks_pod_identity_association.migration,
@@ -96,6 +103,10 @@ resource "helm_release" "migration_assistant" {
     aws_vpc_endpoint.interface,
     aws_nat_gateway.migration,
     aws_route.private_ipv4,
+    aws_route.private_ipv6,
     aws_route_table_association.private,
+    aws_route.public_ipv4,
+    aws_route.public_ipv6,
+    aws_route_table_association.public,
   ]
 }

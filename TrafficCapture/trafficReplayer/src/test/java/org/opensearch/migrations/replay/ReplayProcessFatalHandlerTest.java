@@ -215,7 +215,8 @@ class ReplayProcessFatalHandlerTest {
 
     private static RequestReplayOwner.RequestPreparer<
         HttpMessageAndTimestamp.Request,
-        NettyPacketToHttpConsumer.PreparedRequest
+        NettyPacketToHttpConsumer.PreparedRequest,
+        HttpMessageAndTimestamp.Response
     > skippedPreparer() {
         return (requestId, sourceRequest, context) ->
             new RequestReplayOwner.PreparationOperation<>() {

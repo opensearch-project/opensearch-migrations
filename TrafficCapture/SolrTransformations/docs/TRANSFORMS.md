@@ -307,8 +307,6 @@ classDiagram
     HttpResponseMessage --> HttpHeaders
 ```
 
-The types also define the tuple schema (`SourceTargetTuple`) used by the replayer's tuple transforms, though the shim currently only uses the v2 request/response schema.
-
 ---
 
 ## Testing

@@ -134,21 +134,66 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
     }
 
     @FunctionalInterface
-    public interface RequestPreparer<S, P> {
+    public interface RequestPreparer<S, P, F> {
         PreparationOperation<P> begin(
             ReplayRequestId requestId,
             S sourceRequest,
             IReplayContexts.IRequestTransformationContext replayContext
         );
-    }
 
-    @FunctionalInterface
-    public interface SourceAwareRequestPreparer<S, P> extends RequestPreparer<S, P> {
-        PreparationOperation<P> begin(
+        /**
+         * Whether preparing this request needs its source response, such as an ID the source generated. A preparer
+         * that returns true should also override the four-argument {@code begin}, which receives the response.
+         */
+        default boolean requiresSourceResponse(S sourceRequest) {
+            return false;
+        }
+
+        /**
+         * Called instead of the three-argument form for requests that {@link #requiresSourceResponse} selects, once
+         * their source response is resolved. The default ignores the response.
+         */
+        default PreparationOperation<P> begin(
             ReplayRequestId requestId,
             S sourceRequest,
             IReplayContexts.IRequestTransformationContext replayContext,
-            Supplier<Object> sourceResponse
+            RetrySourceResponse<F> sourceResponse
+        ) {
+            return begin(requestId, sourceRequest, replayContext);
+        }
+
+        /**
+         * The form the request owner calls. Preparers that wrap another one pass both arguments through.
+         *
+         * @param retrySourceResponse null when {@link #requiresSourceResponse} did not select the request
+         * @param sourceResponse see {@link SourceAwareRequestPreparer}
+         */
+        default PreparationOperation<P> begin(
+            ReplayRequestId requestId,
+            S sourceRequest,
+            IReplayContexts.IRequestTransformationContext replayContext,
+            RetrySourceResponse<F> retrySourceResponse,
+            Supplier<F> sourceResponse
+        ) {
+            return retrySourceResponse == null
+                ? begin(requestId, sourceRequest, replayContext)
+                : begin(requestId, sourceRequest, replayContext, retrySourceResponse);
+        }
+    }
+
+    /** A preparer that may read the source response while preparing, without waiting for it up front. */
+    @FunctionalInterface
+    public interface SourceAwareRequestPreparer<S, P, F> extends RequestPreparer<S, P, F> {
+        /**
+         * @param sourceResponse returns the source response, or null if the source sent none. Throws
+         *     {@link SourceResponsePendingException} while it is unresolved; failing the preparation with that
+         *     exception runs it again once the response resolves.
+         */
+        PreparationOperation<P> beginWithLazySourceResponse(
+            ReplayRequestId requestId,
+            S sourceRequest,
+            IReplayContexts.IRequestTransformationContext replayContext,
+            Supplier<F> sourceResponse
         );
 
         @Override
@@ -157,7 +202,18 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
             S sourceRequest,
             IReplayContexts.IRequestTransformationContext replayContext
         ) {
-            return begin(requestId, sourceRequest, replayContext, () -> null);
+            return beginWithLazySourceResponse(requestId, sourceRequest, replayContext, () -> null);
+        }
+
+        @Override
+        default PreparationOperation<P> begin(
+            ReplayRequestId requestId,
+            S sourceRequest,
+            IReplayContexts.IRequestTransformationContext replayContext,
+            RetrySourceResponse<F> retrySourceResponse,
+            Supplier<F> sourceResponse
+        ) {
+            return beginWithLazySourceResponse(requestId, sourceRequest, replayContext, sourceResponse);
         }
     }
 
@@ -230,12 +286,17 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
 
     private sealed interface PreparationState<P>
         permits PreparationState.Admitted,
+            PreparationState.WaitingForSourceResponse,
             PreparationState.Preparing,
-            PreparationState.WaitingForSource,
+            PreparationState.WaitingForLazySourceResponse,
             PreparationState.Ready,
             PreparationState.Cancelled {
 
         record Admitted<P>() implements PreparationState<P> {}
+
+        record WaitingForSourceResponse<P>(
+            OutstandingOperationRegistry.Registration registration
+        ) implements PreparationState<P> {}
 
         record Preparing<P>(
             PreparationOperation<P> operation,
@@ -243,7 +304,7 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
             IReplayContexts.IRequestTransformationContext replayContext
         ) implements PreparationState<P> {}
 
-        record WaitingForSource<P>(
+        record WaitingForLazySourceResponse<P>(
             OutstandingOperationRegistry.Registration registration
         ) implements PreparationState<P> {}
 
@@ -385,7 +446,7 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
     private final EventLoop eventLoop;
     private final Clock clock;
     private final LongSupplier nanoTime;
-    private final RequestPreparer<S, P> preparer;
+    private final RequestPreparer<S, P, F> preparer;
     private final RetryPolicy<P, R, F> retryPolicy;
     private final int maximumResponseRetries;
     private final TargetChannelPort<P, R> targetChannel;
@@ -427,7 +488,7 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
         @NonNull EventLoop eventLoop,
         @NonNull Clock clock,
         @NonNull LongSupplier nanoTime,
-        @NonNull RequestPreparer<S, P> preparer,
+        @NonNull RequestPreparer<S, P, F> preparer,
         @NonNull RetryPolicy<P, R, F> retryPolicy,
         @NonNull TargetChannelPort<P, R> targetChannel,
         @NonNull TupleFactory<S, P, R, F, T> tupleFactory,
@@ -500,6 +561,39 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
             );
             return;
         }
+        final boolean needsSource;
+        try {
+            needsSource = preparer.requiresSourceResponse(sourceRequest);
+        } catch (Throwable failure) {
+            impossible("request preparation source-response requirement", failure);
+            return;
+        }
+        if (!needsSource) {
+            startPreparation(null);
+        } else if (retrySourceState instanceof RetrySourceState.Unresolved<F>) {
+            preparationState = new PreparationState.WaitingForSourceResponse<>(
+                operations.register(
+                    partitionGenerationId(),
+                    connectionProcessingId(),
+                    requestId(),
+                    OperationType.RETRY_SOURCE_RESPONSE_WAIT,
+                    nominalTargetTime,
+                    WaitReason.WAITING_FOR_SOURCE_RESPONSE_BEFORE_PREPARATION
+                )
+            );
+        } else {
+            startPreparation(retrySourceForPreparation());
+        }
+    }
+
+    private RetrySourceResponse<F> retrySourceForPreparation() {
+        return retrySourceState instanceof RetrySourceState.Complete<F> complete
+            ? new CompleteSourceResponseForRetry<>(complete.response())
+            : new SourceResponseUnavailableForRetry<>();
+    }
+
+    /** @param sourceResponse null when the preparer does not need the source response */
+    private void startPreparation(RetrySourceResponse<F> sourceResponse) {
         var registration = operations.register(
             partitionGenerationId(),
             connectionProcessingId(),
@@ -512,9 +606,13 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
         var transformationContext = replayContext.createTransformationContext();
         try {
             operation = Objects.requireNonNull(
-                preparer instanceof SourceAwareRequestPreparer<S, P> sourceAware
-                    ? sourceAware.begin(requestId(), sourceRequest, transformationContext, preparationSource())
-                    : preparer.begin(requestId(), sourceRequest, transformationContext),
+                preparer.begin(
+                    requestId(),
+                    sourceRequest,
+                    transformationContext,
+                    sourceResponse,
+                    lazySourceResponse()
+                ),
                 "request preparer returned no operation"
             );
             preparationState = new PreparationState.Preparing<>(
@@ -610,18 +708,30 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
         tryStartTuple();
     }
 
-    private Supplier<Object> preparationSource() {
-        if (finalSourceState instanceof FinalSourceState.Incomplete<F>) {
-            return () -> null;
-        }
+    /**
+     * Intake reports a complete response to the retry state just before the final state, so either one supplies it.
+     * A closed or expired retry window does not resolve it: the final response can still arrive.
+     */
+    private boolean lazySourceResponseResolved() {
+        return retrySourceState instanceof RetrySourceState.Complete<F>
+            || !(finalSourceState instanceof FinalSourceState.Unresolved<F>);
+    }
+
+    private Supplier<F> lazySourceResponse() {
         if (finalSourceState instanceof FinalSourceState.Complete<F> complete) {
             return complete::response;
+        }
+        if (retrySourceState instanceof RetrySourceState.Complete<F> complete) {
+            return complete::response;
+        }
+        if (finalSourceState instanceof FinalSourceState.Incomplete<F>) {
+            return () -> null;
         }
         return () -> { throw new SourceResponsePendingException(); };
     }
 
-    private void resumePreparationAfterSource() {
-        if (preparationState instanceof PreparationState.WaitingForSource<P> waiting) {
+    private void resumePreparationAfterLazySourceResponse() {
+        if (preparationState instanceof PreparationState.WaitingForLazySourceResponse<P> waiting) {
             operations.complete(waiting.registration());
             preparationState = new PreparationState.Admitted<>();
             beginPreparation();
@@ -750,12 +860,12 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
             if (cancellationState instanceof CancellationState.Forced forced) {
                 preparationState = new PreparationState.Cancelled<>(forced.cause());
                 tryEmitCleanup();
-            } else if (!(finalSourceState instanceof FinalSourceState.Unresolved<F>)) {
+            } else if (lazySourceResponseResolved()) {
                 beginPreparation();
             } else {
                 var wait = operations.register(partitionGenerationId(), connectionProcessingId(), requestId(),
                     OperationType.REQUEST_PREPARATION, nominalTargetTime, WaitReason.WAITING_FOR_FINAL_SOURCE_RESPONSE);
-                preparationState = new PreparationState.WaitingForSource<>(wait);
+                preparationState = new PreparationState.WaitingForLazySourceResponse<>(wait);
             }
             return;
         }
@@ -1359,8 +1469,13 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
     }
 
     private void sourceResponseChanged() {
-        if (!(finalSourceState instanceof FinalSourceState.Unresolved<F>)) {
-            resumePreparationAfterSource();
+        if (lazySourceResponseResolved()) {
+            resumePreparationAfterLazySourceResponse();
+        }
+        if (preparationState instanceof PreparationState.WaitingForSourceResponse<P> waiting
+            && !(retrySourceState instanceof RetrySourceState.Unresolved<F>)) {
+            operations.complete(waiting.registration());
+            startPreparation(retrySourceForPreparation());
         }
         if (targetServerState
             instanceof TargetServerState.WaitingForRetrySourceResponse<R> waiting) {
@@ -1603,6 +1718,10 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
         switch (preparationState) {
             case PreparationState.Admitted<P> ignored ->
                 preparationState = new PreparationState.Cancelled<>(cause);
+            case PreparationState.WaitingForSourceResponse<P> waiting -> {
+                operations.complete(waiting.registration());
+                preparationState = new PreparationState.Cancelled<>(cause);
+            }
             case PreparationState.Preparing<P> preparing -> {
                 try {
                     preparing.operation().cancel(cause);
@@ -1610,7 +1729,7 @@ public final class RequestReplayOwner<S, P extends AutoCloseable, R, F, T> {
                     impossible("request preparation cancellation", failure);
                 }
             }
-            case PreparationState.WaitingForSource<P> waiting -> {
+            case PreparationState.WaitingForLazySourceResponse<P> waiting -> {
                 operations.complete(waiting.registration());
                 preparationState = new PreparationState.Cancelled<>(cause);
             }

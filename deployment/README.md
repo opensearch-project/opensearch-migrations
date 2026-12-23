@@ -6,7 +6,7 @@ This directory is aimed at housing deployment/distribution methods for various m
 ### Deploying the Migration Assistant (EKS) Solution
 
 Current and future development of the Migration Assistant is built upon Kubernetes (K8s).  
-See the [user guide](https://github.com/opensearch-project/opensearch-migrations/wiki) for instructions 
+See the [user guide](https://docs.opensearch.org/latest/migration-assistant/migration-phases/deploy/deploy-on-amazon-eks/) for instructions 
 to install Migration Assistant into EKS.  
 Use the additive [AWS Terraform module](./terraform/aws/README.md) to provision
 the EKS infrastructure without CloudFormation, or see the existing
@@ -23,6 +23,18 @@ workflows. The Helm chart is installed with the GKE-specific overlay
 
 See [deployment/terraform/gcp/README.md](./terraform/gcp/README.md) for the full
 walkthrough, and [deployment/k8s/README.md](./k8s/README.md#gke) for the GKE
+Kubernetes quick start.
+
+### Deploying the Migration Assistant (AKS) Solution
+
+The Migration Assistant can also be deployed to Azure Kubernetes Service (AKS) using
+the Azure Terraform module, which provisions an AKS cluster, a Blob Storage account for
+snapshots, and the Microsoft Entra Workload ID federation required by the migration
+workflows. The Helm chart is installed with the AKS-specific overlay
+[`valuesAks.yaml`](./k8s/charts/aggregates/migrationAssistantWithArgo/valuesAks.yaml).
+
+See [deployment/terraform/azure/README.md](./terraform/azure/README.md) for the full
+walkthrough, and [deployment/k8s/README.md](./k8s/README.md#aks) for the AKS
 Kubernetes quick start.
 
 ### Deploying Migration solution with Docker

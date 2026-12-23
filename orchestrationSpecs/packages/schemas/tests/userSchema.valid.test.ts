@@ -123,6 +123,63 @@ describe("valid configs parse successfully", () => {
         expect(OVERALL_MIGRATION_CONFIG.safeParse(config).success).toBe(true);
     });
 
+    it("allows preserveSourceGeneratedIds only for Elasticsearch and OpenSearch sources", () => {
+        const config: any = {
+            sourceClusters: {
+                source: {
+                    endpoint: "https://source.example.com:9200",
+                    version: "ES 7.17.29",
+                },
+            },
+            targetClusters: {
+                target: {
+                    endpoint: "https://target.example.com:9200",
+                },
+            },
+            traffic: {
+                kafkaClusters: {
+                    default: {
+                        autoCreate: {},
+                        topics: {capture: {}},
+                    },
+                },
+                proxies: {
+                    capture: {
+                        source: "source",
+                        kafka: "default",
+                        kafkaTopic: "capture",
+                        proxyConfig: {listenPort: 9201},
+                    },
+                },
+                replayers: {
+                    replay: {
+                        fromCapturedTraffic: "capture",
+                        toTarget: "target",
+                        replayerConfig: {preserveSourceGeneratedIds: true},
+                    },
+                },
+            },
+        };
+
+        const elasticsearch = OVERALL_MIGRATION_CONFIG.safeParse(config);
+        if (!elasticsearch.success) {
+            throw new Error(elasticsearch.error.issues.map(i => `${i.path.join(".")}: ${i.message}`).join("\n"));
+        }
+        expect(elasticsearch.data.traffic?.replayers?.replay.replayerConfig?.preserveSourceGeneratedIds).toBe(true);
+
+        config.sourceClusters.source.version = "SOLR 8.11.4";
+        const solr = OVERALL_MIGRATION_CONFIG.safeParse(config);
+        expect(solr.success).toBe(false);
+        if (!solr.success) {
+            expect(solr.error.issues).toContainEqual(
+                expect.objectContaining({
+                    path: ["traffic", "replayers", "replay", "replayerConfig", "preserveSourceGeneratedIds"],
+                    message: expect.stringContaining("supports only Elasticsearch and OpenSearch sources"),
+                }),
+            );
+        }
+    });
+
     it("requires positive integer partition and replica topic overrides", () => {
         for (const [field, value] of [
             ["partitions", 0],

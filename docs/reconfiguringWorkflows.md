@@ -150,8 +150,9 @@ selects the command:
 | `change` | denial does **not** contain "Impossible" — a **Gated** field changed | Approve to let the workflow annotate the resource and retry the apply | `workflow approve change <resource>` |
 | `retry` | denial contains "Impossible" — an **Impossible** field changed | Reset the resource and submit a replacement workflow. The current workflow cannot recreate initializer-owned resources. | `workflow reset <resource> --resubmit` |
 
-`workflow approve change --list` and `workflow approve retry --list` enumerate
-waiting runtime gates. Retry list output points to the reset-and-resubmit
+`workflow approve change --list` shows existing pending gates as `No change triggered`
+before the workflow reaches them. A gated change appears as waiting once `waitForFix` runs.
+`workflow approve retry --list` shows waiting retry gates and points to the reset-and-resubmit
 command; retry gates themselves cannot be safely approved. Approving a `change`
 gate drives the `patchApproval → resetGate → retryLoop` path above: the approval annotation
 (`migrations.opensearch.org/approved-during-run`) is written onto the resource, the gate is reset
@@ -260,6 +261,14 @@ This means a change to `podReplicas` (not in any `checksumFor`) changes the self
 
 ### CaptureProxy (`migrations.opensearch.org/CaptureProxy`)
 
+To inspect the options in a proxy Deployment, set `PROXY_DEPLOYMENT` to its name and decode
+the base64 JSON argument following `---INLINE-JSON` in the proxy container.
+
+```bash
+kubectl -n ma get deployment "$PROXY_DEPLOYMENT" -o json |
+  jq '.spec.template.spec.containers[] | select(.name == "proxy") | .args[1] | @base64d | fromjson'
+```
+
 Downstream dependencies that consume the proxy's checksum:
 - **Snapshot** — waits for the proxy to be Ready before creating a snapshot of the source cluster
 - **Replayer** — replays the captured traffic; sensitive to anything that changes what traffic is captured or how it's encoded
@@ -302,6 +311,7 @@ The replayer has no downstream dependencies — nothing waits on it. The checksu
 | `spec.kafkaTrafficEnableMSKAuth` | Impossible | Kafka auth mode — changing breaks the consumer connection | N/A | ✅ |
 | `spec.kafkaTrafficPropertyFile` | Impossible | Kafka connection properties — fundamental to consumer setup | N/A | ✅ |
 | `spec.removeAuthHeader` | **Gated** | Toggles auth header stripping | Yes (rolling) | ✅ |
+| `spec.preserveSourceGeneratedIds` | **Gated** | Changes the document IDs replayed writes get on the target | Yes (rolling) | ✅ |
 | `spec.transformerConfig` | **Gated** | Changes traffic transformation — could corrupt replay | Yes (rolling) | ✅ |
 | `spec.transformerConfigEncoded` | **Gated** | Same as above, different encoding | Yes (rolling) | ✅ |
 | `spec.transformerConfigFile` | **Gated** | Same as above, file reference | Yes (rolling) | ✅ |

@@ -4,6 +4,7 @@ These exercise pure manifest rendering plus the kubectl apply/logs/delete
 sequencing, with subprocess and the k8s client mocked. No cluster required.
 """
 import subprocess
+import sys
 import types
 
 import pytest
@@ -191,7 +192,7 @@ def _completed(returncode=0, stdout="", stderr=""):
     return subprocess.CompletedProcess(args=[], returncode=returncode, stdout=stdout, stderr=stderr)
 
 
-def test_launch_applies_streams_and_deletes(monkeypatch, mocker):
+def test_launch_applies_streams_and_deletes(monkeypatch, mocker, tmp_path):
     _patch_k8s(mocker)
     k = _scram(monkeypatch)
     calls = []
@@ -202,18 +203,31 @@ def test_launch_applies_streams_and_deletes(monkeypatch, mocker):
             return _completed(0, stdout="pod/kafka-dump created")
         if "wait" in cmd:
             return _completed(0)
-        if "logs" in cmd:
-            return _completed(0, stdout="msg 0: GET /_cat/indices\nmsg 1: ...")
         if "delete" in cmd:
             return _completed(0)
         return _completed(0)
 
     mocker.patch("subprocess.run", side_effect=fake_run)
+    release = tmp_path / "record-received"
+    child = ["import os, sys, time", "print('GET /_cat/indices', flush=True)",
+             "while not os.path.exists(sys.argv[1]): time.sleep(0.01)"]
+    popen = subprocess.Popen
+
+    def fake_logs(cmd, **kwargs):
+        calls.append(cmd)
+        return popen([sys.executable, "-c", "\n".join(child), str(release)], **kwargs)
+
+    mocker.patch("subprocess.Popen", side_effect=fake_logs)
     out = []
+
+    def echo(line):
+        out.append(line)
+        if line == "GET /_cat/indices":
+            release.touch()  # The producer can only exit after its record reaches the console.
+
     res = launch_dump_pod(k, namespace="ma", topic="capture-proxy", mode="dump-both",
-                          start_offset=7, end_offset=640, echo=out.append)
+                          start_offset=7, end_offset=640, pod_timeout_seconds=5, echo=echo)
     assert res.success
-    verbs = [c[c.index("-n") + 2] if "-n" in c else c for c in calls]  # noqa
     joined = [" ".join(c) for c in calls]
     assert any("apply -f -" in j for j in joined)
     assert any("logs -f" in j for j in joined)
@@ -232,16 +246,18 @@ def test_launch_deletes_pod_even_when_logs_fail(monkeypatch, mocker):
             return _completed(0)
         if "wait" in cmd:
             return _completed(0)
-        if "logs" in cmd:
-            raise subprocess.TimeoutExpired(cmd=cmd, timeout=1)
         if "delete" in cmd:
             seen["deleted"] = True
             return _completed(0)
         return _completed(0)
 
     mocker.patch("subprocess.run", side_effect=fake_run)
-    res = launch_dump_pod(k, namespace="ma", topic="capture-proxy", echo=lambda *_: None)
+    popen = subprocess.Popen
+    mocker.patch("subprocess.Popen", side_effect=lambda cmd, **kw: popen(
+        [sys.executable, "-c", "import time; time.sleep(30)"], **kw))
+    res = launch_dump_pod(k, namespace="ma", topic="capture-proxy", pod_timeout_seconds=1, echo=lambda *_: None)
     assert not res.success
+    assert "did not finish within 1s" in res.value
     assert seen["deleted"], "dump pod must be deleted even when the log stream times out"
 
 

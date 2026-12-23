@@ -20,7 +20,17 @@ concurrency:
   cancel-in-progress: ${{ !(github.event_name == 'push' && github.repository == 'opensearch-project/opensearch-migrations' && github.ref == 'refs/heads/main') }}
 
 jobs:
+  # Pull requests that only add or edit Markdown skip every job below except link-checker.
+  # gradle-tests is skipped because the jobs it needs are.
+  changes:
+    uses: ./.github/workflows/detect-docs-only.yml
+    permissions:
+      contents: read
+      pull-requests: read
+
   gradle-extended-check:
+    needs: changes
+    if: needs.changes.outputs.docs-only != 'true'
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
@@ -40,6 +50,8 @@ jobs:
           OS_MIGRATIONS_GRADLE_SCAN_TOS_AGREE_AND_ENABLED: ''
 
   gradle-build-macos:
+    needs: changes
+    if: needs.changes.outputs.docs-only != 'true'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -53,6 +65,8 @@ jobs:
           OS_MIGRATIONS_GRADLE_SCAN_TOS_AGREE_AND_ENABLED: ''
 
   python-lint:
+    needs: changes
+    if: needs.changes.outputs.docs-only != 'true'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -66,6 +80,8 @@ jobs:
           flake8 $(git ls-files '*.py')
 
   python-tests:
+    needs: changes
+    if: needs.changes.outputs.docs-only != 'true'
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
@@ -147,6 +163,8 @@ jobs:
           docker image list --format '{{ if ne .Repository "<none>" }}{{ .Repository }}{{ if ne .Tag "<none>" }}:{{ .Tag }}{{ end }}{{ else }}{{ .ID }}{{ end }}'
 
   jenkins-kind-setup-script-tests:
+    needs: changes
+    if: needs.changes.outputs.docs-only != 'true'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -156,6 +174,8 @@ jobs:
         run: ./deployment/k8s/tests/workflowWebScriptTest.sh
 
   gradle-repository-tests:
+    needs: changes
+    if: needs.changes.outputs.docs-only != 'true'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -167,6 +187,8 @@ jobs:
         run: python3 -m unittest discover -s gradle/tests -v
 
   generate-test-matrix:
+    needs: changes
+    if: needs.changes.outputs.docs-only != 'true'
     runs-on: ubuntu-22.04
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
@@ -181,6 +203,8 @@ jobs:
           echo "matrix=$(IFS=,; echo "[${indices[*]}]")" >> $GITHUB_OUTPUT
 
   seed-gradle-test-docker-cache:
+    needs: changes
+    if: needs.changes.outputs.docs-only != 'true'
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
@@ -298,6 +322,8 @@ jobs:
           docker system df -v
 
   node-tests:
+    needs: changes
+    if: needs.changes.outputs.docs-only != 'true'
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
@@ -325,6 +351,10 @@ jobs:
         run: pipenv install --deploy
       - name: Install NPM dependencies
         run: npm ci
+      - name: Stage Helm chart for workflow template tests
+        if: matrix.npm-project == './orchestrationSpecs'
+        working-directory: .
+        run: ./gradlew :deployment:k8s:stageMigrationAssistantHelmChart
       - name: Type-check the workflow WebUI
         if: matrix.npm-project == './migrationConsole/web'
         run: npm run typecheck
@@ -366,6 +396,8 @@ jobs:
           verbose: true
 
   mountable-transforms-k8s-test:
+    needs: changes
+    if: needs.changes.outputs.docs-only != 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 25
     steps:
@@ -409,12 +441,19 @@ jobs:
           GITHUB_TOKEN: ${{secrets.GITHUB_TOKEN}}
 
   gcp-terraform-test:
+    needs: changes
+    if: needs.changes.outputs.docs-only != 'true'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:
           terraform_wrapper: false
+      - uses: ./.github/actions/setup-env
+        with:
+          gradle-cache-enabled: true
+      - name: Stage Migration Assistant Helm chart
+        run: ./gradlew :deployment:k8s:stageMigrationAssistantHelmChart
       - name: terraform test (GCP module)
         # Plan-time tests only; no cloud credentials required.
         working-directory: deployment/terraform/gcp
@@ -423,6 +462,8 @@ jobs:
           terraform test
 
   aws-terraform-test:
+    needs: changes
+    if: needs.changes.outputs.docs-only != 'true'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -437,6 +478,8 @@ jobs:
           terraform test
 
   azure-terraform-test:
+    needs: changes
+    if: needs.changes.outputs.docs-only != 'true'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -449,8 +492,14 @@ jobs:
         run: |
           terraform init -backend=false
           terraform test
+          for module in modules/connectivity/private-endpoint modules/connectivity/vnet-peering; do
+            terraform -chdir="$module" init -backend=false
+            terraform -chdir="$module" test
+          done
 
   codeql-analyze:
+    needs: changes
+    if: needs.changes.outputs.docs-only != 'true'
     name: CodeQL (${{ matrix.language }})
     runs-on: ubuntu-22.04
     permissions:
@@ -465,15 +514,17 @@ jobs:
         - language: python
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4
+    - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
       with:
         languages: ${{ matrix.language }}
         build-mode: none
-    - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4
+    - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
       with:
         category: "/language:${{matrix.language}}"
 
   sonarqube-analysis:
+    needs: changes
+    if: needs.changes.outputs.docs-only != 'true'
     name: SonarQube Analysis
     runs-on: ubuntu-22.04
     services:
@@ -585,9 +636,12 @@ jobs:
 
   all-ci-checks-pass:
     needs:
+      # Without this, a failed detection would skip (not fail) every job that needs it and this check would pass.
+      - changes
       - python-tests
       - jenkins-kind-setup-script-tests
       - gradle-repository-tests
+      - generate-test-matrix
       - seed-gradle-test-docker-cache
       - gradle-tests
       - link-checker

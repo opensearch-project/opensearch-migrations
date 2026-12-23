@@ -5,8 +5,6 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import sys
-import tempfile
 import unittest
 
 
@@ -15,13 +13,8 @@ GENERATOR = Path(os.environ.get(
     Path(__file__).resolve().parents[1] / "generate-rfs-dashboards.py",
 ))
 K8S_DIRECTORY = Path(__file__).resolve().parents[2]
-CHART_DIRECTORY = K8S_DIRECTORY / "charts/aggregates/migrationAssistantWithArgo"
-COMMITTED_CLOUDWATCH_DASHBOARD = CHART_DIRECTORY.joinpath(
-    "files/cloudwatch-dashboards/reindex-from-snapshot-dashboard.json"
-)
-COMMITTED_GRAFANA_DASHBOARD = CHART_DIRECTORY.joinpath(
-    "templates/resources/rfsGrafanaDashboard.yaml"
-)
+CHART_DIRECTORY = K8S_DIRECTORY / "build/helm-staging/migrationAssistantWithArgo"
+HELM = os.environ.get("HELM", "helm")
 SPEC = importlib.util.spec_from_file_location("generate_rfs_dashboards", GENERATOR)
 dashboard_generator = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(dashboard_generator)
@@ -37,38 +30,6 @@ class GeneratedDashboardTest(unittest.TestCase):
     def setUp(self):
         self.cloudwatch = dashboard_generator.cloudwatch()
         self.grafana = dashboard_generator.grafana()
-
-    def test_committed_dashboards_match_generator_output(self):
-        with tempfile.TemporaryDirectory() as output_directory:
-            output_directory = Path(output_directory)
-            generated_cloudwatch = output_directory / "cloudwatch.json"
-            generated_grafana = output_directory / "grafana.yaml"
-            subprocess.run(
-                [
-                    sys.executable,
-                    str(GENERATOR),
-                    str(generated_cloudwatch),
-                    str(generated_grafana),
-                ],
-                check=True,
-                capture_output=True,
-                text=True,
-            )
-
-            for committed, generated in (
-                (COMMITTED_CLOUDWATCH_DASHBOARD, generated_cloudwatch),
-                (COMMITTED_GRAFANA_DASHBOARD, generated_grafana),
-            ):
-                with self.subTest(dashboard=committed.name):
-                    self.assertEqual(
-                        committed.read_bytes(),
-                        generated.read_bytes(),
-                        (
-                            f"{committed} does not match the dashboard generator; "
-                            "run deployment/k8s/scripts/generate-rfs-dashboards.py "
-                            f"{COMMITTED_CLOUDWATCH_DASHBOARD} {COMMITTED_GRAFANA_DASHBOARD}"
-                        ),
-                    )
 
     def cloudwatch_widget(self, title):
         return next((w for w in self.cloudwatch["widgets"]
@@ -132,10 +93,10 @@ class GeneratedDashboardTest(unittest.TestCase):
         self.assertEqual([("AWS/ES", "ThroughputThrottle", "Maximum"), ("AWS/ES", "IopsThrottle", "Maximum")],
                          [(row[0], row[1], row[-1]["stat"]) for row in metrics])
 
-    @unittest.skipUnless(shutil.which("helm"), "requires Helm to render the dashboard")
+    @unittest.skipUnless(shutil.which(HELM), "requires Helm to render the dashboard")
     def test_self_managed_target_keeps_all_rfs_widgets(self):
         rendered = subprocess.check_output([
-            "helm", "template", "verify", str(CHART_DIRECTORY), "--kube-version", "1.35.0",
+            HELM, "template", "verify", str(CHART_DIRECTORY), "--kube-version", "1.35.0",
             "-f", str(CHART_DIRECTORY / "valuesEks.yaml"),
             "--set-string", "stageName=verify,aws.region=us-east-2,aws.account=123456789012,aws.eksClusterName=verify",
             "--set", "metrics.cloudWatch.showManagedTargetDomain=false",
@@ -725,14 +686,14 @@ class GeneratedDashboardTest(unittest.TestCase):
         name = "example-rfs-t12-7467b44f5f-ct9jm"
         self.assertEqual("12", re.fullmatch(dashboard_generator.TIER_POD_PATTERN, name).group(1))
 
-    @unittest.skipUnless(shutil.which("helm"), "requires Helm")
+    @unittest.skipUnless(shutil.which(HELM), "requires Helm")
     def test_optional_fleet_memory_uses_the_same_dashboard_slot_with_or_without_prometheus(self):
         title = "Fleet memory used vs. running-container limits (GiB)"
         slot = self.cloudwatch_widget(title)
         for enabled in (True, False):
             with self.subTest(prometheus=enabled):
                 rendered = subprocess.check_output([
-                    "helm", "template", "verify", str(CHART_DIRECTORY), "--namespace", "worker-ns",
+                    HELM, "template", "verify", str(CHART_DIRECTORY), "--namespace", "worker-ns",
                     "--kube-version", "1.35.0", "-f", str(CHART_DIRECTORY / "valuesEks.yaml"),
                     "--set-string", "stageName=my-stage,aws.region=us-east-2",
                     "--set-string", "aws.account=123456789012,aws.eksClusterName=verify",

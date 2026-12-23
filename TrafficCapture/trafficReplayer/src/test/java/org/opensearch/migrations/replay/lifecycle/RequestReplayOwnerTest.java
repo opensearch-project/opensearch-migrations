@@ -63,6 +63,23 @@ class RequestReplayOwnerTest {
     }
 
     @Test
+    void retrySourceResponseResumesLazyPreparationOnce() {
+        var fixture = new TargetConnectionOwnerTestSupport.Fixture();
+        fixture.admit(0, Instant.EPOCH);
+        fixture.eventLoop.runUntilIdle();
+        // Removed, so that the second run gets its own pending completion.
+        fixture.preparer.completions.remove(TargetConnectionOwnerTestSupport.request(0))
+            .completeExceptionally(new RequestReplayOwner.SourceResponsePendingException());
+        fixture.eventLoop.runUntilIdle();
+
+        fixture.completeSource(0, "complete-source");
+        fixture.eventLoop.runUntilIdle();
+
+        Assertions.assertEquals(2, fixture.preparer.begun.size());
+        Assertions.assertTrue(fixture.fatalFailures.isEmpty());
+    }
+
+    @Test
     void completeSourceBeforeTargetIsFrozenForRetryAndFinalTupleInput() {
         var fixture = new TargetConnectionOwnerTestSupport.Fixture();
         fixture.retryPolicy.requiresSourceResponse = true;
