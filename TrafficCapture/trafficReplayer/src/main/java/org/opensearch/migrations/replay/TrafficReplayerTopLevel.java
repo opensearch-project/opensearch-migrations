@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
@@ -28,6 +29,7 @@ import org.opensearch.migrations.replay.datahandlers.TransformedPacketReceiver;
 import org.opensearch.migrations.replay.datahandlers.http.HttpJsonTransformingConsumer;
 import org.opensearch.migrations.replay.datatypes.ByteBufListProducer;
 import org.opensearch.migrations.replay.datatypes.HttpRequestTransformationStatus;
+import org.opensearch.migrations.replay.datatypes.TransformedOutputAndResult;
 import org.opensearch.migrations.replay.identity.CancellationGrace;
 import org.opensearch.migrations.replay.identity.ConnectionProcessingId;
 import org.opensearch.migrations.replay.identity.ReplayRequestId;
@@ -1000,11 +1002,18 @@ public final class TrafficReplayerTopLevel<P extends AutoCloseable, R, T>
                 replayContext
             );
             try {
-                sourceRequest.stream().forEach(packet -> {
-                    var input = Unpooled.wrappedBuffer(packet);
-                    consumer.consumeBytes(input).future.join();
-                });
-                consumer.finalizeRequest().future.whenComplete((transformed, failure) -> {
+                consumeAllPackets(consumer, sourceRequest, requestId);
+                consumer.finalizeRequest().future.thenCompose(transformed ->
+                    transformed != null && transformed.transformationStatus.isError()
+                        ? prepareWithOnlyAuthHandling(
+                            transformed,
+                            sourceRequest,
+                            authTransformerFactory,
+                            replayContext,
+                            requestId
+                        )
+                        : CompletableFuture.completedFuture(transformed)
+                ).whenComplete((transformed, failure) -> {
                     Throwable terminalFailure = TrackedFuture.unwindPossibleCompletionException(failure);
                     try {
                         transformer.close();
@@ -1099,6 +1108,83 @@ public final class TrafficReplayerTopLevel<P extends AutoCloseable, R, T>
             }
             return preparationOperation(completion, settled);
         };
+    }
+
+    /** Leaves the source request unchanged so that only the configured auth handling is applied. */
+    private static final IJsonTransformer PASS_THROUGH_TRANSFORMER = input -> input;
+
+    private static void consumeAllPackets(
+        HttpJsonTransformingConsumer<ByteBufListProducer> consumer,
+        HttpMessageAndTimestamp.Request sourceRequest,
+        ReplayRequestId requestId
+    ) {
+        sourceRequest.stream().forEach(packet -> {
+            var input = Unpooled.wrappedBuffer(packet);
+            try {
+                consumer.consumeBytes(input).future.join();
+            } catch (CompletionException packetFailure) {
+                // A transform error surfaces here because EmbeddedChannel.writeInbound
+                // rethrows handler exceptions. The consumer records it and
+                // finalizeRequest() reports it as a per-request transform failure
+                // (or a skip for filtered requests), so it must not fail preparation.
+                // Every packet is still consumed so that the consumer holds the whole request.
+                // Errors are not recorded by the consumer, so they still propagate.
+                if (!(packetFailure.getCause() instanceof Exception)) {
+                    throw packetFailure;
+                }
+                log.atDebug().setCause(packetFailure)
+                    .setMessage("Request {} packet consumption failed; deferring to finalizeRequest")
+                    .addArgument(requestId)
+                    .log();
+            }
+        });
+    }
+
+    /**
+     * Rebuilds a request whose transformation failed from its original captured bytes, applying only the
+     * configured auth handling, and reports it with the original failure status.
+     *
+     * The output of the failed transformation is discarded rather than sent: it may hold part of the
+     * transformed request (headers and some body) followed by the original bytes, and the original bytes
+     * still carry the source's credentials, since the auth handling runs inside the pipeline that failed.
+     * If the request cannot be prepared even without the transformation, it is not sent at all.
+     */
+    private static CompletableFuture<TransformedOutputAndResult<ByteBufListProducer>> prepareWithOnlyAuthHandling(
+        TransformedOutputAndResult<ByteBufListProducer> failedTransformation,
+        HttpMessageAndTimestamp.Request sourceRequest,
+        IAuthTransformerFactory authTransformerFactory,
+        IReplayContexts.IRequestTransformationContext replayContext,
+        ReplayRequestId requestId
+    ) {
+        if (failedTransformation.transformedOutput != null) {
+            failedTransformation.transformedOutput.close();
+        }
+        var fallback = new HttpJsonTransformingConsumer<ByteBufListProducer>(
+            PASS_THROUGH_TRANSFORMER,
+            authTransformerFactory,
+            new TransformedPacketReceiver(),
+            replayContext,
+            false
+        );
+        consumeAllPackets(fallback, sourceRequest, requestId);
+        return fallback.finalizeRequest().future.handle((prepared, failure) -> {
+            if (failure == null && prepared != null && prepared.transformationStatus.isCompleted()) {
+                return new TransformedOutputAndResult<>(
+                    prepared.transformedOutput,
+                    failedTransformation.transformationStatus
+                );
+            }
+            if (prepared != null && prepared.transformedOutput != null) {
+                prepared.transformedOutput.close();
+            }
+            log.atWarn()
+                .setCause(failure != null ? failure : failedTransformation.transformationStatus.getException())
+                .setMessage("Request {} failed its transformation and could not be prepared without it; "
+                    + "it will not be sent to the target")
+                .addArgument(requestId)
+                .log();
+            return new TransformedOutputAndResult<>(null, HttpRequestTransformationStatus.skipped());
+        });
     }
 
     private static boolean containsRequestFilterRejection(Throwable failure) {

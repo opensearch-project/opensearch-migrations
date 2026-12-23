@@ -117,7 +117,23 @@ public class NettyJsonContentStreamToByteBufHandler extends ChannelInboundHandle
         bufferedJsonMessage.headers().put(CONTENT_LENGTH_HEADER_NAME, contentBytesReceived);
         ctx.fireChannelRead(bufferedJsonMessage);
         bufferedJsonMessage = null;
-        ctx.fireChannelRead(bufferedContents);
+        var contents = bufferedContents;
+        bufferedContents = null; // ownership passes downstream
+        ctx.fireChannelRead(contents);
         ctx.fireChannelRead(LastHttpContent.EMPTY_LAST_CONTENT);
+    }
+
+    /**
+     * A fixed-length body is buffered until its last content arrives. If the pipeline is torn down
+     * first, for example because serialization of a transformed body failed partway through, the
+     * buffered content was never passed on and has to be released here.
+     */
+    @Override
+    public void handlerRemoved(ChannelHandlerContext ctx) throws Exception {
+        if (bufferedContents != null) {
+            bufferedContents.release();
+            bufferedContents = null;
+        }
+        super.handlerRemoved(ctx);
     }
 }
