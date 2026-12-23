@@ -1522,10 +1522,15 @@ def show_tuples_cmd(replayer, source_label, target_label, limit, since, pretty, 
             location = tuples_.tuple_location(replay)
         except (ValueError, tuples_.TupleSelectionError) as e:
             raise click.ClickException(str(e))
-        tuples = tuples_.newest_tuples(tuples_.tuple_source(location), limit=limit, since=since_time)
+        tuples, oldest_modified = tuples_.newest_tuples_with_metadata(
+            tuples_.tuple_source(location), limit=limit, since=since_time)
         if not tuples:
             click.echo(f"No tuples found under {location.describe()}.", err=True)
         n = tuples_.write_tuples(tuples, outputfile, pretty)
+        created = tuples_.replay_creation_time(replay)
+        if oldest_modified is not None and created is not None and oldest_modified < created:
+            click.echo("Warning: Some displayed tuple files predate the current TrafficReplay "
+                       "and may belong to a previous run. Use --since to restrict results.", err=True)
     if outputfile != sys.stdout:
         click.echo(f"Wrote {n} tuples to {outputfile.name}")
 

@@ -4,11 +4,14 @@ import gzip
 import io
 import json
 import os
+from functools import partial
 
 import boto3
 import pytest
+from click.testing import CliRunner
 from moto import mock_aws
 
+from console_link.cli import show_tuples_cmd
 from console_link.middleware import tuples as t
 
 UTC = dt.timezone.utc
@@ -105,6 +108,64 @@ def test_newest_tuples_keeps_the_most_recent_in_order():
     assert [x["connectionId"] for x in t.newest_tuples(source, limit=4)] == ["c2", "c3", "c4", "c5"]
     assert [x["connectionId"] for x in t.newest_tuples(source, since=base + dt.timedelta(seconds=30))] \
         == ["c3", "c4", "c5"]
+
+
+@pytest.mark.parametrize("created, args, expected, warn", [
+    ("2026-10-14T04:59:00Z", [], [1, 2, 3, 4], False),
+    ("2026-10-14T05:00:30Z", [], [1, 2, 3, 4], True),
+    ("2026-10-14T05:02:00Z", [], [1, 2, 3, 4], True),
+    ("2026-10-14T05:00:30Z", ["--limit", "2"], [3, 4], False),
+    ("2026-10-14T05:00:30Z", ["--limit", "3"], [2, 3, 4], True),
+    ("2026-10-14T05:00:30Z", ["--since", "1m"], [3, 4], False),
+    ("2026-10-14T07:00:00+02:00", [], [1, 2, 3, 4], False),  # equal to the oldest file
+    (None, [], [1, 2, 3, 4], False),
+    ("invalid", [], [1, 2, 3, 4], False),
+    ("2026-10-14T05:02:00", [], [1, 2, 3, 4], False),  # no timezone
+    (123, [], [1, 2, 3, 4], False),
+])
+def test_show_warns_only_for_displayed_tuples_before_replay(mocker, created, args, expected, warn):
+    base = dt.datetime(2026, 10, 14, 5, 0, tzinfo=UTC)
+    source = _FakeSource({
+        "old": (base, _gz(_tuple(1), _tuple(2))),
+        "new": (base + dt.timedelta(minutes=1), _gz(_tuple(3), _tuple(4))),
+    })
+    replay = _replay()
+    if created is not None:
+        replay["metadata"]["creationTimestamp"] = created
+    list_replays = mocker.patch.object(t, "list_traffic_replays", return_value=[replay])
+    mocker.patch.object(t, "tuple_source", return_value=source)
+    mocker.patch.object(t, "parse_since", partial(t.parse_since, now=base + dt.timedelta(seconds=90)))
+    objects = mocker.spy(source, "objects")
+    opened = mocker.spy(source, "open")
+
+    result = CliRunner().invoke(show_tuples_cmd, ["--out", "-", *args])
+
+    assert result.exit_code == 0, result.output
+    assert [json.loads(line) for line in result.stdout.splitlines()] == [_tuple(n) for n in expected]
+    warning = ("Warning: Some displayed tuple files predate the current TrafficReplay "
+               "and may belong to a previous run. Use --since to restrict results.\n")
+    assert result.stderr == (warning if warn else "")
+    list_replays.assert_called_once_with()
+    objects.assert_called_once_with()
+    assert opened.call_count == (1 if expected == [3, 4] else 2)
+
+
+def test_show_ignores_empty_older_files(mocker):
+    base = dt.datetime(2026, 10, 14, 5, 0, tzinfo=UTC)
+    source = _FakeSource({
+        "empty": (base - dt.timedelta(minutes=1), _gz()),
+        "current": (base, _gz(_tuple(1))),
+    })
+    replay = _replay()
+    replay["metadata"]["creationTimestamp"] = base.isoformat()
+    mocker.patch.object(t, "list_traffic_replays", return_value=[replay])
+    mocker.patch.object(t, "tuple_source", return_value=source)
+
+    result = CliRunner().invoke(show_tuples_cmd, ["--out", "-"])
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == _tuple(1)
+    assert result.stderr == ""
 
 
 def test_parse_since():
