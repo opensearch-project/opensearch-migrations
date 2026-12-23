@@ -244,6 +244,12 @@ false` when the migration source is not Amazon OpenSearch Service (for example a
 self-managed Elasticsearch or OpenSearch cluster), which registers its snapshot
 repository without assuming an AWS role, so the role is unused.
 
+The module creates the CloudWatch Logs group that Fluent Bit sends pod logs to,
+`/migration-assistant-<stage>-<region>/logs`, for both install paths. Its logs are
+kept for `log_retention_in_days` (30 by default), and `terraform destroy` deletes
+the group and its logs. To keep logs beyond a destroy, forward them elsewhere, for
+example with a subscription filter on the `log_group_name` output.
+
 ## Variables
 
 | Name | Default | Description |
@@ -269,6 +275,7 @@ repository without assuming an AWS role, so the role is unused.
 | `pod_identity_service_accounts` | see `variables.tf` | Service accounts that assume the shared workload role through EKS Pod Identity |
 | `permissions_boundary_arn` | `null` | IAM permissions boundary applied to every role this module creates |
 | `create_opensearch_service_snapshot_role` | `true` | Create the role Amazon OpenSearch Service assumes for S3 snapshots; `false` for a self-managed source |
+| `log_retention_in_days` | `30` | Retention of the Fluent Bit pod log group |
 | `deploy_helm` | `false` | Install the repository's Migration Assistant Helm chart after the cluster is ready |
 | `migration_assistant_version` | `null` | Public ECR image tag used when `deploy_helm = true`, for example `3.3.4` |
 | `use_custom_karpenter_node_pool` | `true` | Configure the chart's custom EKS Auto Mode NodePool in addition to the built-in pools |
@@ -290,6 +297,8 @@ Important outputs include:
 | `migration_environment` | Shell exports equivalent to the CloudFormation bootstrap export string |
 | `cluster_security_group_id` | EKS-managed cluster security group, for rules that must allow the cluster |
 | `helm_release_status` | Helm release status, or null when `deploy_helm` is false |
+| `log_group_name` | CloudWatch Logs group that Fluent Bit writes pod logs to |
+| `log_group_arn` | ARN of that log group |
 
 To load the values `aws-bootstrap.sh` reads into the current shell:
 
@@ -310,6 +319,33 @@ AppRegistry association with normal AWS resource tags because there is no
 CloudFormation stack to associate. Runtime infrastructure remains equivalent:
 EKS Auto Mode, networking, ECR, IAM, snapshot access, and Pod Identity.
 
+## Upgrade an existing deployment
+
+Earlier versions of this module did not manage the Fluent Bit log group. If the
+chart has already run in this stage and region, from the Terraform Helm release or
+`aws-bootstrap.sh`, the group exists and the first apply fails with
+`ResourceAlreadyExistsException`. Import the group before applying, with the same
+variables you apply with:
+
+```bash
+terraform import aws_cloudwatch_log_group.fluent_bit "/migration-assistant-<stage>-<region>/logs"
+```
+
+The next apply sets the group's retention to `log_retention_in_days`, which deletes
+log events older than that. If the logs are not needed, delete the group first and
+the apply recreates it.
+
+If the cluster no longer exists, `terraform import` fails. Delete the log group, or
+use a temporary `import` block to keep its logs. Add it to a `.tf` file in this
+directory, apply, and then remove the block:
+
+```hcl
+import {
+  to = aws_cloudwatch_log_group.fluent_bit
+  id = "/migration-assistant-<stage>-<region>/logs"
+}
+```
+
 ## Validate
 
 The tests use Terraform mock providers and do not require AWS credentials:
@@ -323,8 +359,8 @@ terraform test
 
 ## Destroy
 
-Review the plan carefully; this removes the EKS environment and any Helm release
-managed by this state:
+Review the plan carefully; this removes the EKS environment, any Helm release
+managed by this state, and the Fluent Bit log group with its logs:
 
 ```bash
 terraform destroy

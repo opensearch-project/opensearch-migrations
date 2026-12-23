@@ -89,6 +89,14 @@ resource "aws_security_group" "eks_control_plane" {
   })
 }
 
+# Fluent Bit's cloudwatch_logs output in valuesEks.yaml writes here for both the Terraform
+# Helm release and aws-bootstrap.sh, so the group exists whether or not deploy_helm is set.
+resource "aws_cloudwatch_log_group" "fluent_bit" {
+  name              = "/migration-assistant-${var.stage}-${var.region}/logs"
+  retention_in_days = var.log_retention_in_days
+  tags              = local.common_tags
+}
+
 resource "aws_eks_cluster" "migration" {
   name                          = local.cluster_name
   role_arn                      = aws_iam_role.eks_cluster.arn
@@ -142,7 +150,9 @@ resource "aws_eks_cluster" "migration" {
     }
   }
 
+  # A destroy deletes the log group only after the cluster, which runs Fluent Bit.
   depends_on = [
+    aws_cloudwatch_log_group.fluent_bit,
     aws_iam_role_policy_attachment.eks_cluster,
     aws_iam_role_policy_attachment.eks_node,
     aws_route.private_ipv4,
