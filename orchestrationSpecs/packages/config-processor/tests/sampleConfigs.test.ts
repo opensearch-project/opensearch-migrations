@@ -47,14 +47,33 @@ const samples = SAMPLE_DIRS.flatMap(dir => yamlFiles(dir).map(file => ({
     data: parse(fillPlaceholders(fs.readFileSync(file, 'utf8'))),
 }))).filter(sample => isMigrationConfig(sample.data));
 
+// These samples name a replayed target with '-', which NAMED_TARGET_CLUSTER_CONFIG's label pattern rejects when the
+// workflow config is built (on upstream main too). They still pass configure validation.
+const TRANSFORM_KNOWN_FAILURES = new Set([
+    path.join('scripts', 'samples', 'multipleSourcesAndTargets.wf.yaml'),
+    path.join('scripts', 'samples', 'typeMappingsSanitization.wf.yaml'),
+]);
+
 describe('sample migration configs', () => {
     it.each(SAMPLE_DIRS)('finds migration configs in %s', dir => {
         expect(samples.some(sample => sample.dir === dir)).toBe(true);
     });
 
-    it.each(samples.map(s => [s.file, s.data]))('%s passes workflow configure validation', (_file, data) => {
+    it.each(samples.map(s => [s.file, s.data]))('%s passes workflow configure validation', async (file, data) => {
         try {
-            new MigrationConfigTransformer().validateInput(data);
+            // Cluster-local LocalStack endpoints in the samples are resolved by the deployed submitter.
+            const transformer = new MigrationConfigTransformer({}, {resolveLocalStackDns: false});
+            const config = transformer.validateInput(data);
+            if (TRANSFORM_KNOWN_FAILURES.has(file) ||
+                config.snapshotMigrationConfigs.some(migration => migration.previousSnapshot !== undefined)) {
+                return;
+            }
+            const output = transformer.validateOutput(await transformer.transform(config));
+            expect(output).not.toHaveProperty('snapshotSequences');
+            expect(output.snapshotMigrations.every(migration => migration.sequenceName === undefined)).toBe(true);
+            expect(output.snapshots.every(source => source.createSnapshotConfig.every(
+                snapshot => snapshot.sequenceName === undefined,
+            ))).toBe(true);
         } catch (error) {
             throw error instanceof InputValidationError ? new Error(formatInputValidationError(error)) : error;
         }

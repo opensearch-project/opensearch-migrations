@@ -13,7 +13,7 @@ import yaml
 from kubernetes import client
 from kubernetes.client.rest import ApiException
 
-from ..commands.argo_utils import workflow_exists, stop_workflow, delete_workflow, wait_until_workflow_deleted
+from ..commands.argo_utils import replace_workflow
 from ..commands.autocomplete_workflows import DEFAULT_WORKFLOW_NAME
 from ..commands.crd_utils import list_resources_full
 from ..commands.secret_utils import get_credentials_secret_store_for_namespace, verify_configured_secrets_exist
@@ -284,17 +284,7 @@ class ConfigEditService:
             if not report.allowed:
                 raise AdmissionPreflightBlocked(report)
 
-            if workflow_exists(self.namespace, workflow_name):
-                stop_workflow(self.namespace, workflow_name)
-                delete_workflow(self.namespace, workflow_name)
-                if not wait_until_workflow_deleted(
-                    self.namespace,
-                    workflow_name,
-                ):
-                    raise TimeoutError(
-                        "Timed out waiting for workflow "
-                        f"'{workflow_name}' to be deleted"
-                    )
+            replace_workflow(self.namespace, workflow_name)
 
             result = runner.commit_prepared_workflow(prepared)
             warnings = list(result.get("warnings") or ())

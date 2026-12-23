@@ -23,6 +23,10 @@
           "value": "migration-image-config"
         },
         {
+          "name": "migrationParentWorkflowName",
+          "value": ""
+        },
+        {
           "name": "migrationRunNumber",
           "value": "0"
         },

@@ -10,6 +10,8 @@ from kubernetes.client.rest import ApiException
 
 from ..models.utils import ExitCode, load_k8s_config, get_current_namespace
 from .artifact_store import ArtifactStoreError, artifact_uri, delete_artifact_prefix
+from .argo_utils import get_workflow, stop_workflow, delete_workflow, wait_until_workflow_deleted
+from ..child_workflows import has_snapshot_sequences, snapshot_sequence_migration_names
 from .crd_utils import (
     CRD_GROUP,
     CRD_VERSION,
@@ -722,6 +724,8 @@ def _delete_and_wait(namespace, plural, name, delete_output_artifacts=True):
     """Delete a single CRD and poll until it is gone."""
     uid, created_at = _resource_metadata(namespace, plural, name)
     _mark_deleting(namespace, plural, name)
+    if plural == 'snapshotmigrations' and not _remove_snapshot_round_workflows(namespace, name):
+        return name, False
     if not _cleanup_owned_resources(namespace, plural, name):
         return name, False
     if delete_output_artifacts:
@@ -734,6 +738,47 @@ def _delete_and_wait(namespace, plural, name, delete_output_artifacts=True):
     if ok:
         ok = _wait_until_gone(namespace, plural, [name])
     return name, ok
+
+
+def _snapshot_sequence_root_workflow(namespace, name):
+    """The name of the workflow that supervises this SnapshotMigration's rounds, or None if it has none."""
+    migration = client.CustomObjectsApi().get_namespaced_custom_object(
+        group=CRD_GROUP, version=CRD_VERSION, namespace=namespace,
+        plural='snapshotmigrations', name=name)
+    root_name = migration.get('metadata', {}).get('labels', {}).get(
+        'migrations.opensearch.org/workflow-name')
+    if not root_name:
+        return None
+    workflow = get_workflow(namespace, root_name)
+    if not workflow or not has_snapshot_sequences(workflow):
+        return None
+    if not (
+        migration.get('spec', {}).get('previousMigrationResourceName') or
+        'backfillSequence' in migration.get('status', {}) or
+        name in snapshot_sequence_migration_names(workflow)
+    ):
+        return None
+    return root_name
+
+
+def _remove_snapshot_round_workflows(namespace, name):
+    """Quiesce the repeat supervisor before reset can invalidate its checkpoint."""
+    try:
+        root_name = _snapshot_sequence_root_workflow(namespace, name)
+        if not root_name:
+            return True
+        # Foreground removal waits for both the supervisor and its owned rounds.
+        # The durable migration CRs and their checkpoint are independent owners.
+        if not stop_workflow(namespace, root_name):
+            # Parallel reset of another sequence may have already removed this parent.
+            return get_workflow(namespace, root_name) is None
+        return delete_workflow(namespace, root_name, foreground=True) and wait_until_workflow_deleted(
+            namespace, root_name, timeout_seconds=OWNED_RESOURCE_DELETION_TIMEOUT_SECONDS)
+    except ApiException as error:
+        if error.status == 404:
+            return True
+        click.echo(f"  Could not stop snapshot rounds before reset: {error}", err=True)
+        return False
 
 
 def _build_child_map(targets):
@@ -952,10 +997,29 @@ def _resolve_exact_reset_targets(names, namespace, include_proxies, messages=Non
     return filtered
 
 
+def _snapshot_sequence_warnings(namespace, targets):
+    """Name the workflow that resetting a snapshot sequence will stop and delete along with its rounds."""
+    warnings = []
+    for plural, name, _, _ in targets:
+        if plural != 'snapshotmigrations':
+            continue
+        try:
+            root_name = _snapshot_sequence_root_workflow(namespace, name)
+        except Exception:  # noqa: BLE001 - a warning must never stop a plan from being shown
+            continue
+        if root_name:
+            warnings.append(
+                f"Resetting snapshot sequence {name} stops and deletes workflow '{root_name}' and its snapshot "
+                "rounds, because the sequence's checkpoint cannot survive the reset. Run 'workflow submit' to start "
+                "a new workflow afterwards.")
+    return list(dict.fromkeys(warnings))
+
+
 def _reset_plan_warnings(namespace, targets, delete_storage):
     warnings = []
     if any(plural == 'snapshotmigrations' for plural, _, _, _ in targets):
         warnings.append(TARGET_INDEX_WARNING)
+        warnings.extend(_snapshot_sequence_warnings(namespace, targets))
     kafka_names = [name for plural, name, _, _ in targets if plural == 'kafkaclusters']
     if kafka_names and not delete_storage:
         pvcs = _find_kafka_pvcs(namespace, kafka_names)
