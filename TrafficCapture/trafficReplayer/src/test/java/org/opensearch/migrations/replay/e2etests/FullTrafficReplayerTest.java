@@ -215,6 +215,30 @@ public class FullTrafficReplayerTest {
         TargetConnectionLimiter connectionLimiter,
         io.netty.handler.ssl.SslContext targetSslContext
     ) throws Exception {
+        return replay(
+            targetUri,
+            records,
+            requestTransformerSupplier,
+            responsePostProcessorSupplier,
+            rootContext,
+            expectedTupleCount,
+            connectionLimiter,
+            targetSslContext,
+            null
+        );
+    }
+
+    protected static ReplayResult replay(
+        URI targetUri,
+        List<CaptureRecord> records,
+        Supplier<IJsonTransformer> requestTransformerSupplier,
+        Supplier<IJsonTransformer> responsePostProcessorSupplier,
+        RootReplayerContext rootContext,
+        int expectedTupleCount,
+        TargetConnectionLimiter connectionLimiter,
+        io.netty.handler.ssl.SslContext targetSslContext,
+        org.opensearch.migrations.transform.IAuthTransformerFactory authTransformerFactory
+    ) throws Exception {
         if (records.isEmpty()) {
             throw new IllegalArgumentException("records must not be empty");
         }
@@ -258,7 +282,7 @@ public class FullTrafficReplayerTest {
                 (connectionId, connectionContext) ->
                     TrafficReplayerTopLevel.deployedRequestPreparer(
                         requestTransformerSupplier,
-                        null,
+                        authTransformerFactory,
                         1.0,
                         rootContext.getResourceOwnershipMetrics()
                     ),

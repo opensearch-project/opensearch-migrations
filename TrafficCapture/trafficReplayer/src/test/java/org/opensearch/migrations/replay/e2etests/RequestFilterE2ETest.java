@@ -3,15 +3,18 @@ package org.opensearch.migrations.replay.e2etests;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.opensearch.migrations.replay.ParsedHttpMessagesAsDicts;
 import org.opensearch.migrations.replay.RequestFilteredException;
 import org.opensearch.migrations.replay.SigV4SignableRequestFilter;
+import org.opensearch.migrations.replay.datahandlers.TargetConnectionLimiter;
 import org.opensearch.migrations.replay.datatypes.HttpRequestTransformationStatus;
 import org.opensearch.migrations.replay.tracing.RootReplayerContext;
 import org.opensearch.migrations.testutils.SimpleHttpResponse;
 import org.opensearch.migrations.testutils.SimpleNettyHttpServer;
+import org.opensearch.migrations.transform.SigV4AuthTransformerFactory;
 import org.opensearch.migrations.transform.TransformationLoader;
 
 import io.netty.handler.codec.http.HttpHeaderNames;
@@ -66,8 +69,11 @@ class RequestFilterE2ETest extends FullTrafficReplayerTest {
     @Test
     void defaultSigV4FilterSkipsUnsignableRequestsAndReplaysTheNextOne() throws Exception {
         var targetRequests = new AtomicInteger();
-        try (var server = SimpleNettyHttpServer.makeServer(false, request -> {
+        var targetAuthorizations = new CopyOnWriteArrayList<String>();
+        try (var server = SimpleNettyHttpServer.makeNettyServer(false, request -> {
             targetRequests.incrementAndGet();
+            var authorization = request.headers().get(HttpHeaderNames.AUTHORIZATION);
+            targetAuthorizations.add(authorization == null ? "" : authorization);
             return new SimpleHttpResponse(
                 Map.of(HttpHeaderNames.CONTENT_LENGTH.toString(), "2"),
                 "OK".getBytes(StandardCharsets.UTF_8),
@@ -91,10 +97,26 @@ class RequestFilterE2ETest extends FullTrafficReplayerTest {
                 ),
                 null,
                 new RootReplayerContext(io.opentelemetry.api.OpenTelemetry.noop()),
-                3
+                3,
+                TargetConnectionLimiter.UNLIMITED,
+                null,
+                new SigV4AuthTransformerFactory(
+                    software.amazon.awssdk.auth.credentials.StaticCredentialsProvider.create(
+                        software.amazon.awssdk.auth.credentials.AwsBasicCredentials.create("accessKey", "secretKey")
+                    ),
+                    "es",
+                    "us-east-1",
+                    "http",
+                    null
+                )
             );
 
             Assertions.assertEquals(1, targetRequests.get());
+            Assertions.assertEquals(1, targetAuthorizations.size());
+            Assertions.assertTrue(
+                targetAuthorizations.getFirst().startsWith("AWS4-HMAC-SHA256 "),
+                targetAuthorizations.toString()
+            );
             Assertions.assertEquals(3, result.tuples().size());
             var reasons = result.tuples().stream()
                 .map(tuple -> tuple.get(ParsedHttpMessagesAsDicts.SKIP_REASON_KEY))
