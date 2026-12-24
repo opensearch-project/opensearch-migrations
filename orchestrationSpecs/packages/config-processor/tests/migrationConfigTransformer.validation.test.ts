@@ -392,6 +392,37 @@ describe("MigrationConfigTransformer validation", () => {
         expect(replay.toTarget.authConfig.sigv4.service).toBe("aoss");
     });
 
+    it('should pass the replayer request filter config through to the replayer process options', async () => {
+        const config = cloneBaseConfig() as any;
+        config.targetClusters.target1 = {
+            endpoint: "https://search-domain.us-east-1.es.amazonaws.com",
+            authConfig: {sigv4: {region: "us-east-1", service: "es"}},
+        };
+        const requestFilterConfig = JSON.stringify({
+            JsonJMESPathPredicateProvider: {script: "method != 'DELETE'"}
+        });
+        config.traffic.replayers.replay1.replayerConfig = {requestFilterConfig};
+
+        const result = await transformer.processFromObject(config);
+        const replay = result.trafficReplays?.[0] as any;
+
+        expect(replay.replayerConfig.requestFilterConfig).toBe(requestFilterConfig);
+        expect(replay.toTarget.authConfig.sigv4.service).toBe("es");
+    });
+
+    it('should leave the request filter unset so the replayer applies its SigV4 default', async () => {
+        const config = cloneBaseConfig() as any;
+        config.targetClusters.target1 = {
+            endpoint: "https://search-domain.us-east-1.es.amazonaws.com",
+            authConfig: {sigv4: {region: "us-east-1", service: "es"}},
+        };
+
+        const result = await transformer.processFromObject(config);
+        const replay = result.trafficReplays?.[0] as any;
+
+        expect(replay.replayerConfig).not.toHaveProperty("requestFilterConfig");
+    });
+
     it('should pass only the routing lists that are set', async () => {
         const config = cloneBaseConfig() as any;
         delete config.traffic;

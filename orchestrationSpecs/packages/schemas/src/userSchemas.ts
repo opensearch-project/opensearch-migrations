@@ -1749,6 +1749,15 @@ export const USER_REPLAYER_PROCESS_OPTIONS = withOtelExportOptions(z.object({
     removeAuthHeader: z.boolean().default(false).optional()
         .describe("Remove the Authorization header from replayed requests without replacing it. Useful when the target uses a different auth mechanism (e.g. SigV4) configured separately.")
         .changeRestriction('gated'),
+    requestFilterConfig: z.string().optional()
+        .describe("Inline request filter configuration as a JSON string: an object with one key, the predicate provider name, " +
+            "whose value configures the predicate (e.g. {\"JsonJMESPathPredicateProvider\":{\"script\":\"method != 'DELETE'\"}}). " +
+            "Requests that fail the predicate are skipped: nothing is sent to the target, the skip reason is recorded on the " +
+            "tuple, and replay continues with later requests. When this is not set and the target uses authConfig.sigv4, " +
+            "requests that SigV4 can't sign (no Host header, or an HTTP method the signer doesn't support) are skipped by " +
+            "default instead of being retried. Setting a filter replaces that default.")
+        .expert()
+        .changeRestriction('gated'),
     speedupFactor: z.number()
         .refine(value => value > 0, "speedupFactor must be positive")
         .default(1.1).optional()
