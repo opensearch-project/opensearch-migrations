@@ -4,21 +4,21 @@
 
 charts:
   # Format: "name|version|repository"
-  - "cert-manager|v1.17.4|https://charts.jetstack.io"
-  - "strimzi-kafka-operator|1.3.1|https://strimzi.io/charts/"
-  - "argo-workflows|1.0.5|https://argoproj.github.io/argo-helm"
-  - "fluent-bit|0.58.3|https://fluent.github.io/helm-charts"
-  - "kube-prometheus-stack|93.10.0|https://prometheus-community.github.io/helm-charts"
-  - "etcd-operator|0.4.2|oci://ghcr.io/aenix-io/charts"
-  - "opentelemetry-operator|0.86.4|https://open-telemetry.github.io/opentelemetry-helm-charts"
-  - "localstack|0.6.23|https://localstack.github.io/helm-charts"
-  - "grafana|14.5.0|https://grafana-community.github.io/helm-charts"
-  - "jaeger|3.2.0|https://jaegertracing.github.io/helm-charts"
-  - "kyverno|3.7.1|https://kyverno.github.io/kyverno/"
-  - "aws-privateca-issuer|v1.4.1|https://cert-manager.github.io/aws-privateca-issuer"
-  - "aws-mountpoint-s3-csi-driver|2.5.0|https://awslabs.github.io/mountpoint-s3-csi-driver"
-  - "acmpca-chart|1.8.0|oci://public.ecr.aws/aws-controllers-k8s"
-  - "cloudwatch-chart|1.12.0|oci://public.ecr.aws/aws-controllers-k8s"
+  - "cert-manager|v1.22.0|https://charts.jetstack.io"
+  - "strimzi-kafka-operator|1.4.0|https://strimzi.io/charts/"
+  - "argo-workflows|1.1.1|https://argoproj.github.io/argo-helm"
+  - "fluent-bit|0.59.1|https://fluent.github.io/helm-charts"
+  - "kube-prometheus-stack|93.11.1|https://prometheus-community.github.io/helm-charts"
+  - "etcd-operator|0.4.5|oci://ghcr.io/aenix-io/charts"
+  - "opentelemetry-operator|0.132.0|https://open-telemetry.github.io/opentelemetry-helm-charts"
+  - "localstack|0.7.1|https://localstack.github.io/helm-charts"
+  - "grafana|14.9.0|https://grafana-community.github.io/helm-charts"
+  - "jaeger|3.4.1|https://jaegertracing.github.io/helm-charts"
+  - "kyverno|3.10.0|https://kyverno.github.io/kyverno/"
+  - "aws-privateca-issuer|v1.14.0|https://cert-manager.github.io/aws-privateca-issuer"
+  - "aws-mountpoint-s3-csi-driver|2.10.0|https://awslabs.github.io/mountpoint-s3-csi-driver"
+  - "acmpca-chart|1.10.0|oci://public.ecr.aws/aws-controllers-k8s"
+  - "cloudwatch-chart|1.13.1|oci://public.ecr.aws/aws-controllers-k8s"
 
 images:
   # cert-manager
@@ -47,7 +47,7 @@ images:
   - "quay.io/argoproj/argoexec:v4.0.3"
 
   # fluent-bit
-  - "cr.fluentbit.io/fluent/fluent-bit:5.2.0"
+  - "cr.fluentbit.io/fluent/fluent-bit:5.2.2"
   - "mirror.gcr.io/library/busybox:latest"
 
   # kube-prometheus-stack
@@ -56,16 +56,16 @@ images:
   - "quay.io/prometheus-operator/prometheus-config-reloader:v0.95.2"
   - "quay.io/prometheus/node-exporter:v1.13.1-distroless"
   - "quay.io/prometheus/alertmanager:v0.35.0"
-  - "quay.io/kiwigrid/k8s-sidecar:2.14.3"
+  - "quay.io/kiwigrid/k8s-sidecar:2.19.0"
   - "registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.20.0"
   - "ghcr.io/jkroepke/kube-webhook-certgen:1.11.1"
   - "quay.io/thanos/thanos:v0.42.5"
 
   # observability
-  - "public.ecr.aws/aws-observability/aws-otel-collector:v0.49.0"
+  - "public.ecr.aws/aws-observability/aws-otel-collector:v0.52.0"
   - "ghcr.io/open-telemetry/opentelemetry-operator/opentelemetry-operator:0.122.0"
   - "quay.io/brancz/kube-rbac-proxy:v0.18.1"
-  - "mirror.gcr.io/grafana/grafana:13.3.2-distroless"
+  - "mirror.gcr.io/grafana/grafana:13.4.1-distroless"
 
   # jaeger
   - "mirror.gcr.io/jaegertracing/jaeger-agent:1.53.0"
@@ -86,11 +86,11 @@ images:
   - "registry.k8s.io/kubectl:v1.35.3"
 
   # localstack
-  - "mirror.gcr.io/localstack/localstack:4.3.0"
+  - "mirror.gcr.io/localstack/localstack:4.14.0"
   - "mirror.gcr.io/amazon/aws-cli:latest"
 
   # direct template references
-  - "mirror.gcr.io/amazon/aws-cli:2.25.11"
+  - "mirror.gcr.io/amazon/aws-cli:2.44.8"
 
   # coordinator cluster
   - "mirror.gcr.io/opensearchproject/opensearch:3.1.0"
