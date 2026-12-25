@@ -1,6 +1,6 @@
 # Using same base image as other Java containers in this repo
 # Pinned by Corretto version tag and digest
-ARG BASE_IMAGE=docker.io/library/amazoncorretto:21.0.13-al2023-headless@sha256:f8a793166c52b283f647980492ca88312d2de60f30849c1db98b4da3015d1c9a
+ARG BASE_IMAGE=docker.io/library/amazoncorretto:21.0.13-al2023-headless@sha256:51b9de15f321a9b54c5f1726db26139a244ab724a304b8c58ee0b5ca50be9611
 FROM ${BASE_IMAGE}
 
 # Install procps to use pgrep in entrypoint.sh
