@@ -187,4 +187,14 @@ public class SigV4SigningTransformationTest {
             }
         };
     }
+
+    @Test
+    public void isSignableMethodMatchesTheMethodsTheSignerSupports() {
+        for (var method : List.of("GET", "POST", "PUT", "DELETE", "HEAD", "PATCH", "OPTIONS", "get")) {
+            assertTrue(SigV4Signer.isSignableMethod(method), method);
+        }
+        for (var method : java.util.Arrays.asList("PROPFIND", "TRACE", "CONNECT", "", null)) {
+            assertFalse(SigV4Signer.isSignableMethod(method), String.valueOf(method));
+        }
+    }
 }

@@ -107,6 +107,16 @@ def select_traffic_replay(items: List[dict], replayer: Optional[str] = None, sou
     return candidates[0]
 
 
+def replay_creation_time(traffic_replay: dict) -> Optional[dt.datetime]:
+    """Return the replay's creation time only when it has a usable timezone."""
+    timestamp = traffic_replay.get("metadata", {}).get("creationTimestamp")
+    try:
+        created = dt.datetime.fromisoformat(timestamp)
+    except (TypeError, ValueError):
+        return None
+    return created if created.tzinfo is not None else None
+
+
 def tuple_location(traffic_replay: dict) -> TupleLocation:
     name = traffic_replay.get("metadata", {}).get("name", "")
     spec = traffic_replay.get("spec", {})
@@ -226,21 +236,31 @@ def read_tuples(stream: IO[bytes]) -> Iterator[dict]:
 
 def newest_tuples(source, limit: Optional[int] = None, since: Optional[dt.datetime] = None) -> List[dict]:
     """The newest tuples (at most `limit`, from objects modified after `since`), oldest first."""
+    tuples, _ = newest_tuples_with_metadata(source, limit=limit, since=since)
+    return tuples
+
+
+def newest_tuples_with_metadata(source, limit: Optional[int] = None,
+                                since: Optional[dt.datetime] = None) -> tuple[List[dict], Optional[dt.datetime]]:
+    """Return the newest tuples and the modification time of the oldest file contributing any of them."""
     objects = sorted(source.objects(), key=lambda o: o.last_modified, reverse=True)
     if since is not None:
         objects = [o for o in objects if o.last_modified >= since]
     collected: List[List[dict]] = []
+    oldest_modified = None
     count = 0
     for obj in objects:
         with source.open(obj) as stream:
             batch = list(read_tuples(stream))
         if limit is not None and count + len(batch) > limit:
             batch = batch[len(batch) - (limit - count):]
+        if batch:
+            oldest_modified = obj.last_modified
         collected.append(batch)
         count += len(batch)
         if limit is not None and count >= limit:
             break
-    return [t for batch in reversed(collected) for t in batch]
+    return [t for batch in reversed(collected) for t in batch], oldest_modified
 
 
 def write_tuples(tuples: Iterable[dict], out: IO[str], pretty: bool = False) -> int:

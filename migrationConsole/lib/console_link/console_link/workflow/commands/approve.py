@@ -961,7 +961,7 @@ def approve_step(ctx, names, list_flag, output_format, all_flag, pre_approve,
 @click.argument('names', nargs=-1, required=False,
                 shell_complete=_complete_names('change'))
 @click.option('--list', 'list_flag', is_flag=True, default=False,
-              help='List change gates the workflow is stuck on')
+              help='List waiting change gates and existing pending or approved runtime gates')
 @click.option('--output', 'output_format',
               type=click.Choice(['text', 'json']), default='text',
               help='Output format for --list')

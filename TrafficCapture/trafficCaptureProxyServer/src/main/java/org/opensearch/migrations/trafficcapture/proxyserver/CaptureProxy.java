@@ -220,10 +220,8 @@ public class CaptureProxy {
         public String suppressMethod;
         @Parameter(required = false,
             names = "--suppressCaptureForUriPath",
-            description = "The regex pattern to test against the PATH value of the incoming HTTP request.  "
-                + "When the incoming request has a path that matches the regex, it will be passed "
-                + "through to the service but will NOT be captured.  " +
-                "E.g. '/_cat/*' to ignore capturing traffic that doesn't begin with the path '/_cat/'.")
+            description = "Forward requests without capturing them when the regex matches the entire request URI, "
+                + "including any query string. E.g. '/_cat/.*' suppresses capture for '/_cat/indices?v'.")
         public String suppressUriPath;
         @Parameter(required = false,
             names = "--suppressMethodAndPath",

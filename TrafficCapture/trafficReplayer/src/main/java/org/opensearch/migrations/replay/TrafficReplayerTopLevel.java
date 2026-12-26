@@ -27,7 +27,6 @@ import org.opensearch.migrations.replay.datahandlers.NettyPacketToHttpConsumer;
 import org.opensearch.migrations.replay.datahandlers.TransformedPacketReceiver;
 import org.opensearch.migrations.replay.datahandlers.http.HttpJsonTransformingConsumer;
 import org.opensearch.migrations.replay.datatypes.ByteBufListProducer;
-import org.opensearch.migrations.replay.datatypes.HttpRequestTransformationStatus;
 import org.opensearch.migrations.replay.identity.CancellationGrace;
 import org.opensearch.migrations.replay.identity.ConnectionProcessingId;
 import org.opensearch.migrations.replay.identity.ReplayRequestId;
@@ -1016,10 +1015,11 @@ public final class TrafficReplayerTopLevel<P extends AutoCloseable, R, T>
                         }
                     }
                     if (terminalFailure != null) {
-                        if (containsRequestFilterRejection(terminalFailure)) {
+                        var filtered = RequestFilteredException.findInCauseChain(terminalFailure);
+                        if (filtered.isPresent()) {
                             completion.complete(new RequestPreparationReady<>(
                                 null,
-                                HttpRequestTransformationStatus.skipped()
+                                filtered.get().toSkippedStatus()
                             ));
                         } else {
                             completion.completeExceptionally(terminalFailure);
@@ -1088,10 +1088,11 @@ public final class TrafficReplayerTopLevel<P extends AutoCloseable, R, T>
                         terminalFailure.addSuppressed(closeFailure);
                     }
                 }
-                if (containsRequestFilterRejection(terminalFailure)) {
+                var filtered = RequestFilteredException.findInCauseChain(terminalFailure);
+                if (filtered.isPresent()) {
                     completion.complete(new RequestPreparationReady<>(
                         null,
-                        HttpRequestTransformationStatus.skipped()
+                        filtered.get().toSkippedStatus()
                     ));
                 } else {
                     completion.completeExceptionally(terminalFailure);
@@ -1099,15 +1100,6 @@ public final class TrafficReplayerTopLevel<P extends AutoCloseable, R, T>
             }
             return preparationOperation(completion, settled);
         };
-    }
-
-    private static boolean containsRequestFilterRejection(Throwable failure) {
-        for (var current = failure; current != null; current = current.getCause()) {
-            if (current instanceof RequestFilteredException) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private static RequestReplayOwner.PreparationOperation<

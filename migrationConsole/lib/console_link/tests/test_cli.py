@@ -620,6 +620,20 @@ def test_cli_cluster_run_test_benchmarks(runner, mocker):
     assert result.exit_code == 0
 
 
+def test_cli_cluster_run_test_benchmarks_fails_on_benchmark_error(runner, mocker):
+    run_mock = mocker.patch("subprocess.run", autospec=True, return_value=CompletedProcess(args=[], returncode=1))
+
+    result = runner.invoke(cli, ['--config-file', str(VALID_SERVICES_YAML), 'clusters', 'run-test-benchmarks',
+                                 '--cluster', 'source'],
+                           catch_exceptions=True)
+
+    assert result.exit_code != 0
+    assert isinstance(result.exception, RuntimeError)
+    assert "geonames" in str(result.exception)
+    assert "exit code 1" in str(result.exception)
+    run_mock.assert_called_once()
+
+
 def test_cli_cluster_run_test_benchmarks_without_source_raises_error(runner, mocker, target_cluster_only_yaml_path):
     middleware_mock = mocker.spy(middleware.clusters, 'run_test_benchmarks')
     model_mock = mocker.patch.object(Cluster, 'execute_benchmark_workload')
@@ -1824,8 +1838,9 @@ def test_completion_script(runner):
     assert result.exit_code == 0
 
 
-def test_tuples_show_reads_a_gzipped_tuple_file(runner, tmp_path):
+def test_tuples_show_reads_a_gzipped_tuple_file(runner, tmp_path, mocker):
     import gzip
+    list_replays = mocker.patch.object(cli_module.tuples_, "list_traffic_replays")
     tuple_line = {"connectionId": "c1", "numRequests": 1, "numErrors": 0,
                   "sourceRequest": {"Request-URI": "/_bulk", "Method": "POST",
                                     "payload": {"inlinedJsonSequenceBodies": [{"index": {"_index": "a"}}]}},
@@ -1840,8 +1855,32 @@ def test_tuples_show_reads_a_gzipped_tuple_file(runner, tmp_path):
                                  '--in', str(tuple_file), '--out', str(output_file)],
                            catch_exceptions=True)
     assert result.exit_code == 0, result.output
-    assert "Wrote 1 tuples" in result.output
+    assert "Wrote 1 tuples" in result.stdout
+    assert "Warning:" not in result.stderr
+    list_replays.assert_not_called()
     assert [json.loads(line) for line in output_file.read_text().splitlines()] == [tuple_line]
+
+
+def test_tuples_show_warns_on_stderr_when_appending_pretty_output(runner, mocker, tmp_path):
+    import datetime as dt
+    import io
+    replay = {"metadata": {"name": "r", "creationTimestamp": "2026-10-14T05:01:00Z"},
+              "spec": {"tupleS3Bucket": "tuple-bucket"}}
+    mocker.patch.object(cli_module.tuples_, "list_traffic_replays", return_value=[replay])
+    source = mocker.patch.object(cli_module.tuples_, "tuple_source").return_value
+    modified = dt.datetime(2026, 10, 14, 5, tzinfo=dt.timezone.utc)
+    source.objects.return_value = [cli_module.tuples_.TupleObject("old", modified)]
+    source.open.return_value = io.BytesIO(b'{"connectionId":"c1"}\n')
+    output_file = tmp_path / "shown.json"
+    output_file.write_text("{}\n")
+
+    result = runner.invoke(cli, ['--config-file', str(VALID_SERVICES_YAML), 'tuples', 'show',
+                                 '--pretty', '--out', str(output_file)])
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == f"Wrote 1 tuples to {output_file}\n"
+    assert result.stderr.count("Warning:") == 1
+    assert output_file.read_text() == "{}\n" + json.dumps({"connectionId": "c1"}, indent=2) + "\n"
 
 
 # Tests for exception handling functionality

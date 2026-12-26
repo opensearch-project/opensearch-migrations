@@ -38,6 +38,16 @@ output "snapshot_role_arn" {
   value       = var.create_opensearch_service_snapshot_role ? aws_iam_role.snapshot[0].arn : null
 }
 
+output "log_group_name" {
+  description = "CloudWatch Logs group that Fluent Bit writes Migration Assistant pod logs to."
+  value       = aws_cloudwatch_log_group.fluent_bit.name
+}
+
+output "log_group_arn" {
+  description = "ARN of the CloudWatch Logs group that Fluent Bit writes Migration Assistant pod logs to."
+  value       = aws_cloudwatch_log_group.fluent_bit.arn
+}
+
 output "kubeconfig_command" {
   description = "Command that configures kubectl for the new cluster."
   value       = "aws eks update-kubeconfig --region ${var.region} --name ${aws_eks_cluster.migration.name}"
