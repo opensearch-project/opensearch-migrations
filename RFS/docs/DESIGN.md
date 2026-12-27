@@ -51,6 +51,8 @@ The responsibility of performing an RFS operation is performed by a group of one
 
 **Figure 1:** The Reindex-from-Snapshot high level system design 
 
+> **Note:** The original design described in this document used the target cluster as the [Coordinating Metadata Store (CMS)](#coordinating-metadata-store-cms). The current implementation defaults to a dedicated single-node OpenSearch coordinator cluster, which isolates coordination traffic from the target. The target cluster can still be used via `useTargetClusterForWorkCoordination: true`. The dedicated coordinator also enables migration to targets that don't support coordination workloads, such as Amazon OpenSearch Serverless.
+
 RFS Workers perform the work of migrating the data from a source cluster to a target cluster.  They will coordinate amongst themselves in a decentralized manner using the target cluster as the source-of-truth for the state of the overall operation (see: Appendix: Centralized or Decentralized Coordination?).  Each RFS Worker is oblivious to the existence of any other RFS Worker working on the same operation, except as expressed in changes to overall operation’s metadata stored on the target cluster.  Each RFS Worker is solely concerned with answering the question, “given the operation metadata in the source-of-truth, what should I do right now?”  Any given RFS Worker may perform every step in the overall process, some of them, or none of them.  Any given RFS Worker should be able to die at any point in its work, and have a new RFS Worker resume that work gracefully.  The steps in an RFS operation are:
 
 1. Create the coordinating metadata index on the target
@@ -62,7 +64,7 @@ RFS Workers perform the work of migrating the data from a source cluster to a ta
 
 ### Coordinating Metadata Store (CMS)
 
-> **Note:** The original design below used the target cluster as the CMS. The current implementation defaults to a dedicated single-node OpenSearch coordinator cluster, which isolates coordination traffic from the target. The target cluster can still be used via `useTargetClusterForWorkCoordination: true`. The dedicated coordinator also enables migration to targets that don't support coordination workloads, such as Amazon OpenSearch Serverless.
+> **Note:** The CMS now defaults to a dedicated coordinator cluster rather than the target cluster. See the note in [Ultra-High Level Design](#ultra-high-level-design).
 
 The Coordinating Metadata Store (CMS) is the source of truth for the status of the overall Reindex-from-Snapshot operation.  For the first iteration, the target Elasticsearch/Opensearch cluster is used for this purpose (see A1 in [Appendix: Assumptions](#appendix-assumptions)), but it could just as easily be a PostgreSQL instance, Dynamo DB, etc.  The schema for this metadata can be found in [Appendix: CMS Schema](#appendix-cms-schema).
 

@@ -12,7 +12,7 @@ Learn more at the documentation for the [Migration Assistant for OpenSearch](htt
 
 ## What is OpenSearch Migrations Console?
 
-The OpenSearch Migrations Console is the central control plane for the Migration Assistant for OpenSearch. It orchestrates and manages the migration process by coordinating various components in the migration pipeline, providing users with a unified interface to interact with all aspects of the migration.
+The OpenSearch Migrations Console packages the command-line tools for the Migration Assistant for OpenSearch, along with their runtime dependencies. Use it to configure, submit, monitor, and approve migrations, and to inspect individual migration components. It is not a separate control plane: in Kubernetes deployments, the workflow resources in the cluster are the source of truth.
 
 ## How to Pull This Image
 
