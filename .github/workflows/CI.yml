@@ -149,7 +149,7 @@ jobs:
         run: echo "SANITIZED_PY_PROJECT=${PY_PROJECT//\//-}" >> $GITHUB_ENV
       - name: Upload coverage to Codecov
         if: always() && env.HAS_CODECOV_TOKEN == 'true'
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32
         with:
           fail_ci_if_error: true
           flags: python
@@ -302,7 +302,7 @@ jobs:
 
       - name: Upload coverage to Codecov
         if: always() && env.HAS_CODECOV_TOKEN == 'true'
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32
         with:
           fail_ci_if_error: true
           flags: gradle
@@ -387,7 +387,7 @@ jobs:
         run: npm run test:integ:crds
       - name: Upload coverage to Codecov
         if: always() && env.HAS_CODECOV_TOKEN == 'true'
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32
         with:
           fail_ci_if_error: true
           flags: node
