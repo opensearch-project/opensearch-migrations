@@ -252,6 +252,7 @@ kafkaObservability:
     maximumBackwardSkewSeconds: 5  # S; must match the replayer's setting
     timeServer: ""                 # valuesEks.yaml: "169.254.169.123"
     checkIntervalSeconds: 10
+    consecutiveSkewedChecks: 3
 ```
 
 Every `checkIntervalSeconds`, each pod checks its node's clock:
@@ -265,7 +266,11 @@ Every `checkIntervalSeconds`, each pod checks its node's clock:
 - Without a `timeServer`, the kernel's clock-synchronization state decides:
   an unsynchronized clock, or a maximum error of `S`/4 or more.
 
-The result is the node's `ClockSkew` condition:
+The result is the node's `ClockSkew` condition. It becomes `True` only after
+`consecutiveSkewedChecks` checks in a row (3 by default, about 30 seconds) found
+the clock `S`/4 or more off, so one bad measurement can't get a node replaced. A
+check within `S`/4, or one without an answer from the time server, starts the
+count again. It returns to `False` at the first check within `S`/4.
 
 | Status | Reason | Meaning |
 |---|---|---|
@@ -315,12 +320,17 @@ restarts on the new node with its own data volume.
 Without Karpenter nothing would bring a removed node back, so the remediator
 isn't installed and `ClockSkew` only raises an alert.
 
+In `shared` mode (`workloadsNodePool.mode`), Kafka brokers share
+`general-work-pool` with RFS workers, capture proxies and replayers, so the
+remediator replaces only a node that runs a Kafka broker pod. In `isolated` mode
+every node of the Kafka pool can be replaced.
+
 ```yaml
 kafkaObservability:
   clockMonitor:
     remediation:
       enabled: true
-      dryRun: false
+      dryRun: false                # true or false; anything else fails the install
       checkIntervalSeconds: 10
       replacementCooldownMinutes: 10
       replacementBudget: 3
@@ -333,6 +343,8 @@ the reason, in these cases:
 | Reason | When |
 |---|---|
 | `NotKarpenterManaged` | The flagged node has no NodeClaim in the Kafka NodePool. |
+| `MonitorNotRunning` | The flagged node's `kafka-clock-monitor` pod isn't running and ready, so nothing keeps checking that node's clock and its condition could be out of date. |
+| `NoKafkaBroker` | `shared` mode only: no Kafka broker pod runs on the flagged node. |
 | `ReplacementInProgress` | A NodeClaim of the pool is being deleted. |
 | `MostNodesFlagged` | More than half of the monitored nodes, and more than one, are flagged at once. The time source or `S` is the likelier cause. |
 | `ReplacementBudgetExhausted` | `replacementBudget` replacements happened within the last `replacementBudgetWindowHours`. Replacing every broker's node didn't fix the clocks, so the cause is likely `S` or the time source. Set the budget to the broker count when that is larger than 3. |
@@ -344,8 +356,9 @@ If the record can't be read or written, it deletes nothing. With `dryRun`, it
 logs the replacements it would make, sends the deletions as server-side dry
 runs, and keeps its budget in memory instead of the ConfigMap.
 
-Its service account may list nodes, list and delete NodeClaims, and read and
-patch its state ConfigMap. A `ValidatingAdmissionPolicy` limits deletions to
+Its service account may list nodes, list and delete NodeClaims, list pods in
+the release namespace (to find the monitor and broker pods), and read and patch
+its state ConfigMap. A `ValidatingAdmissionPolicy` limits deletions to
 NodeClaims of the Kafka NodePool.
 
 ## Clock alerts
@@ -384,6 +397,7 @@ deployment/k8s/tests/kafkaClockMonitorTest.sh
 kind nodes share the host's clock, so the monitor measures against a fake NTP
 server whose reported time the test shifts. Karpenter doesn't run on kind, so
 the remediator acts on Node objects that no machine backs, owned by NodeClaims
-of a minimal stand-in CRD. The test refuses to run against a cluster that isn't
+of a minimal stand-in CRD. No kubelet runs the pods bound to those nodes, so the
+test sets the status of their monitor and broker pods itself. The test refuses to run against a cluster that isn't
 kind. It doesn't cover real node replacement, the Amazon Time Sync Service, or
 metrics export.

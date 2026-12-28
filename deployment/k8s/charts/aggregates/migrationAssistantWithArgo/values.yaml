@@ -464,6 +464,9 @@ kafkaObservability:
     # Sync Service.
     timeServer: ""
     checkIntervalSeconds: 10
+    # How many checks in a row must find a node's clock S/4 or more off before ClockSkew becomes
+    # True, so one bad measurement can't get a node replaced. 3 checks take about 30 seconds.
+    consecutiveSkewedChecks: 3
     resources:
       requests: { cpu: 10m, memory: 32Mi }
       limits: { cpu: 100m, memory: 64Mi }
@@ -472,13 +475,15 @@ kafkaObservability:
     # evaluates them and lists firing alerts; configure Alertmanager to route notifications.
     prometheusAlerts:
       enabled: true
-    # Replaces a node whose ClockSkew condition is True by deleting its Karpenter NodeClaim.
-    # Installed only with the chart's Karpenter NodePools (cluster.useCustomKarpenterNodePool);
-    # elsewhere nothing would bring a removed node back, so ClockSkew only raises an alert.
+    # Replaces a node whose ClockSkew condition is True by deleting its Karpenter NodeClaim, only
+    # while the node's clock monitor pod is running and, in the shared workload pool, only when the
+    # node runs a Kafka broker. Installed only with the chart's Karpenter NodePools
+    # (cluster.useCustomKarpenterNodePool); elsewhere nothing would bring a removed node back, so
+    # ClockSkew only raises an alert.
     remediation:
       enabled: true
       # Log the NodeClaim deletions it would make, and send them as server-side dry runs, without
-      # replacing any node.
+      # replacing any node. Must be true or false; anything else fails the install.
       dryRun: false
       checkIntervalSeconds: 10
       # Time to wait after a replacement, or after any node of the Kafka pool was created, before

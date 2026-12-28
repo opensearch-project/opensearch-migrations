@@ -37,6 +37,14 @@ free; dashboards convert them to utilization only at presentation time.
 {{- if le (float64 $clockMonitor.checkIntervalSeconds) 0.0 -}}
   {{- fail "kafkaObservability.clockMonitor.checkIntervalSeconds must be positive" -}}
 {{- end -}}
+{{- if not (regexMatch "^[1-9][0-9]*$" (toString $clockMonitor.consecutiveSkewedChecks)) -}}
+  {{- fail "kafkaObservability.clockMonitor.consecutiveSkewedChecks must be a whole number of at least 1" -}}
+{{- end -}}
+{{- /* A string such as "yes" must not mean a real run, so only a boolean is accepted. */}}
+{{- if not (kindIs "bool" $clockMonitor.remediation.dryRun) -}}
+  {{- $dryRun := $clockMonitor.remediation.dryRun -}}
+  {{- fail (printf "kafkaObservability.clockMonitor.remediation.dryRun must be true or false, got the %s %q" (kindOf $dryRun) (toString $dryRun)) -}}
+{{- end -}}
 {{- if le (float64 $clockMonitor.remediation.checkIntervalSeconds) 0.0 -}}
   {{- fail "kafkaObservability.clockMonitor.remediation.checkIntervalSeconds must be positive" -}}
 {{- end -}}

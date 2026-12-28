@@ -8,6 +8,10 @@
 {{- $serviceAccountUser := printf "system:serviceaccount:%s:%s" .Release.Namespace $name }}
 {{- $labels := dict "app.kubernetes.io/name" $name "app.kubernetes.io/instance" .Release.Name }}
 {{- $stateName := printf "%s-state" $name }}
+{{- /* The selector labels of the clock monitor DaemonSet in kafkaClockMonitor.yaml. */}}
+{{- $monitorPodSelector := printf "app.kubernetes.io/name=kafka-clock-monitor,app.kubernetes.io/instance=%s" .Release.Name }}
+{{- /* Any mode but isolated puts Kafka on the shared pool (migration.kafkaNodePoolName). */}}
+{{- $sharedPool := ne (.Values.workloadsNodePool.mode | default "isolated") "isolated" }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -32,6 +36,10 @@ rules:
     resources: ["configmaps"]
     resourceNames: [{{ $stateName | quote }}]
     verbs: ["get", "patch"]
+  # Find the clock monitor pods and, in the shared pool, the Kafka broker pods on flagged nodes.
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -159,6 +167,11 @@ spec:
                   fieldPath: metadata.namespace
             - name: DRY_RUN
               value: {{ $remediation.dryRun | toString | quote }}
+            - name: MONITOR_POD_SELECTOR
+              value: {{ $monitorPodSelector | quote }}
+            # In the shared pool, replace only nodes that run a Kafka broker.
+            - name: REQUIRE_KAFKA_BROKER
+              value: {{ $sharedPool | toString | quote }}
             - name: PYTHONDONTWRITEBYTECODE
               value: "1"
           securityContext:

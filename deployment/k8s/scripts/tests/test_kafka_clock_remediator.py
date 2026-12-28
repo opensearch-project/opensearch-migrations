@@ -9,6 +9,8 @@ import re
 import shutil
 import subprocess
 import unittest
+from unittest import mock
+import urllib.parse
 
 K8S_DIRECTORY = Path(__file__).resolve().parents[2]
 SCRIPT = K8S_DIRECTORY / "charts/aggregates/migrationAssistantWithArgo/files/kafka-clock-monitor/clock_remediator.py"
@@ -21,6 +23,8 @@ NOW = 1_797_559_200.0  # 2026-12-18T02:00:00Z
 COOLDOWN = 600
 WINDOW = 86_400
 STATE_PATH = "/api/v1/namespaces/ma/configmaps/kafka-clock-remediator-state"
+PODS_PATH = "/api/v1/namespaces/ma/pods"
+MONITOR_SELECTOR = "app.kubernetes.io/name=kafka-clock-monitor,app.kubernetes.io/instance=ma"
 
 SPEC = importlib.util.spec_from_file_location("clock_remediator", SCRIPT)
 remediator = importlib.util.module_from_spec(SPEC)
@@ -43,8 +47,11 @@ def pool(*nodes):
 
 
 class DecideTest(unittest.TestCase):
-    def decide(self, nodes, claims, replacement_times=(), policy=POLICY):
-        return remediator.decide(nodes, claims, NOW, list(replacement_times), policy)
+    def decide(self, nodes, claims, replacement_times=(), policy=POLICY, monitor_nodes=None, broker_nodes=None):
+        if monitor_nodes is None:
+            monitor_nodes = {n.name for n in nodes}
+        return remediator.decide(nodes, claims, NOW, list(replacement_times), policy,
+                                 monitor_nodes=frozenset(monitor_nodes), broker_nodes=broker_nodes)
 
     def test_nothing_to_do_while_no_node_is_flagged(self):
         nodes, claims = pool(node("a"), node("b"), node("c", status="Unknown"))
@@ -128,6 +135,39 @@ class DecideTest(unittest.TestCase):
         self.assertEqual(decision.node, "b")
         self.assertEqual(decision.detail, "flagged=a,b")
 
+    def test_a_node_without_a_running_monitor_pod_is_not_replaced(self):
+        nodes, claims = pool(node("a"), node("b", status="True"), node("c"))
+        decision = self.decide(nodes, claims, monitor_nodes={"a", "c"})
+        self.assertEqual((decision.action, decision.reason, decision.detail),
+                         ("hold", "MonitorNotRunning", "flagged=b held=b:MonitorNotRunning"))
+        self.assertEqual(self.decide(nodes, claims, monitor_nodes=set()).reason, "MonitorNotRunning")
+
+    def test_in_the_shared_pool_only_a_node_with_a_kafka_broker_is_replaced(self):
+        nodes, claims = pool(node("a"), node("b", status="True"), node("c"))
+        decision = self.decide(nodes, claims, broker_nodes=frozenset({"a", "c"}))
+        self.assertEqual((decision.action, decision.reason, decision.detail),
+                         ("hold", "NoKafkaBroker", "flagged=b held=b:NoKafkaBroker"))
+        self.assertEqual(self.decide(nodes, claims, broker_nodes=frozenset({"b"})).node, "b")
+        self.assertEqual(self.decide(nodes, claims, broker_nodes=None).node, "b",
+                         "outside the shared pool every node of the Kafka pool can be replaced")
+
+    def test_a_missing_monitor_is_reported_before_a_missing_broker(self):
+        nodes, claims = pool(node("a"), node("b", status="True"), node("c"))
+        decision = self.decide(nodes, claims, monitor_nodes={"a", "c"}, broker_nodes=frozenset())
+        self.assertEqual(decision.reason, "MonitorNotRunning")
+
+    def test_a_held_node_doesnt_stop_another_flagged_node_from_being_replaced(self):
+        nodes = [node("a", status="True", since="2026-12-18T01:10:00Z"),
+                 node("b", status="True", since="2026-12-18T01:30:00Z"), node("c"), node("d"), node("e")]
+        decision = self.decide(nodes, [claim(n.name) for n in nodes], broker_nodes=frozenset({"b"}))
+        self.assertEqual((decision.action, decision.node), ("replace", "b"))
+        self.assertEqual(decision.detail, "flagged=a,b held=a:NoKafkaBroker")
+
+    def test_most_nodes_flagged_counts_nodes_without_a_broker(self):
+        nodes, claims = pool(node("a", status="True"), node("b", status="True"), node("c"))
+        self.assertEqual(self.decide(nodes, claims, broker_nodes=frozenset({"a"})).reason, "MostNodesFlagged",
+                         "a time-source problem shows on every node of the shared pool")
+
 
 class ParsingTest(unittest.TestCase):
     def test_node_state(self):
@@ -143,6 +183,16 @@ class ParsingTest(unittest.TestCase):
             {"apiVersion": "v1", "kind": "NodeClaim", "name": "lookalike"}]}})
         self.assertEqual((bare.clock_skew, bare.nodeclaim), (None, None))
 
+    def test_running_monitor_nodes_needs_a_running_ready_pod_that_isnt_being_deleted(self):
+        pods = [raw_pod("m1", "a"), raw_pod("m2", "b", ready="False"), raw_pod("m3", "c", phase="Pending"),
+                raw_pod("m4", "d", deleting=True), raw_pod("m5", None), raw_pod("m6", "e", conditions=False)]
+        self.assertEqual(remediator.running_monitor_nodes(pods), frozenset({"a"}))
+
+    def test_broker_nodes_are_the_nodes_of_running_broker_pods(self):
+        pods = [raw_pod("k0", "a", ready="False"), raw_pod("k1", "b", phase="Pending"), raw_pod("k2", None),
+                raw_pod("k3", "c", phase="Failed")]
+        self.assertEqual(remediator.broker_nodes_of(pods), frozenset({"a"}))
+
     def test_nodeclaim_state(self):
         raw = {"metadata": {"name": "kafka-work-pool-ww8bq", "uid": "u-1", "creationTimestamp": "2026-12-18T02:00:00Z",
                             "deletionTimestamp": "2026-12-18T03:00:00Z"}, "status": {"nodeName": "i-1"}}
@@ -150,10 +200,24 @@ class ParsingTest(unittest.TestCase):
                          remediator.NodeClaimState("kafka-work-pool-ww8bq", "u-1", "i-1", NOW, True))
 
 
+def raw_pod(name, node_name, phase="Running", ready="True", deleting=False, conditions=True):
+    metadata = {"name": name}
+    if deleting:
+        metadata["deletionTimestamp"] = "2026-12-18T01:59:00Z"
+    status = {"phase": phase}
+    if conditions:
+        status["conditions"] = [{"type": "PodScheduled", "status": "True"}, {"type": "Ready", "status": ready}]
+    return {"metadata": metadata, "spec": {"nodeName": node_name} if node_name else {}, "status": status}
+
+
 class FakeApi:
-    def __init__(self, nodes, nodeclaims, state=None, date="Fri, 18 Dec 2026 02:00:00 GMT", fail=()):
+    def __init__(self, nodes, nodeclaims, state=None, date="Fri, 18 Dec 2026 02:00:00 GMT", fail=(),
+                 monitor_pods=None, broker_pods=None):
         self.nodes = nodes
         self.nodeclaims = nodeclaims
+        names = [n["metadata"]["name"] for n in nodes]
+        self.monitor_pods = monitor_pods if monitor_pods is not None else [raw_pod(f"m-{n}", n) for n in names]
+        self.broker_pods = broker_pods if broker_pods is not None else [raw_pod(f"k-{n}", n) for n in names]
         self.state = state if state is not None else {"metadata": {"resourceVersion": "7"}}
         self.fail = set(fail)
         self.requests = []
@@ -167,6 +231,9 @@ class FakeApi:
             return {"items": self.nodes}
         if path.startswith(remediator.NODECLAIMS_PATH + "?"):
             return {"items": self.nodeclaims}
+        if path.startswith(PODS_PATH + "?"):
+            selector = urllib.parse.parse_qs(path.split("?", 1)[1])["labelSelector"][0]
+            return {"items": self.broker_pods if selector == remediator.BROKER_POD_SELECTOR else self.monitor_pods}
         if method == "GET" and path == STATE_PATH:
             return self.state
         return {}
@@ -218,11 +285,12 @@ class ReplacementLogTest(unittest.TestCase):
 
 
 class RemediatorTest(unittest.TestCase):
-    def remediator_for(self, api, dry_run=False, policy=POLICY):
+    def remediator_for(self, api, dry_run=False, policy=POLICY, require_broker=False, pool_name="kafka-work-pool"):
         replacement_log = (remediator.MemoryReplacementLog(policy.window_seconds) if dry_run else
                            remediator.ConfigMapReplacementLog(api, "ma", "kafka-clock-remediator-state",
                                                               policy.window_seconds))
-        return remediator.Remediator(api, "kafka-work-pool", policy, replacement_log, dry_run)
+        return remediator.Remediator(api, pool_name, policy, replacement_log, dry_run, namespace="ma",
+                                     monitor_pod_selector=MONITOR_SELECTOR, require_broker=require_broker)
 
     def run_checks(self, instance, checks=1):
         output = io.StringIO()
@@ -236,14 +304,15 @@ class RemediatorTest(unittest.TestCase):
         self.assertEqual([r[:2] for r in api.requests], [
             ("GET", "/api/v1/nodes?labelSelector=migrations.opensearch.org%2Fworkload-pool%3Dkafka-work-pool"),
             ("GET", "/apis/karpenter.sh/v1/nodeclaims?labelSelector=karpenter.sh%2Fnodepool%3Dkafka-work-pool"),
+            ("GET", PODS_PATH + "?" + urllib.parse.urlencode({"labelSelector": MONITOR_SELECTOR})),
             ("GET", STATE_PATH),
             ("PATCH", STATE_PATH),
             ("DELETE", "/apis/karpenter.sh/v1/nodeclaims/claim-b"),
         ])
-        self.assertEqual(json.loads(api.requests[3][2]["data"]["replacements"]),
+        self.assertEqual(json.loads(api.requests[4][2]["data"]["replacements"]),
                          [{"time": "2026-12-18T02:00:00Z", "node": "b", "nodeclaim": "claim-b"}],
                          "timed by the API server's Date header")
-        self.assertEqual(api.requests[4][2:], ({"apiVersion": "v1", "kind": "DeleteOptions",
+        self.assertEqual(api.requests[5][2:], ({"apiVersion": "v1", "kind": "DeleteOptions",
                                                 "preconditions": {"uid": "uid-b"}}, "application/json"))
         self.assertIn("event=clock_remediator_replacing node=b nodeclaim=claim-b", output)
         self.assertIn("dryRun=false replacementsInWindow=1/3", output)
@@ -279,10 +348,49 @@ class RemediatorTest(unittest.TestCase):
         self.assertEqual(decisions[1].reason, "Cooldown")
         self.assertIn("dryRun=true", output)
 
+    def test_holds_while_the_flagged_nodes_monitor_pod_isnt_running(self):
+        nodes, claims = flagged_pool()
+        api = FakeApi(nodes, claims, monitor_pods=[raw_pod("m-a", "a"), raw_pod("m-b", "b", ready="False"),
+                                                   raw_pod("m-c", "c")])
+        decisions, output = self.run_checks(self.remediator_for(api))
+        self.assertEqual(decisions[0].reason, "MonitorNotRunning")
+        self.assertNotIn("DELETE", [r[0] for r in api.requests])
+        self.assertIn("event=clock_remediator_decision action=hold reason=MonitorNotRunning", output)
+
+    def test_in_the_shared_pool_lists_broker_pods_and_holds_without_one(self):
+        nodes, claims = flagged_pool()
+        api = FakeApi(nodes, claims, broker_pods=[raw_pod("k-a", "a"), raw_pod("k-c", "c")])
+        decisions, _ = self.run_checks(self.remediator_for(api, require_broker=True))
+        self.assertEqual(decisions[0].reason, "NoKafkaBroker")
+        self.assertIn(("GET", PODS_PATH + "?labelSelector=strimzi.io%2Fkind%3DKafka%2Cstrimzi.io%2Fbroker-role%3Dtrue"),
+                      [r[:2] for r in api.requests])
+        self.assertNotIn("DELETE", [r[0] for r in api.requests])
+        api = FakeApi(*flagged_pool())
+        decisions, _ = self.run_checks(self.remediator_for(api, require_broker=True))
+        self.assertEqual((decisions[0].action, decisions[0].node), ("replace", "b"))
+
+    def test_pods_are_listed_only_while_a_node_is_flagged(self):
+        api = FakeApi([raw_node("a", "False"), raw_node("b", "Unknown")], [raw_claim("a"), raw_claim("b")])
+        self.run_checks(self.remediator_for(api, require_broker=True))
+        self.assertFalse([r for r in api.requests if r[1].startswith(PODS_PATH)])
+
     def test_decisions_are_logged_once_until_they_change(self):
         api = FakeApi([raw_node("a", "False")], [raw_claim("a")])
         _, output = self.run_checks(self.remediator_for(api), checks=3)
         self.assertEqual(output.count("event=clock_remediator_decision action=none reason=NoNodeFlagged"), 1)
+
+
+class SettingsTest(unittest.TestCase):
+    def test_boolean_settings_accept_only_true_or_false(self):
+        for value, expected in (("true", True), ("false", False)):
+            with mock.patch.dict(os.environ, {"DRY_RUN": value}):
+                self.assertIs(remediator.boolean_setting("DRY_RUN"), expected)
+        for value in ("yes", "no", "True", "1", "", " true"):
+            with self.subTest(value=value), mock.patch.dict(os.environ, {"DRY_RUN": value}):
+                with self.assertRaisesRegex(SystemExit, 'DRY_RUN must be "true" or "false"'):
+                    remediator.boolean_setting("DRY_RUN")
+        with mock.patch.dict(os.environ, clear=True), self.assertRaises(SystemExit):
+            remediator.boolean_setting("DRY_RUN")
 
 
 def render(*extra, namespace="ma", check=True):
@@ -337,6 +445,10 @@ class ChartTest(unittest.TestCase):
         role = objects["Role"]
         self.assertIn('resources: ["configmaps"]\n    resourceNames: ["kafka-clock-remediator-state"]\n'
                       '    verbs: ["get", "patch"]', role)
+        rules = re.findall(r'resources: \[([^\]]*)\]\n(?:\s+resourceNames: .*\n)?\s+verbs: \[([^\]]*)\]', role)
+        self.assertEqual(rules,
+                         [('"configmaps"', '"get", "patch"'), ('"pods"', '"list"')],
+                         "in its own namespace it may also list pods, to find monitor and broker pods")
         self.assertIn("kind: Role\n  name: kafka-clock-remediator", objects["RoleBinding"])
         deployment = objects["Deployment"]
         self.assertEqual(env_value(deployment, "STATE_CONFIGMAP"), "kafka-clock-remediator-state")
@@ -369,8 +481,25 @@ class ChartTest(unittest.TestCase):
             self.assertNotIn(forbidden, deployment)
         self.assertIn('command: ["python3", "/opt/kafka-clock-monitor/clock_remediator.py"]', deployment)
         expected = {"CHECK_INTERVAL_SECONDS": "10", "REPLACEMENT_COOLDOWN_MINUTES": "10", "REPLACEMENT_BUDGET": "3",
-                    "REPLACEMENT_BUDGET_WINDOW_HOURS": "24", "DRY_RUN": "false"}
+                    "REPLACEMENT_BUDGET_WINDOW_HOURS": "24", "DRY_RUN": "false",
+                    "MONITOR_POD_SELECTOR":
+                        "app.kubernetes.io/name=kafka-clock-monitor,app.kubernetes.io/instance=verify",
+                    "REQUIRE_KAFKA_BROKER": "false"}
         self.assertEqual({name: env_value(deployment, name) for name in expected}, expected)
+
+    def test_monitor_pod_selector_matches_the_monitor_daemonset(self):
+        rendered = render(*EKS_SETTINGS, "--show-only", "templates/resources/kafkaClockMonitor.yaml").stdout
+        daemonset = next(d for d in rendered.split("\n---\n") if "kind: DaemonSet" in d)
+        match_labels = re.search(r"matchLabels:\n((?:\s{6}\S.*\n)+)", daemonset).group(1)
+        labels = dict(line.strip().split(": ", 1) for line in match_labels.splitlines())
+        selector = env_value(remediator_objects(*EKS_SETTINGS)["Deployment"], "MONITOR_POD_SELECTOR")
+        self.assertEqual(dict(term.split("=", 1) for term in selector.split(",")), labels)
+
+    def test_requires_a_kafka_broker_only_in_the_shared_pool(self):
+        for mode, required in (("isolated", "false"), ("shared", "true")):
+            with self.subTest(mode=mode):
+                deployment = remediator_objects(*EKS_SETTINGS, "--set", f"workloadsNodePool.mode={mode}")["Deployment"]
+                self.assertEqual(env_value(deployment, "REQUIRE_KAFKA_BROKER"), required)
 
     def test_settings_are_passed_through_and_validated(self):
         prefix = "kafkaObservability.clockMonitor.remediation"
@@ -392,6 +521,18 @@ class ChartTest(unittest.TestCase):
                 result = render("--set", f"{prefix}.{setting}={value}", check=False)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(f"{prefix}.{setting} {message}", result.stdout)
+
+    def test_dry_run_must_be_a_boolean(self):
+        prefix = "kafkaObservability.clockMonitor.remediation"
+        self.assertEqual(env_value(remediator_objects(*EKS_SETTINGS, "--set", f"{prefix}.dryRun=false")["Deployment"],
+                                   "DRY_RUN"), "false")
+        # Before this check, --set dryRun=yes rendered DRY_RUN="yes", which the remediator read as a real run.
+        for flag, value, kind in (("--set", "yes", "string"), ("--set", "1", "int64"),
+                                  ("--set-string", "true", "string"), ("--set", "null", "invalid")):
+            with self.subTest(flag=flag, value=value):
+                result = render(*EKS_SETTINGS, flag, f"{prefix}.dryRun={value}", check=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"{prefix}.dryRun must be true or false, got the {kind}", result.stdout)
 
 
 if __name__ == "__main__":

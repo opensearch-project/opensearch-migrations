@@ -16,10 +16,11 @@ Each check reads two things, neither of which needs privileges:
 - The kernel's clock-synchronization state, from a read-only adjtimex(2) call. Without a time
   server, this decides the condition: an unsynchronized clock, or a maximum error of S/4 or more.
 
-The ClockSkew condition is True when the clock is S/4 or more off, False while it is within S/4,
-and Unknown when the clock couldn't be checked (the time server stopped answering, or the kernel
-state couldn't be read) or the monitor stopped. kube-state-metrics exports it as
-kube_node_status_condition{condition="ClockSkew"}. The monitor also sends gauges to the
+The ClockSkew condition is True once several checks in a row (CONSECUTIVE_SKEWED_CHECKS, 3 by
+default) find the clock S/4 or more off, so one bad measurement can't get a node replaced. It is
+False as soon as a check finds the clock within S/4, and Unknown when the clock couldn't be checked
+(the time server stopped answering, or the kernel state couldn't be read) or the monitor stopped.
+kube-state-metrics exports it as kube_node_status_condition{condition="ClockSkew"}. The monitor also sends gauges to the
 OpenTelemetry collector over OTLP/HTTP, which forwards them to Prometheus and, on EKS, CloudWatch.
 
 The script uses only the Python standard library.
@@ -51,6 +52,8 @@ API_TIMEOUT_SECONDS = 10
 SERVICE_ACCOUNT_DIR = "/var/run/secrets/kubernetes.io/serviceaccount"
 # Consecutive checks without an answer from the time server before the condition becomes Unknown.
 TIME_SERVER_FAILURE_LIMIT = 3
+# Consecutive checks that must find the clock S/4 or more off before the condition becomes True.
+SKEWED_CHECK_LIMIT = 3
 NTP_PORT = 123
 NTP_EPOCH_OFFSET = 2_208_988_800  # Seconds from 1900-01-01 (NTP) to 1970-01-01 (Unix).
 NTP_SAMPLES = 3
@@ -208,22 +211,38 @@ class Observation:
 
 
 class ClockChecker:
-    """Decides the condition from one check, counting consecutive time-server failures."""
+    """Decides the condition from one check, counting consecutive skewed checks and time-server failures.
+
+    A verdict of None keeps the last condition: while too few checks in a row found the clock skewed,
+    or the time server hasn't failed often enough to report Unknown.
+    """
 
     def __init__(self, limit_seconds, skew_bound_seconds, read_kernel, measure=None,
-                 failure_limit=TIME_SERVER_FAILURE_LIMIT):
+                 failure_limit=TIME_SERVER_FAILURE_LIMIT, skewed_check_limit=SKEWED_CHECK_LIMIT):
         self.limit_seconds = limit_seconds
         self.skew_bound_seconds = skew_bound_seconds
         self.read_kernel = read_kernel
         self.measure = measure
         self.failure_limit = failure_limit
+        self.skewed_check_limit = skewed_check_limit
         self.consecutive_failures = 0
+        self.consecutive_skewed = 0
+
+    def confirm(self, verdict: Optional[Verdict]) -> Optional[Verdict]:
+        """Hold back True until enough checks in a row found the clock skewed; anything else resets the count."""
+        if verdict is None or verdict.status != "True":
+            self.consecutive_skewed = 0
+            return verdict
+        self.consecutive_skewed += 1
+        if self.consecutive_skewed < self.skewed_check_limit:
+            return None
+        return Verdict(verdict.status, verdict.reason, f"{verdict.message}; {self.consecutive_skewed} checks in a row")
 
     def check(self) -> Observation:
         observation = Observation(kernel=self.read_kernel())
         if self.measure is None:
-            observation.verdict = evaluate_kernel_state(observation.kernel, self.limit_seconds,
-                                                        self.skew_bound_seconds)
+            observation.verdict = self.confirm(evaluate_kernel_state(observation.kernel, self.limit_seconds,
+                                                                     self.skew_bound_seconds))
             return observation
         try:
             observation.measurement = self.measure()
@@ -234,10 +253,12 @@ class ClockChecker:
                 observation.verdict = Verdict(
                     "Unknown", "TimeServerUnreachable",
                     f"The time server didn't answer {self.consecutive_failures} checks in a row: {error}")
-            return observation  # Until then, keep the last condition.
+            # A check without a measurement doesn't count toward True, and breaks a run of skewed checks.
+            observation.verdict = self.confirm(observation.verdict)
+            return observation
         self.consecutive_failures = 0
-        observation.verdict = evaluate_measurement(observation.measurement, self.limit_seconds,
-                                                   self.skew_bound_seconds)
+        observation.verdict = self.confirm(evaluate_measurement(observation.measurement, self.limit_seconds,
+                                                                self.skew_bound_seconds))
         return observation
 
 
@@ -404,6 +425,13 @@ def positive_float(name):
     return value
 
 
+def positive_int(name):
+    value = int(os.environ[name])
+    if value < 1:
+        raise SystemExit(f"{name} must be at least 1, got {value}")
+    return value
+
+
 def log(event, **fields):
     print(" ".join([f"event={event}"] + [f"{key}={value}" for key, value in fields.items()]), flush=True)
 
@@ -413,18 +441,21 @@ def main():
     skew_bound = positive_float("MAXIMUM_BACKWARD_SKEW_SECONDS")
     limit = skew_bound / 4
     interval = positive_float("CHECK_INTERVAL_SECONDS")
+    skewed_check_limit = positive_int("CONSECUTIVE_SKEWED_CHECKS")
     time_server = os.environ.get("TIME_SERVER", "").strip()
     metrics_endpoint = os.environ.get("METRICS_ENDPOINT", "").strip()
     adjtimex = libc_adjtimex()
     checker = ClockChecker(limit, skew_bound, lambda: read_kernel_clock_state(adjtimex),
-                           (lambda: query_time_server(time_server)) if time_server else None)
+                           (lambda: query_time_server(time_server)) if time_server else None,
+                           skewed_check_limit=skewed_check_limit)
     exporter = MetricsExporter(metrics_endpoint) if metrics_endpoint else None
     reporter = ConditionReporter(KubernetesApi.in_cluster(), node_name)
     stopping = threading.Event()
     for signum in (signal.SIGTERM, signal.SIGINT):
         signal.signal(signum, lambda *_: stopping.set())
     log("clock_monitor_started", node=node_name, maximumBackwardSkewSeconds=skew_bound, limitSeconds=limit,
-        timeServer=time_server or "none", checkIntervalSeconds=interval, metrics=metrics_endpoint or "none")
+        timeServer=time_server or "none", checkIntervalSeconds=interval, consecutiveSkewedChecks=skewed_check_limit,
+        metrics=metrics_endpoint or "none")
 
     loaded = False
     time_server_failing = False

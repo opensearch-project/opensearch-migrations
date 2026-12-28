@@ -151,7 +151,10 @@ class SntpTest(unittest.TestCase):
 class ClockCheckerTest(unittest.TestCase):
     HEALTHY_KERNEL = monitor.KernelClockState(max_error_seconds=0.003)
 
-    def checker(self, results):
+    SKEWED = monitor.Measurement(10.0, 0.0001)
+    IN_SYNC = monitor.Measurement(0.00005, 0.0001)
+
+    def checker(self, results, skewed_check_limit=monitor.SKEWED_CHECK_LIMIT):
         results = iter(results)
 
         def measure():
@@ -159,18 +162,40 @@ class ClockCheckerTest(unittest.TestCase):
             if isinstance(result, Exception):
                 raise result
             return result
-        return monitor.ClockChecker(1.25, 5, lambda: self.HEALTHY_KERNEL, measure)
+        return monitor.ClockChecker(1.25, 5, lambda: self.HEALTHY_KERNEL, measure,
+                                    skewed_check_limit=skewed_check_limit)
+
+    def statuses(self, checker, checks):
+        return [o.verdict.status if o.verdict else None for o in (checker.check() for _ in range(checks))]
 
     def test_measurement_decides_even_when_the_kernel_reports_synchronized(self):
-        checker = self.checker([monitor.Measurement(10.0, 0.0001), monitor.Measurement(0.00005, 0.0001)])
-        first = checker.check()
-        self.assertEqual((first.verdict.status, first.verdict.reason), ("True", "ClockOffsetExceeded"))
-        self.assertIn("offset +10.000000s", first.verdict.message)
-        second = checker.check()
-        self.assertEqual((second.verdict.status, second.verdict.reason), ("False", "ClockWithinBound"))
+        checker = self.checker([self.SKEWED, self.SKEWED, self.SKEWED, self.IN_SYNC])
+        self.assertIsNone(checker.check().verdict, "one skewed check keeps the last condition")
+        self.assertIsNone(checker.check().verdict)
+        third = checker.check()
+        self.assertEqual((third.verdict.status, third.verdict.reason), ("True", "ClockOffsetExceeded"))
+        self.assertIn("offset +10.000000s", third.verdict.message)
+        self.assertTrue(third.verdict.message.endswith("; 3 checks in a row"), third.verdict.message)
+        fourth = checker.check()
+        self.assertEqual((fourth.verdict.status, fourth.verdict.reason), ("False", "ClockWithinBound"),
+                         "a clock back within the limit is reported at once")
+
+    def test_true_needs_the_configured_number_of_skewed_checks_in_a_row(self):
+        self.assertEqual(self.statuses(self.checker([self.SKEWED] * 3, skewed_check_limit=1), 3),
+                         ["True", "True", "True"])
+        self.assertEqual(self.statuses(self.checker([self.SKEWED] * 5, skewed_check_limit=5), 5),
+                         [None, None, None, None, "True"])
+
+    def test_a_check_in_sync_or_without_a_reply_restarts_the_count(self):
+        failure = monitor.TimeServerError("timed out")
+        checker = self.checker([self.SKEWED, self.SKEWED, self.IN_SYNC, self.SKEWED, self.SKEWED, failure,
+                                self.SKEWED, self.SKEWED, self.SKEWED, self.SKEWED])
+        self.assertEqual(self.statuses(checker, 10),
+                         [None, None, "False", None, None, None, None, None, "True", "True"])
 
     def test_uncertainty_counts_toward_the_limit(self):
-        checker = self.checker([monitor.Measurement(-1.0, 0.25), monitor.Measurement(-1.0, 0.2499)])
+        checker = self.checker([monitor.Measurement(-1.0, 0.25), monitor.Measurement(-1.0, 0.2499)],
+                               skewed_check_limit=1)
         self.assertEqual(checker.check().verdict.status, "True")
         self.assertEqual(checker.check().verdict.status, "False")
 
@@ -188,9 +213,15 @@ class ClockCheckerTest(unittest.TestCase):
 
     def test_without_a_time_server_the_kernel_decides(self):
         checker = monitor.ClockChecker(1.25, 5, lambda: monitor.KernelClockState(unsynchronized=True))
+        self.assertIsNone(checker.check().verdict, "the kernel's verdict needs the same checks in a row")
+        self.assertIsNone(checker.check().verdict)
         observation = checker.check()
         self.assertIsNone(observation.measurement)
         self.assertEqual(observation.verdict.reason, "ClockUnsynchronized")
+
+    def test_an_unreadable_kernel_state_is_unknown_at_once(self):
+        checker = monitor.ClockChecker(1.25, 5, lambda: monitor.KernelClockState(error="Operation not permitted"))
+        self.assertEqual(checker.check().verdict.status, "Unknown")
 
 
 class RecordingApi:
@@ -373,6 +404,7 @@ class ChartTest(unittest.TestCase):
         self.assertEqual(env_value(daemonset, "MAXIMUM_BACKWARD_SKEW_SECONDS"), "5")
         self.assertEqual(env_value(daemonset, "TIME_SERVER"), "")
         self.assertEqual(env_value(daemonset, "CHECK_INTERVAL_SECONDS"), "10")
+        self.assertEqual(env_value(daemonset, "CONSECUTIVE_SKEWED_CHECKS"), "3")
         self.assertEqual(env_value(daemonset, "METRICS_ENDPOINT"), "http://otel-collector-local:4318/v1/metrics")
 
     def test_node_local_collector_service_accepts_otlp_http(self):
@@ -433,13 +465,17 @@ class ChartTest(unittest.TestCase):
     def test_settings_are_passed_through_and_validated(self):
         daemonset = monitor_objects("--set", "kafkaObservability.clockMonitor.maximumBackwardSkewSeconds=0.0005",
                                     "--set", "kafkaObservability.clockMonitor.checkIntervalSeconds=2",
+                                    "--set", "kafkaObservability.clockMonitor.consecutiveSkewedChecks=5",
                                     "--set", "kafkaObservability.clockMonitor.timeServer=time.example.com")["DaemonSet"]
         self.assertEqual(env_value(daemonset, "MAXIMUM_BACKWARD_SKEW_SECONDS"), "0.0005")
         self.assertEqual(env_value(daemonset, "CHECK_INTERVAL_SECONDS"), "2")
+        self.assertEqual(env_value(daemonset, "CONSECUTIVE_SKEWED_CHECKS"), "5")
         self.assertEqual(env_value(daemonset, "TIME_SERVER"), "time.example.com")
         invalid = [("maximumBackwardSkewSeconds", "0", "must be positive"),
                    ("maximumBackwardSkewSeconds", "-1", "must be positive"),
                    ("checkIntervalSeconds", "0", "must be positive"),
+                   ("consecutiveSkewedChecks", "0", "must be a whole number of at least 1"),
+                   ("consecutiveSkewedChecks", "1.5", "must be a whole number of at least 1"),
                    ("timeServer", "time.example.com;rm", "must be a host name or IP address")]
         for setting, value, message in invalid:
             with self.subTest(setting=setting, value=value):

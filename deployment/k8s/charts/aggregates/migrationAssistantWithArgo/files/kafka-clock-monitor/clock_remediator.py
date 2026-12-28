@@ -15,6 +15,11 @@ remediator there and ClockSkew only raises an alert.
 Replacing a node is disruptive, so it holds back when replacing would not help or could cascade:
 
 - Only True counts. Unknown means the clock couldn't be checked, not that it is wrong.
+- Only a node whose clock monitor pod is running and ready. Without it nothing keeps checking the
+  node's clock, so its condition could be out of date.
+- In the shared workload pool (workloadsNodePool.mode=shared), only a node that runs a Kafka broker.
+  That pool also runs RFS workers, capture proxies and replayers, and replacing their nodes would
+  only disrupt them.
 - One node at a time: nothing happens while any NodeClaim of the pool is being deleted.
 - When more than half of the monitored nodes (and more than one) are flagged at once, the time
   source or the configured S is the likelier cause, and replacing nodes would not fix it.
@@ -41,11 +46,14 @@ from dataclasses import dataclass
 from typing import Optional, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from clock_monitor import CONDITION_TYPE, ApiError, KubernetesApi, log, positive_float, rfc3339  # noqa: E402
+from clock_monitor import (CONDITION_TYPE, ApiError, KubernetesApi, log, positive_float, positive_int,  # noqa: E402
+                           rfc3339)
 
 NODECLAIMS_PATH = "/apis/karpenter.sh/v1/nodeclaims"
 NODEPOOL_LABEL = "karpenter.sh/nodepool"
 WORKLOAD_POOL_LABEL = "migrations.opensearch.org/workload-pool"
+# The pods of Strimzi Kafka node pools with the broker role (in the remediator's namespace).
+BROKER_POD_SELECTOR = "strimzi.io/kind=Kafka,strimzi.io/broker-role=true"
 
 
 @dataclass(frozen=True)
@@ -105,7 +113,30 @@ def nodeclaim_state(nodeclaim) -> NodeClaimState:
                           deleting="deletionTimestamp" in metadata)
 
 
-def decide(nodes, nodeclaims, now, replacement_times, policy: Policy) -> Decision:
+def running_monitor_nodes(pods):
+    """The nodes whose clock monitor pod is running, ready and not being deleted."""
+    nodes = set()
+    for pod in pods:
+        status = pod.get("status") or {}
+        ready = any(c.get("type") == "Ready" and c.get("status") == "True" for c in status.get("conditions") or [])
+        if status.get("phase") == "Running" and ready and "deletionTimestamp" not in pod["metadata"]:
+            nodes.add((pod.get("spec") or {}).get("nodeName"))
+    nodes.discard(None)
+    return frozenset(nodes)
+
+
+def broker_nodes_of(pods):
+    """The nodes that run a Kafka broker pod."""
+    return frozenset(pod["spec"]["nodeName"] for pod in pods
+                     if (pod.get("status") or {}).get("phase") == "Running" and (pod.get("spec") or {}).get("nodeName"))
+
+
+def decide(nodes, nodeclaims, now, replacement_times, policy: Policy, *, monitor_nodes, broker_nodes) -> Decision:
+    """Decide what to do this check.
+
+    monitor_nodes are the names of the nodes whose clock monitor pod is running. broker_nodes are the
+    names of the nodes that run a Kafka broker, or None when a node needn't run one to be replaced.
+    """
     monitored = [n for n in nodes if n.clock_skew is not None]
     flagged = [n for n in monitored if n.clock_skew == "True"]
     if not flagged:
@@ -116,6 +147,19 @@ def decide(nodes, nodeclaims, now, replacement_times, policy: Policy) -> Decisio
     flagged_names = ",".join(sorted(n.name for n in flagged))
     if not replaceable:
         return Decision("hold", "NotKarpenterManaged", f"flagged={flagged_names}", alert_only=alert_only)
+    held = {}
+    for n in replaceable:
+        if n.name not in monitor_nodes:
+            held[n.name] = "MonitorNotRunning"
+        elif broker_nodes is not None and n.name not in broker_nodes:
+            held[n.name] = "NoKafkaBroker"
+    detail = f"flagged={flagged_names}"
+    if held:
+        detail += " held=" + ",".join(f"{name}:{reason}" for name, reason in sorted(held.items()))
+    eligible = [n for n in replaceable if n.name not in held]
+    if not eligible:
+        first = min(replaceable, key=lambda n: (n.since, n.name))
+        return Decision("hold", held[first.name], detail, alert_only=alert_only)
     deleting = sorted(c.name for c in nodeclaims if c.deleting)
     if deleting:
         return Decision("hold", "ReplacementInProgress", f"deleting={','.join(deleting)}", alert_only=alert_only)
@@ -135,8 +179,8 @@ def decide(nodes, nodeclaims, now, replacement_times, policy: Policy) -> Decisio
         return Decision("hold", "Cooldown", f"secondsLeft={int(policy.cooldown_seconds - (now - latest))}",
                         alert_only=alert_only)
     # The node flagged longest goes first.
-    target = min(replaceable, key=lambda n: (n.since, n.name))
-    return Decision("replace", target.reason, f"flagged={flagged_names}", node=target.name,
+    target = min(eligible, key=lambda n: (n.since, n.name))
+    return Decision("replace", target.reason, detail, node=target.name,
                     nodeclaim=claims[target.nodeclaim], alert_only=alert_only)
 
 
@@ -185,12 +229,16 @@ class ConfigMapReplacementLog:
 
 
 class Remediator:
-    def __init__(self, api: KubernetesApi, pool, policy: Policy, replacement_log, dry_run, wall_clock=time.time):
+    def __init__(self, api: KubernetesApi, pool, policy: Policy, replacement_log, dry_run, *, namespace,
+                 monitor_pod_selector, require_broker, wall_clock=time.time):
         self.api = api
         self.pool = pool
         self.policy = policy
         self.replacement_log = replacement_log
         self.dry_run = dry_run
+        self.pods_path = f"/api/v1/namespaces/{urllib.parse.quote(namespace, safe='')}/pods"
+        self.monitor_pod_selector = monitor_pod_selector
+        self.require_broker = require_broker
         self.wall_clock = wall_clock
         self.last_logged = None
 
@@ -199,8 +247,8 @@ class Remediator:
             return email.utils.parsedate_to_datetime(self.api.last_response_date).timestamp()
         return self.wall_clock()
 
-    def list_items(self, path, label):
-        query = urllib.parse.urlencode({"labelSelector": f"{label}={self.pool}"})
+    def list_items(self, path, selector):
+        query = urllib.parse.urlencode({"labelSelector": selector})
         return self.api.request("GET", f"{path}?{query}").get("items") or []
 
     def delete_nodeclaim(self, nodeclaim: NodeClaimState):
@@ -214,11 +262,18 @@ class Remediator:
         self.api.request("DELETE", path, body=options, content_type="application/json")
 
     def check(self) -> Decision:
-        nodes = [node_state(n) for n in self.list_items("/api/v1/nodes", WORKLOAD_POOL_LABEL)]
-        nodeclaims = [nodeclaim_state(c) for c in self.list_items(NODECLAIMS_PATH, NODEPOOL_LABEL)]
+        nodes = [node_state(n) for n in self.list_items("/api/v1/nodes", f"{WORKLOAD_POOL_LABEL}={self.pool}")]
+        nodeclaims = [nodeclaim_state(c) for c in self.list_items(NODECLAIMS_PATH, f"{NODEPOOL_LABEL}={self.pool}")]
+        monitor_nodes, broker_nodes = frozenset(), None
+        # The pods matter only for a flagged node, so they're listed only then.
+        if any(n.clock_skew == "True" for n in nodes):
+            monitor_nodes = running_monitor_nodes(self.list_items(self.pods_path, self.monitor_pod_selector))
+            if self.require_broker:
+                broker_nodes = broker_nodes_of(self.list_items(self.pods_path, BROKER_POD_SELECTOR))
         now = self.api_time()
         replacement_times = self.replacement_log.times()
-        decision = decide(nodes, nodeclaims, now, replacement_times, self.policy)
+        decision = decide(nodes, nodeclaims, now, replacement_times, self.policy, monitor_nodes=monitor_nodes,
+                          broker_nodes=broker_nodes)
         if decision.action == "replace":
             # Record first: if the record can't be written, nothing is deleted.
             self.replacement_log.record(now, decision.node, decision.nodeclaim.name)
@@ -235,11 +290,12 @@ class Remediator:
         return decision
 
 
-def positive_int(name):
-    value = int(os.environ[name])
-    if value < 1:
-        raise SystemExit(f"{name} must be at least 1, got {value}")
-    return value
+def boolean_setting(name):
+    """Read a setting that must be exactly "true" or "false", so a typo can't turn a dry run into deletions."""
+    value = os.environ.get(name)
+    if value not in ("true", "false"):
+        raise SystemExit(f'{name} must be "true" or "false", got {value!r}')
+    return value == "true"
 
 
 def main():
@@ -250,20 +306,26 @@ def main():
     policy = Policy(cooldown_seconds=positive_float("REPLACEMENT_COOLDOWN_MINUTES") * 60,
                     budget=positive_int("REPLACEMENT_BUDGET"),
                     window_seconds=positive_float("REPLACEMENT_BUDGET_WINDOW_HOURS") * 3600)
-    dry_run = os.environ.get("DRY_RUN", "false").strip().lower() == "true"
+    dry_run = boolean_setting("DRY_RUN")
+    require_broker = boolean_setting("REQUIRE_KAFKA_BROKER")
+    monitor_pod_selector = os.environ["MONITOR_POD_SELECTOR"].strip()
+    if not monitor_pod_selector:
+        raise SystemExit("MONITOR_POD_SELECTOR must select the clock monitor pods")
+    namespace = os.environ["POD_NAMESPACE"]
     api = KubernetesApi.in_cluster()
     if dry_run:
         replacement_log = MemoryReplacementLog(policy.window_seconds)
     else:
-        replacement_log = ConfigMapReplacementLog(api, os.environ["POD_NAMESPACE"], os.environ["STATE_CONFIGMAP"],
-                                                  policy.window_seconds)
-    remediator = Remediator(api, pool, policy, replacement_log, dry_run)
+        replacement_log = ConfigMapReplacementLog(api, namespace, os.environ["STATE_CONFIGMAP"], policy.window_seconds)
+    remediator = Remediator(api, pool, policy, replacement_log, dry_run, namespace=namespace,
+                            monitor_pod_selector=monitor_pod_selector, require_broker=require_broker)
     stopping = threading.Event()
     for signum in (signal.SIGTERM, signal.SIGINT):
         signal.signal(signum, lambda *_: stopping.set())
     log("clock_remediator_started", pool=pool, checkIntervalSeconds=interval,
         replacementCooldownSeconds=policy.cooldown_seconds, replacementBudget=policy.budget,
-        replacementBudgetWindowSeconds=policy.window_seconds, dryRun=str(dry_run).lower())
+        replacementBudgetWindowSeconds=policy.window_seconds, dryRun=str(dry_run).lower(),
+        requireKafkaBroker=str(require_broker).lower(), monitorPodSelector=monitor_pod_selector)
     while not stopping.is_set():
         try:
             remediator.check()

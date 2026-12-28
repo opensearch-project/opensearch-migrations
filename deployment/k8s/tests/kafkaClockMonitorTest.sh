@@ -5,7 +5,9 @@
 # kind nodes share the host's kernel clock, so the monitor measures against a fake NTP server whose
 # reported time the test shifts. Karpenter doesn't run on kind, so the remediator acts on Node objects
 # that no machine backs, owned by NodeClaims of a minimal stand-in CRD; deleting such a NodeClaim
-# makes Kubernetes garbage-collect its Node, as Karpenter would remove the instance.
+# makes Kubernetes garbage-collect its Node, as Karpenter would remove the instance. No kubelet runs
+# the pods bound to those Nodes either, so the test sets the status of their clock monitor and Kafka
+# broker pods itself.
 #
 # Create the cluster with deployment/k8s/tests/kafkaClockMonitor/kindConfig.yaml. The script refuses
 # to run against anything but a kind cluster, because it creates and deletes Nodes and a NodeClaim CRD.
@@ -47,6 +49,9 @@ fi
 
 # ------------------------------------------------------------------------------------- helpers
 cleanup() {
+  # No kubelet runs the fake nodes' pods, so they could never finish a graceful deletion.
+  k -n "${NAMESPACE}" delete pods -l "${FAKE_LABEL}=fake" --force --grace-period=0 --ignore-not-found \
+    >/dev/null 2>&1 || true
   k delete namespace "${NAMESPACE}" --ignore-not-found --wait=false >/dev/null 2>&1 || true
   for name in "${NAMESPACE}-kafka-clock-monitor" "${NAMESPACE}-kafka-clock-remediator"; do
     k delete validatingadmissionpolicybinding,validatingadmissionpolicy,clusterrolebinding,clusterrole "${name}" \
@@ -167,6 +172,21 @@ set_fake_clock_skew() {
   k patch node "$1" --subresource=status --type=strategic -p "{\"status\":{\"conditions\":[{\"type\":\"ClockSkew\",\"status\":\"$2\",\"reason\":\"SetByTest\",\"message\":\"set by kafkaClockMonitorTest.sh\",\"lastHeartbeatTime\":\"${now}\",\"lastTransitionTime\":\"${now}\"}]}}" >/dev/null
 }
 
+# A pod bound to a fake node, reported Running and Ready.
+create_fake_pod() {
+  local name="$1" node="$2" labels="$3"
+  jq -n --arg name "${name}" --arg node "${node}" --arg image "${TEST_PYTHON_IMAGE}" --argjson labels "${labels}" \
+    '{apiVersion: "v1", kind: "Pod", metadata: {name: $name, labels: $labels},
+      spec: {nodeName: $node, tolerations: [{operator: "Exists"}], containers: [{name: "fake", image: $image}]}}' \
+    | k -n "${NAMESPACE}" create -f - >/dev/null
+  set_fake_pod_ready "${name}" True
+}
+
+set_fake_pod_ready() {
+  k -n "${NAMESPACE}" patch pod "$1" --subresource=status --type=merge \
+    -p "{\"status\":{\"phase\":\"Running\",\"conditions\":[{\"type\":\"Ready\",\"status\":\"$2\"}]}}" >/dev/null
+}
+
 replacements_recorded() {
   k -n "${NAMESPACE}" get configmap kafka-clock-remediator-state -o jsonpath='{.data.replacements}' \
     | jq -r '[.[].node] | join(",")'
@@ -211,6 +231,9 @@ offset="$(sed -nE 's/.*offset ([+-][0-9.]+)s.*/\1/p' <<< "${message}")"
 awk -v o="${offset}" 'BEGIN { exit !(o > 1.9 && o < 2.1) }' \
   || { echo "Expected a measured offset of about +2s: ${message}" >&2; exit 1; }
 echo "ok: the condition reports the measured offset (${offset}s)"
+[[ "${message}" == *"; 3 checks in a row" ]] \
+  || { echo "Expected ClockSkew=True only after 3 skewed checks in a row: ${message}" >&2; exit 1; }
+echo "ok: ClockSkew became True after 3 skewed checks in a row"
 
 set_ntp_mode 0
 wait_until 60 "every worker returns to ClockSkew=False" workers_report False/ClockWithinBound
@@ -281,19 +304,41 @@ EOF
 done
 echo "ok: fake Kafka-pool nodes a, b, c and another pool's node x"
 
+# Each fake node gets a clock monitor pod. The pods carry the real monitor pods' labels, revision
+# hash included, so the DaemonSet adopts them as up to date instead of replacing them.
+monitor_labels="$(k -n "${NAMESPACE}" get pod "${monitor_pod}" -o json \
+  | jq -c --arg key "${FAKE_LABEL}" '.metadata.labels + {($key): "fake"}')"
+for id in a b c x; do
+  create_fake_pod "clock-test-monitor-${id}" "clock-test-node-${id}" "${monitor_labels}"
+done
+echo "ok: a running clock monitor pod on each fake node"
+
+# Arguments: dryRun, and the workloadsNodePool.mode (default isolated).
 deploy_remediator() {
+  local dry_run="$1" mode="${2:-isolated}" require_broker=false
+  [[ "${mode}" == shared ]] && require_broker=true
   render --set cluster.useCustomKarpenterNodePool=true \
+    --set "workloadsNodePool.mode=${mode}" \
     --set kafkaObservability.clockMonitor.remediation.checkIntervalSeconds=2 \
     --set kafkaObservability.clockMonitor.remediation.replacementCooldownMinutes=0.05 \
     --set kafkaObservability.clockMonitor.remediation.replacementBudget=2 \
-    --set "kafkaObservability.clockMonitor.remediation.dryRun=$1" \
+    --set "kafkaObservability.clockMonitor.remediation.dryRun=${dry_run}" \
     --show-only templates/resources/kafkaClockRemediator.yaml > "${WORK_DIR}/remediator.yaml"
-  grep -q "value: \"$1\"" <(grep -A1 'name: DRY_RUN' "${WORK_DIR}/remediator.yaml") \
-    || { echo "The rendered remediator doesn't have dryRun=$1" >&2; exit 1; }
+  grep -q "value: \"${dry_run}\"" <(grep -A1 'name: DRY_RUN' "${WORK_DIR}/remediator.yaml") \
+    || { echo "The rendered remediator doesn't have dryRun=${dry_run}" >&2; exit 1; }
   apply_rendered "${WORK_DIR}/remediator.yaml"
   k -n "${NAMESPACE}" rollout status deploy/kafka-clock-remediator --timeout=300s >/dev/null
-  wait_until 60 "the remediator (dryRun=$1) started" log_has "event=clock_remediator_started.*dryRun=$1"
+  wait_until 60 "the remediator (dryRun=${dry_run}, ${mode} pool) started" \
+    log_has "event=clock_remediator_started.*dryRun=${dry_run} requireKafkaBroker=${require_broker}"
 }
+
+# Before the chart checked dryRun's type, --set dryRun=yes rendered a remediator that deleted for real.
+if render --set cluster.useCustomKarpenterNodePool=true --set kafkaObservability.clockMonitor.remediation.dryRun=yes \
+    --show-only templates/resources/kafkaClockRemediator.yaml >/dev/null 2>&1; then
+  echo "The chart rendered a remediator with dryRun=yes" >&2
+  exit 1
+fi
+echo "ok: the chart refuses dryRun=yes"
 
 # A dry run must decide to replace a flagged node and delete nothing.
 deploy_remediator true
@@ -308,8 +353,13 @@ set_fake_clock_skew clock-test-node-a Unknown
 deploy_remediator false
 holds_for 10 "an Unknown clock doesn't replace the node" exists nodeclaim clock-test-claim-a
 
+set_fake_pod_ready clock-test-monitor-a False
 set_fake_clock_skew clock-test-node-a True
-wait_until 60 "the flagged node's NodeClaim is deleted" missing nodeclaim clock-test-claim-a
+holds_for 10 "a flagged node whose clock monitor pod isn't ready isn't replaced" exists nodeclaim clock-test-claim-a
+wait_until 30 "the remediator reports MonitorNotRunning" log_has "reason=MonitorNotRunning"
+
+set_fake_pod_ready clock-test-monitor-a True
+wait_until 60 "once its monitor pod is ready, the flagged node's NodeClaim is deleted" missing nodeclaim clock-test-claim-a
 wait_until 60 "the flagged node is removed with its NodeClaim" missing node clock-test-node-a
 [[ "$(replacements_recorded)" == "clock-test-node-a" ]] || { echo "Unexpected record: $(replacements_recorded)" >&2; exit 1; }
 echo "ok: the replacement is recorded in kafka-clock-remediator-state"
@@ -339,5 +389,22 @@ remediator_pod="$(k -n "${NAMESPACE}" get pods -l app.kubernetes.io/name=kafka-c
 probe "${remediator_pod}" remediator clock-test-claim-c clock-test-claim-x clock-test-node-x
 exists nodeclaim clock-test-claim-c || { echo "A dry-run deletion removed a NodeClaim" >&2; exit 1; }
 echo "ok: the remediator may delete only Kafka-pool NodeClaims, and its dry runs delete nothing"
+
+# ---------------------------------------------------------------- the remediator, shared pool
+# With workloadsNodePool.mode=shared, Kafka brokers share general-work-pool (node x's pool) with RFS
+# workers, capture proxies and replayers, so only a node that runs a Kafka broker is replaced.
+echo "=== Clock remediator in the shared pool"
+k -n "${NAMESPACE}" patch configmap kafka-clock-remediator-state --type=merge -p '{"data":{"replacements":"[]"}}' \
+  >/dev/null
+deploy_remediator false shared
+set_fake_clock_skew clock-test-node-x True
+holds_for 10 "a flagged node without a Kafka broker isn't replaced" exists nodeclaim clock-test-claim-x
+wait_until 30 "the remediator reports NoKafkaBroker" log_has "reason=NoKafkaBroker"
+
+create_fake_pod clock-test-broker-x clock-test-node-x \
+  "$(jq -nc --arg key "${FAKE_LABEL}" '{"strimzi.io/kind": "Kafka", "strimzi.io/broker-role": "true", ($key): "fake"}')"
+wait_until 60 "once a Kafka broker runs on the flagged node, it is replaced" missing nodeclaim clock-test-claim-x
+exists nodeclaim clock-test-claim-c || { echo "The shared-pool remediator removed a kafka-work-pool NodeClaim" >&2; exit 1; }
+echo "ok: the shared-pool remediator leaves other pools' NodeClaims alone"
 
 echo "PASSED: Kafka clock monitor test"

@@ -161,6 +161,8 @@ spec:
               value: {{ $monitor.timeServer | toString | quote }}
             - name: CHECK_INTERVAL_SECONDS
               value: {{ $monitor.checkIntervalSeconds | toString | quote }}
+            - name: CONSECUTIVE_SKEWED_CHECKS
+              value: {{ $monitor.consecutiveSkewedChecks | toString | quote }}
             {{- if .Values.metrics.enabled }}
             # The OTLP/HTTP receiver of the collector on this pod's node (otel-collector-local
             # routes only to it), which forwards to Prometheus and, on EKS, CloudWatch. The
