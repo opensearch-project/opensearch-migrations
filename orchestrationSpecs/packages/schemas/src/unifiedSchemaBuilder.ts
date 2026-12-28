@@ -13,7 +13,7 @@ export const STRIMZI_OPENAPI_API_PATH = "/openapi/v3/apis/kafka.strimzi.io/v1";
 export const UNIFIED_SCHEMA_PATH_ENV = "MIGRATION_UNIFIED_SCHEMA_PATH";
 export const ALLOW_FALLBACK_UNIFIED_SCHEMA_ENV = "MIGRATION_ALLOW_FALLBACK_UNIFIED_SCHEMA";
 
-export type UnifiedSchemaMode = "full";
+export type UnifiedSchemaMode = "full" | "without-strimzi";
 export type UnifiedSchemaSource = "file" | "live-cluster" | "fallback-artifact" | "generated";
 
 export interface LoadedUnifiedSchema {
@@ -25,6 +25,8 @@ export interface LoadedUnifiedSchema {
 
 export interface UnifiedSchemaBuildOptions {
     strimziSchemaPath?: string;
+    /** Build a schema for a cluster without Strimzi, which rejects workflow-managed (`autoCreate`) Kafka clusters. */
+    withoutStrimzi?: boolean;
 }
 
 function packageRoot(...segments: string[]) {
@@ -528,7 +530,24 @@ function buildBaseUnifiedSchema() {
     return zodSchemaToJsonSchema(OVERALL_MIGRATION_CONFIG);
 }
 
+function buildSchemaWithoutStrimzi() {
+    const schema = clone(buildBaseUnifiedSchema()) as any;
+    const kafkaCluster = schema.properties.traffic.properties.kafkaClusters.additionalProperties;
+    kafkaCluster.anyOf = kafkaCluster.anyOf.filter((branch: any) => !branch.properties?.autoCreate);
+    return schema;
+}
+
 export function buildUnifiedSchema(options: UnifiedSchemaBuildOptions = {}): LoadedUnifiedSchema {
+    if (options.withoutStrimzi) {
+        const detail = "generated without Strimzi";
+        return {
+            schema: addSchemaMetadata(buildSchemaWithoutStrimzi(), "without-strimzi", detail),
+            mode: "without-strimzi",
+            source: "generated",
+            detail,
+        };
+    }
+
     if (options.strimziSchemaPath && fs.existsSync(options.strimziSchemaPath)) {
         const base = buildBaseUnifiedSchema();
         const openApi = JSON.parse(fs.readFileSync(options.strimziSchemaPath, "utf-8"));
@@ -609,7 +628,7 @@ export function loadUnifiedSchema(): LoadedUnifiedSchema {
 }
 
 export function assertUnifiedSchemaIsUsable(loaded: LoadedUnifiedSchema) {
-    if (loaded.mode !== "full") {
-        throw new Error(`The migration config validator requires a full unified schema, got '${loaded.mode}' from ${loaded.detail}`);
+    if (loaded.mode !== "full" && loaded.mode !== "without-strimzi") {
+        throw new Error(`The migration config validator requires a full or without-strimzi unified schema, got '${loaded.mode}' from ${loaded.detail}`);
     }
 }

@@ -1,6 +1,10 @@
 import {buildValidationElements, validateInputAgainstUnifiedSchema} from "../src/unifiedSchemaValidator";
 import {formatInputValidationError, InputValidationError} from "../src/streamSchemaTransformer";
+import {buildUnifiedSchema, UNIFIED_SCHEMA_PATH_ENV} from "@opensearch-migrations/schemas";
 import {ErrorObject} from "ajv";
+import {mkdtempSync, rmSync, writeFileSync} from "node:fs";
+import {tmpdir} from "node:os";
+import path from "node:path";
 
 describe("unifiedSchemaValidator", () => {
     const baseUnifiedValidationInput = {
@@ -104,6 +108,31 @@ describe("unifiedSchemaValidator", () => {
 
         expect(() => validateInputAgainstUnifiedSchema(configWithBogusKafkaKey))
             .not.toThrow(/must have required property 'existing'|must match a schema in anyOf/,);
+    });
+
+    it("accepts existing Kafka clusters and rejects autoCreate when the schema was built without Strimzi", () => {
+        const tempDir = mkdtempSync(path.join(tmpdir(), "schema-without-strimzi-"));
+        const previousPath = process.env[UNIFIED_SCHEMA_PATH_ENV];
+        try {
+            const schemaPath = path.join(tempDir, "workflowMigration.schema.json");
+            writeFileSync(schemaPath, JSON.stringify(buildUnifiedSchema({withoutStrimzi: true}).schema));
+            process.env[UNIFIED_SCHEMA_PATH_ENV] = schemaPath;
+
+            const configWithKafka = (kafkaCluster: object) => ({
+                ...baseUnifiedValidationInput,
+                snapshotMigrationConfigs: [],
+                traffic: {kafkaClusters: {default: kafkaCluster}},
+            });
+
+            expect(() => validateInputAgainstUnifiedSchema(
+                configWithKafka({existing: {kafkaConnection: "broker:9092"}}),
+            )).not.toThrow();
+            expect(() => validateInputAgainstUnifiedSchema(configWithKafka({autoCreate: {}})))
+                .toThrow(/Unrecognized key 'autoCreate' at: traffic\.kafkaClusters\.default/);
+        } finally {
+            process.env[UNIFIED_SCHEMA_PATH_ENV] = previousPath;
+            rmSync(tempDir, {recursive: true, force: true});
+        }
     });
 
     it("collapses a bare kafka cluster union failure into one clearer message", () => {

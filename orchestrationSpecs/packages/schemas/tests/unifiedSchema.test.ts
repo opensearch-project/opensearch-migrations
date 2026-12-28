@@ -5,6 +5,7 @@ import childProcess from "node:child_process";
 import Ajv from "ajv";
 import {
     ALLOW_FALLBACK_UNIFIED_SCHEMA_ENV,
+    assertUnifiedSchemaIsUsable,
     buildUnifiedSchema,
     loadUnifiedSchema,
     UNIFIED_SCHEMA_PATH_ENV,
@@ -290,6 +291,43 @@ describe("unified schema builder", () => {
             expect.stringMatching(/nodePoolSpecOverrides.*roles/),
             expect.stringMatching(/topics.*specOverrides.*cleanup\.policy/),
         ]));
+    });
+
+    it("builds a usable schema without Strimzi that only accepts existing Kafka clusters", () => {
+        const loaded = buildUnifiedSchema({withoutStrimzi: true});
+        expect(loaded.mode).toBe("without-strimzi");
+        expect(loaded.schema["x-orchestration-specs-strimzi-schema-mode"]).toBe("without-strimzi");
+        expect(() => assertUnifiedSchemaIsUsable(loaded)).not.toThrow();
+
+        const ajv = new Ajv(({allErrors: true, strict: false} as unknown) as ConstructorParameters<typeof Ajv>[0]);
+        const validate = ajv.compile(loaded.schema);
+        const existingKafkaConfig = {
+            ...validConfig,
+            traffic: {
+                kafkaClusters: {
+                    default: {
+                        existing: {
+                            kafkaConnection: "broker:9092",
+                            auth: {type: "none"},
+                        },
+                    },
+                },
+            },
+        };
+
+        expect(validate(existingKafkaConfig)).toBe(true);
+        expect(validate({...validConfig, traffic: undefined})).toBe(true);
+        expect(validate(validConfig)).toBe(false);
+        expect(validate.errors).toEqual(expect.arrayContaining([
+            expect.objectContaining({
+                instancePath: "/traffic/kafkaClusters/default",
+                params: {additionalProperty: "autoCreate"},
+            }),
+        ]));
+    });
+
+    it("still requires a Strimzi schema unless building without Strimzi is requested", () => {
+        expect(() => buildUnifiedSchema()).toThrow(/No Strimzi schema path was provided/);
     });
 
     it("does not probe the live cluster when an explicit schema path is configured", () => {
