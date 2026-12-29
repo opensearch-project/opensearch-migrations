@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.lenient;
@@ -117,5 +118,15 @@ class SolrClusterReaderExtractorTest {
         extractor().downloadZkBackupForCollection(s3Repo, "col_a");
 
         verify(s3Repo, never()).downloadPrefix(anyString());
+    }
+
+    @Test
+    void countS3Shards_readsShardMetadataNamesUnderTheDataDir() {
+        var s3Repo = mock(S3Repo.class);
+        when(s3Repo.listSubDirectories("col_a/inner")).thenReturn(List.of("shard_backup_metadata", "zk_backup_0"));
+        when(s3Repo.listFileNames("col_a/inner/shard_backup_metadata"))
+            .thenReturn(List.of("md_shard1_0.json", "md_shard2_0.json"));
+
+        assertThat(extractor().countS3Shards(s3Repo, "col_a/inner").getAsInt(), equalTo(2));
     }
 }

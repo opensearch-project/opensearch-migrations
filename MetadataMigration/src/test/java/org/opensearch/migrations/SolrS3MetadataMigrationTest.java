@@ -98,6 +98,7 @@ class SolrS3MetadataMigrationTest {
     private static final String REGION = "us-east-1";
     private static final String LOCALSTACK_ALIAS = "localstack";
     private static final String COLLECTION = "s3_meta_coll";
+    private static final int NUM_SHARDS = 3;
 
     static {
         // LocalStack accepts any non-empty credentials, but production code uses
@@ -224,6 +225,10 @@ class SolrS3MetadataMigrationTest {
             assertThat("created → date", properties.path("created").path("type").asText(), equalTo("date"));
             assertThat("description → text", properties.path("description").path("type").asText(), equalTo("text"));
             assertThat("active → boolean", properties.path("active").path("type").asText(), equalTo("boolean"));
+
+            var settings = MAPPER.readTree(targetOps.get("/" + COLLECTION + "/_settings").getValue());
+            assertThat("primary shards should match the Solr collection",
+                settings.path(COLLECTION).path("settings").path("index").path("number_of_shards").asInt(), equalTo(mode == Mode.CLOUD ? NUM_SHARDS : 1));
         }
     }
 
@@ -328,6 +333,10 @@ class SolrS3MetadataMigrationTest {
             assertThat("created → date", properties.path("created").path("type").asText(), equalTo("date"));
             assertThat("description → text", properties.path("description").path("type").asText(), equalTo("text"));
             assertThat("active → boolean", properties.path("active").path("type").asText(), equalTo("boolean"));
+
+            var settings = MAPPER.readTree(targetOps.get("/" + COLLECTION + "/_settings").getValue());
+            assertThat("primary shards should match the Solr collection",
+                settings.path(COLLECTION).path("settings").path("index").path("number_of_shards").asInt(), equalTo(NUM_SHARDS));
         }
     }
 
@@ -487,9 +496,9 @@ class SolrS3MetadataMigrationTest {
             solr.execInContainer("curl", "-sf",
                 "http://localhost:8983/solr/admin/collections?action=CREATE"
                     + "&name=" + COLLECTION
-                    + "&numShards=1"
+                    + "&numShards=" + NUM_SHARDS
                     + "&replicationFactor=1"
-                    + "&maxShardsPerNode=1"
+                    + "&maxShardsPerNode=" + NUM_SHARDS
                     + "&wt=json");
         }
         addField(solr, "title", "string");

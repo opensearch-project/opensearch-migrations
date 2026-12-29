@@ -85,6 +85,17 @@ class SolrBackupIndexMetadataFactoryTest {
     }
 
     @Test
+    void fromRepoPrefersKnownShardCount() throws IOException {
+        seedSingleShardBackup(tempDir.resolve("collA"));
+        var schemas = Map.<String, JsonNode>of("collA", schemaWithOneField());
+
+        var factory = new SolrBackupIndexMetadataFactory(tempDir, schemas, null, Map.of(), Map.of("collA", 4));
+        var json = MAPPER.readTree(((SolrIndexMetadata) factory.fromRepo("snap1", "collA")).getRawJson().toString());
+
+        assertThat(json.path("settings").path("index").path("number_of_shards").asText(), equalTo("4"));
+    }
+
+    @Test
     void fromRepoWithoutSchemaUsesEmptyMappings() throws IOException {
         // When no schema is registered for the index, fromRepo should fall back to an empty
         // mappings object rather than throwing.

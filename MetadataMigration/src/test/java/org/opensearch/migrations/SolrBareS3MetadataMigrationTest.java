@@ -47,6 +47,7 @@ class SolrBareS3MetadataMigrationTest {
     private static final String REGION = "us-east-1";
     private static final String LOCALSTACK_ALIAS = "localstack";
     private static final String COLLECTION = "cloud_test";
+    private static final int NUM_SHARDS = 3;
     private static final String SNAPSHOT_NAME = "cloud_backup";
 
     static {
@@ -122,6 +123,10 @@ class SolrBareS3MetadataMigrationTest {
             assertThat("created → date", properties.path("created").path("type").asText(), equalTo("date"));
             assertThat("description → text", properties.path("description").path("type").asText(), equalTo("text"));
             assertThat("active → boolean", properties.path("active").path("type").asText(), equalTo("boolean"));
+
+            var settings = MAPPER.readTree(targetOps.get("/" + COLLECTION + "/_settings").getValue());
+            assertThat("primary shards should match the Solr collection",
+                settings.path(COLLECTION).path("settings").path("index").path("number_of_shards").asInt(), equalTo(NUM_SHARDS));
         }
     }
 
@@ -131,9 +136,9 @@ class SolrBareS3MetadataMigrationTest {
         SOLR_CLOUD.execInContainer("curl", "-s",
             "http://localhost:8983/solr/admin/collections?action=CREATE"
                 + "&name=" + COLLECTION
-                + "&numShards=1"
+                + "&numShards=" + NUM_SHARDS
                 + "&replicationFactor=1"
-                + "&maxShardsPerNode=1"
+                + "&maxShardsPerNode=" + NUM_SHARDS
                 + "&wt=json");
         waitForCollectionActive();
         addField("title", "string");

@@ -7,6 +7,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalInt;
 
 import org.opensearch.migrations.Flavor;
 import org.opensearch.migrations.MigrateOrEvaluateArgs;
@@ -122,6 +123,7 @@ public class ClusterReaderExtractor {
         Path backupDir;
         List<String> collectionNames;
         var dataDirByCollection = new LinkedHashMap<String, String>();
+        var shardCountByCollection = new LinkedHashMap<String, Integer>();
         switch (parsedUri) {
             case RepoUri.FileRepoUri f -> {
                 backupDir = Path.of(f.path());
@@ -141,17 +143,21 @@ public class ClusterReaderExtractor {
                     collectionNames = List.of(bare.collectionName());
                     dataDirByCollection.put(bare.collectionName(), bare.dataPath());
                     downloadZkBackupForDataDir(s3Repo, bare.dataPath());
+                    countS3Shards(s3Repo, bare.dataPath())
+                        .ifPresent(count -> shardCountByCollection.put(bare.collectionName(), count));
                 } else {
                     collectionNames = s3Repo.listTopLevelDirectories();
                     for (var collection : collectionNames) {
-                        downloadZkBackupForCollection(s3Repo, collection);
+                        var dataDir = downloadZkBackupForCollection(s3Repo, collection);
+                        countS3Shards(s3Repo, dataDir)
+                            .ifPresent(count -> shardCountByCollection.put(collection, count));
                     }
                 }
             }
             default -> throw new ParameterException("Solr snapshot requires --repo-uri with file:// or s3:// scheme");
         }
 
-        return buildSolrSnapshotReader(backupDir, collectionNames, dataDirByCollection);
+        return buildSolrSnapshotReader(backupDir, collectionNames, dataDirByCollection, shardCountByCollection);
     }
 
     private List<String> discoverFileSystemCollections(Path backupDir) {
@@ -183,14 +189,25 @@ public class ClusterReaderExtractor {
      *   {@code <snap>/<collection>/<innerName>/zk_backup_N/} (two-level, Solr 8 incremental).
      *
      * Delegates layout resolution to {@link SolrBackupLayout#resolveCollectionDataPrefix}.
+     *
+     * @return the directory holding the collection's data, relative to the backup root
      */
-    void downloadZkBackupForCollection(S3Repo s3Repo, String collection) {
+    String downloadZkBackupForCollection(S3Repo s3Repo, String collection) {
         var resolved = SolrBackupLayout.resolveCollectionDataPrefix(collection, s3Repo::listSubDirectories);
         if (resolved == null) {
             log.warn("No zk_backup directories found for collection '{}' in S3", collection);
-            return;
+            return collection;
         }
-        s3Repo.downloadPrefix(resolved.joinWith(collection) + "/" + resolved.latestZkBackupName());
+        var dataDir = resolved.joinWith(collection);
+        s3Repo.downloadPrefix(dataDir + "/" + resolved.latestZkBackupName());
+        return dataDir;
+    }
+
+    /** Metadata migration doesn't download shard data from S3, so the shards are counted from the listing. */
+    OptionalInt countS3Shards(S3Repo s3Repo, String dataDir) {
+        return SolrBackupLayout.countShardsFromListing(
+            s3Repo.listSubDirectories(dataDir),
+            subDir -> s3Repo.listFileNames(SolrBackupLayout.joinPrefix(dataDir, subDir)));
     }
 
     void downloadZkBackupForDataDir(S3Repo s3Repo, String dataDir) {
@@ -203,7 +220,8 @@ public class ClusterReaderExtractor {
     }
 
     private ClusterReader buildSolrSnapshotReader(
-        Path backupDir, List<String> collectionNames, Map<String, String> dataDirByCollection
+        Path backupDir, List<String> collectionNames, Map<String, String> dataDirByCollection,
+        Map<String, Integer> shardCountByCollection
     ) {
         var schemas = new LinkedHashMap<String, JsonNode>();
         for (var name : collectionNames) {
@@ -216,7 +234,8 @@ public class ClusterReaderExtractor {
         }
 
         log.atInfo().setMessage("Solr snapshot reader: found {} collection(s) in {}").addArgument(schemas.size()).addArgument(backupDir).log();
-        return new SolrSnapshotReader(arguments.sourceVersion, backupDir, schemas, dataDirByCollection);
+        return new SolrSnapshotReader(
+            arguments.sourceVersion, backupDir, schemas, dataDirByCollection, shardCountByCollection);
     }
 
     ClusterReader getRemoteReader(ConnectionContext connection) {
