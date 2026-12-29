@@ -451,14 +451,14 @@ public class S3RepoTest {
     void detectBareSolrLayout_cloudRecoversNameFromBackupProperties() throws IOException {
         Files.writeString(tempDir.resolve("backup.properties"), "collection=events\n");
         doReturn(List.of("zk_backup")).when(testRepo).listTopLevelDirectories();
-        doReturn(tempDir).when(testRepo).getRepoRootDir();
-        doReturn(tempDir.resolve("backup.properties")).when(testRepo).downloadFile("backup.properties");
+        doReturn(List.of("backup.properties")).when(testRepo).listFilesInS3Root();
+        doReturn(tempDir.resolve("backup.properties")).when(testRepo).downloadFreshFile("backup.properties");
 
         var bare = testRepo.detectBareSolrLayout();
 
         assertThat(bare.mode(), equalTo(SolrBackupMode.CLOUD));
         assertThat(bare.collectionName(), equalTo("events"));
-        verify(testRepo).downloadFile("backup.properties");
+        verify(testRepo).downloadFreshFile("backup.properties");
     }
 
     @Test
@@ -519,14 +519,71 @@ public class S3RepoTest {
     }
 
     @Test
-    void detectBareSolrLayout_propertiesFailureLeavesNameNull() {
-        doReturn(List.of("zk_backup")).when(testRepo).listTopLevelDirectories();
-        doThrow(new RuntimeException("boom")).when(testRepo).downloadFile("backup.properties");
+    void detectBareSolrLayout_incrementalRecoversNameFromLatestRevision() throws IOException {
+        Files.writeString(tempDir.resolve("backup_1.properties"), "collection=events\n");
+        doReturn(List.of("index", "shard_backup_metadata", "zk_backup_1")).when(testRepo).listTopLevelDirectories();
+        doReturn(List.of("backup_0.properties", "backup_1.properties")).when(testRepo).listFilesInS3Root();
+        doReturn(tempDir.resolve("backup_1.properties")).when(testRepo).downloadFreshFile("backup_1.properties");
 
         var bare = testRepo.detectBareSolrLayout();
 
-        assertThat(bare.mode(), equalTo(SolrBackupMode.CLOUD));
-        assertThat(bare.collectionName(), nullValue());
+        assertThat(bare.collectionName(), equalTo("events"));
+        assertThat(bare.dataPath(), equalTo(""));
+        verify(testRepo).downloadFreshFile("backup_1.properties");
+    }
+
+    @Test
+    void detectBareSolrLayout_propertiesDownloadFailurePropagates() {
+        doReturn(List.of("zk_backup")).when(testRepo).listTopLevelDirectories();
+        doReturn(List.of("backup.properties")).when(testRepo).listFilesInS3Root();
+        doThrow(new RuntimeException("boom")).when(testRepo).downloadFreshFile("backup.properties");
+
+        assertThrows(RuntimeException.class, () -> testRepo.detectBareSolrLayout());
+    }
+
+    @Test
+    void detectBareSolrLayout_rootWithoutAnyFilesExplainsMissingName() {
+        doReturn(List.of("zk_backup_0")).when(testRepo).listTopLevelDirectories();
+        doThrow(new S3Repo.CannotFindSnapshotRepoRoot("bucket", "prefix")).when(testRepo).listFilesInS3Root();
+
+        var e = assertThrows(SolrBackupReadException.class, () -> testRepo.detectBareSolrLayout());
+        assertThat(e.getMessage(), containsString("could not determine its collection name"));
+    }
+
+    @Test
+    void detectBareSolrLayout_missingPropertiesIsRejected() {
+        doReturn(List.of("zk_backup_0")).when(testRepo).listTopLevelDirectories();
+        doReturn(List.of("notes.txt")).when(testRepo).listFilesInS3Root();
+
+        assertThrows(SolrBackupReadException.class, () -> testRepo.detectBareSolrLayout());
+    }
+
+    @Test
+    void detectBareSolrLayout_ignoresPropertiesLeftByAnotherBackup() throws IOException {
+        var downloaded = Files.createDirectories(tempDir.resolve("fresh")).resolve("backup_0.properties");
+        Files.writeString(downloaded, "collection=films\n");
+        Files.writeString(tempDir.resolve("backup.properties"), "collection=orders\n");
+        Files.writeString(tempDir.resolve("backup_3.properties"), "collection=orders\n");
+        lenient().doReturn(tempDir).when(testRepo).getRepoRootDir();
+        doReturn(List.of("zk_backup_0")).when(testRepo).listTopLevelDirectories();
+        doReturn(List.of("backup_0.properties")).when(testRepo).listFilesInS3Root();
+        doReturn(downloaded).when(testRepo).downloadFreshFile("backup_0.properties");
+
+        assertThat(testRepo.detectBareSolrLayout().collectionName(), equalTo("films"));
+    }
+
+    @Test
+    void downloadFreshFile_removesTheLocalCopyBeforeDownloading() throws IOException {
+        var repo = Mockito.spy(new TestableS3Repo(tempDir, testRepoUri, testRegion, mockS3Client, mockFileFinder));
+        var stale = tempDir.resolve("backup_0.properties");
+        Files.writeString(stale, "collection=orders\n");
+        doAnswer(call -> {
+            assertThat(Files.exists(stale), equalTo(false));
+            return stale;
+        }).when(repo).downloadFile("backup_0.properties");
+
+        assertThat(repo.downloadFreshFile("backup_0.properties"), equalTo(stale));
+        verify(repo).downloadFile("backup_0.properties");
     }
 
     // ---------- close ----------------------------------------------------

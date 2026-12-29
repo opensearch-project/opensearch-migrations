@@ -20,6 +20,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -38,6 +39,10 @@ class SolrBackupDiscoveryTest {
     private S3Repo s3Repo() {
         var s3Repo = mock(S3Repo.class);
         lenient().when(s3Repo.getRepoRootDir()).thenReturn(backupDir);
+        lenient().when(s3Repo.getS3RepoUri()).thenReturn(new S3Uri("s3://bucket/backups/events"));
+        lenient().when(s3Repo.listFilesInS3Root()).thenReturn(List.of("backup.properties"));
+        lenient().when(s3Repo.downloadFreshFile(anyString()))
+            .thenAnswer(call -> backupDir.resolve(call.<String>getArgument(0)));
         // Run real detection against the stubbed primitives below; the adapter is unit-tested in S3RepoTest.
         lenient().when(s3Repo.detectBareSolrLayout()).thenCallRealMethod();
         return s3Repo;
@@ -56,20 +61,32 @@ class SolrBackupDiscoveryTest {
         assertThat(discovery.collections(), contains("nyc_taxis"));
         assertThat(discovery.dataDirByCollection().get("nyc_taxis"), equalTo(""));
         assertThat(discovery.shardPreparationNeeded(), is(true));
-        verify(s3Repo).downloadFile("backup.properties");
+        verify(s3Repo).downloadFreshFile("backup.properties");
     }
 
     @Test
-    void s3CloudBare_propertiesReadFailure_leavesNameNull_fallsBackToTopLevelListing() throws Exception {
+    void s3CloudBare_incremental_recoversCollectionName() throws Exception {
+        Files.writeString(backupDir.resolve("backup_0.properties"), "collection=films\n");
         var s3Repo = s3Repo();
-        when(s3Repo.listTopLevelDirectories()).thenReturn(List.of("zk_backup"));
-        when(s3Repo.downloadFile("backup.properties")).thenThrow(new RuntimeException("boom"));
+        when(s3Repo.listTopLevelDirectories()).thenReturn(List.of("index", "shard_backup_metadata", "zk_backup_0"));
+        when(s3Repo.listFilesInS3Root()).thenReturn(List.of("backup_0.properties"));
 
-        // CLOUD with null name is not a single-collection bare backup; falls back to the listing.
         var discovery = SolrBackupDiscovery.discover(s3Repo, backupDir, List.of());
 
-        assertThat(discovery.dataDirByCollection().isEmpty(), is(true));
-        assertThat(discovery.collections(), contains("zk_backup"));
+        assertThat(discovery.collections(), contains("films"));
+        assertThat(discovery.dataDirByCollection().get("films"), equalTo(""));
+        verify(s3Repo).downloadFreshFile("backup_0.properties");
+    }
+
+    @Test
+    void s3CloudBare_withoutCollectionName_isRejected() {
+        var s3Repo = s3Repo();
+        when(s3Repo.listTopLevelDirectories()).thenReturn(List.of("zk_backup_0"));
+        when(s3Repo.listFilesInS3Root()).thenReturn(List.of());
+        List<String> allowlist = List.of();
+
+        assertThrows(SolrBackupReadException.class,
+            () -> SolrBackupDiscovery.discover(s3Repo, backupDir, allowlist));
     }
 
     @Test

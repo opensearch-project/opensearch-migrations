@@ -442,9 +442,10 @@ public final class SolrBackupLayout {
      */
     public static String readCollectionNameFromBackupProperties(Path dir) {
         var propsFile = findBackupPropertiesFile(dir);
-        if (propsFile == null) {
-            return null;
-        }
+        return propsFile == null ? null : readCollectionName(propsFile);
+    }
+
+    private static String readCollectionName(Path propsFile) {
         var props = new Properties();
         try (var in = Files.newInputStream(propsFile)) {
             props.load(in);
@@ -461,19 +462,28 @@ public final class SolrBackupLayout {
     }
 
     private static Path findBackupPropertiesFile(Path dir) {
-        var bare = dir.resolve("backup.properties");
-        if (Files.isRegularFile(bare)) {
-            return bare;
-        }
         try (var entries = Files.list(dir)) {
-            // Compare the index numerically so backup_10 outranks backup_9, matching zk_backup_N handling.
-            return entries.filter(Files::isRegularFile)
-                .filter(p -> BACKUP_PROPS_PATTERN.matcher(p.getFileName().toString()).matches())
-                .max(Comparator.comparingInt(SolrBackupLayout::extractBackupPropsIndex))
-                .orElse(null);
+            var name = findBackupPropertiesName(
+                entries.filter(Files::isRegularFile).map(p -> p.getFileName().toString()).toList());
+            return name == null ? null : dir.resolve(name);
         } catch (IOException e) {
             return null;
         }
+    }
+
+    /**
+     * Picks the properties file that names the collection: {@code backup.properties} if present, otherwise the
+     * latest {@code backup_N.properties} written by incremental backups. {@code null} if there is neither.
+     */
+    public static String findBackupPropertiesName(List<String> fileNames) {
+        if (fileNames.contains("backup.properties")) {
+            return "backup.properties";
+        }
+        // Compare the index numerically so backup_10 outranks backup_9, matching zk_backup_N handling.
+        return fileNames.stream()
+            .filter(name -> BACKUP_PROPS_PATTERN.matcher(name).matches())
+            .max(Comparator.comparingInt(name -> extractBackupPropsIndex(Path.of(name))))
+            .orElse(null);
     }
 
     /**
@@ -531,7 +541,7 @@ public final class SolrBackupLayout {
      * {@code backup.properties} download to recover a CLOUD collection name the listing alone can't supply.
      *
      * <p>All inputs are lazy: {@code listRootFiles} and {@code rootKey} are consulted only on the flat-root
-     * branch, and {@code downloadBackupPropertiesDir} only when a CLOUD layout has no name in the listing.
+     * branch, and {@code downloadBackupProperties} only when a CLOUD layout has no name in the listing.
      * Callers may therefore leave the corresponding operations unimplemented for layouts that never reach
      * those branches.
      *
@@ -539,17 +549,18 @@ public final class SolrBackupLayout {
      * @param listRootFiles               returns the top-level file names under the backup root; may throw
      *                                    if the root cannot be listed, in which case no flat-root standalone
      *                                    is reported
-     * @param downloadBackupPropertiesDir downloads {@code backup.properties} under the backup root and
-     *                                    returns the local directory to read it from; may throw, in which
-     *                                    case the CLOUD name is left {@code null}
+     * @param downloadBackupProperties    downloads the file chosen by {@link #findBackupPropertiesName} and
+     *                                    returns its local path, or {@code null} if the backup has none;
+     *                                    exceptions propagate
      * @param rootKey                     supplies the backup root's key/path, used to derive a standalone
      *                                    core name from its final segment
      * @return the bare layout descriptor, or {@code null} if the root is not a bare single-collection backup
+     * @throws SolrBackupReadException if the root is a SolrCloud backup whose collection name can't be determined
      */
     public static BareBackupLayout detectBareLayout(
         Supplier<List<String>> listSubDirectories,
         Supplier<List<String>> listRootFiles,
-        Supplier<Path> downloadBackupPropertiesDir,
+        Supplier<Path> downloadBackupProperties,
         Supplier<String> rootKey
     ) {
         var subDirs = listSubDirectories.get();
@@ -559,11 +570,13 @@ public final class SolrBackupLayout {
             return subDirs.isEmpty() ? detectFlatRootStandalone(listRootFiles, rootKey) : null;
         }
         if (bare.mode() == SolrBackupMode.CLOUD && bare.collectionName() == null) {
-            String name = null;
-            try {
-                name = readCollectionNameFromBackupProperties(downloadBackupPropertiesDir.get());
-            } catch (RuntimeException e) {
-                log.warn("Could not recover collection name from backup.properties: {}", e.getMessage());
+            var propsFile = downloadBackupProperties.get();
+            var name = propsFile == null ? null : readCollectionName(propsFile);
+            if (name == null) {
+                // Continuing would treat the backup's internal directories as collections.
+                throw new SolrBackupReadException("Found a SolrCloud backup at '" + rootKey.get()
+                    + "' but could not determine its collection name. Expected a 'collection' entry in"
+                    + " backup.properties or backup_N.properties.");
             }
             return new BareBackupLayout(SolrBackupMode.CLOUD, name, bare.dataPath());
         }
