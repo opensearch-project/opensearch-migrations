@@ -3,6 +3,8 @@ package org.opensearch.migrations.bulkload.solr;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Properties;
@@ -11,6 +13,7 @@ import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
+import org.opensearch.migrations.Version;
 import org.opensearch.migrations.bulkload.common.S3Uri;
 
 import lombok.extern.slf4j.Slf4j;
@@ -302,6 +305,63 @@ public final class SolrBackupLayout {
             });
         } catch (IOException e) {
             return false;
+        }
+    }
+
+    /**
+     * Checks the declared Solr version against the layout markers in a collection's backup data directory.
+     *
+     * <p>Only incremental backups, introduced in Solr 8.9, identify a version. {@code backup.properties} and
+     * {@code snapshot.shardN/} are written by every supported version, because Solr 8.9+ still offers
+     * non-incremental backups. {@code zk_backup_0/} is ignored because this tool also creates it when staging
+     * the schema of a standalone backup.
+     *
+     * @param entryNames names of the files and directories directly under the data directory
+     * @return warnings to show the user, empty when the layout is consistent with the version
+     * @throws IllegalArgumentException if the layout cannot have come from the declared version
+     */
+    public static List<String> validateVersionAgainstLayout(Collection<String> entryNames, Version declaredVersion) {
+        var warnings = new ArrayList<String>();
+        int major = declaredVersion.getMajor();
+        boolean predatesIncremental = major < 8 || (major == 8 && declaredVersion.getMinor() < 9);
+        if (!predatesIncremental) {
+            return warnings;
+        }
+
+        var incrementalMarker = entryNames.stream()
+            .filter(name -> name.equals("shard_backup_metadata") || BACKUP_PROPS_PATTERN.matcher(name).matches())
+            .sorted()
+            .findFirst();
+        if (incrementalMarker.isPresent()) {
+            var message = "Backup contains '" + incrementalMarker.get()
+                + "' (incremental layout, Solr 8.9 or later) but the declared version is " + declaredVersion
+                + ". Check --source-version.";
+            if (major < 8) {
+                throw new IllegalArgumentException(message);
+            }
+            warnings.add(message);
+            return warnings;
+        }
+
+        entryNames.stream()
+            .filter(name -> ZK_BACKUP_PATTERN.matcher(name).matches() && !name.equals("zk_backup_0"))
+            .sorted()
+            .findFirst()
+            .ifPresent(name -> warnings.add("Backup contains '" + name
+                + "' (usually written by Solr 8.9 or later) but the declared version is " + declaredVersion
+                + ". Check --source-version."));
+        return warnings;
+    }
+
+    /** Names of the files and directories directly under {@code dir}, or an empty list if it is not a directory. */
+    public static List<String> listEntryNames(Path dir) {
+        if (!Files.isDirectory(dir)) {
+            return List.of();
+        }
+        try (var entries = Files.list(dir)) {
+            return entries.map(p -> p.getFileName().toString()).toList();
+        } catch (IOException e) {
+            throw new SolrBackupReadException("Failed to list backup directory: " + dir, e);
         }
     }
 

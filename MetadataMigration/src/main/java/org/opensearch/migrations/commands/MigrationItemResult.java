@@ -17,6 +17,8 @@ public interface MigrationItemResult extends Result {
     Clusters getClusters();
     Items getItems();
     Transformers getTransformations();
+    /** Problems the user should know about that don't stop the migration or affect the exit code. */
+    List<String> getWarnings();
 
     default List<String> collectErrors() {
         var errors = new ArrayList<String>();
@@ -43,6 +45,11 @@ public interface MigrationItemResult extends Result {
         }
         if (getTransformations() != null) {
             sb.append(getTransformations().asCliOutput()).append(System.lineSeparator());
+        }
+        if (!getWarnings().isEmpty()) {
+            sb.append("Warnings:" + System.lineSeparator());
+            getWarnings().forEach(warning -> sb.append(Format.indentToLevel(1) + warning + System.lineSeparator()));
+            sb.append(System.lineSeparator());
         }
         sb.append("Results:" + System.lineSeparator());
         var innerErrors = collectErrors();
@@ -75,6 +82,11 @@ public interface MigrationItemResult extends Result {
 
         if (getTransformations() != null) {
             root.set("transformations", getTransformations().asJsonOutput());
+        }
+
+        if (!getWarnings().isEmpty()) {
+            var warningsArray = root.putArray("warnings");
+            getWarnings().forEach(warningsArray::add);
         }
 
         var errors = collectErrors();

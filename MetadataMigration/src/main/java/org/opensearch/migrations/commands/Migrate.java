@@ -16,7 +16,8 @@ public class Migrate extends MigratorEvaluatorBase {
 
     public MigrateResult execute(RootMetadataMigrationContext context) {
         var migrationMode = MigrationMode.PERFORM;
-        var migrateResult = MigrateResult.builder();
+        var migrateResult = MigrateResult.builder()
+            .warnings(clusterReaderCliExtractor.getWarnings());
 
         try {
             log.info("Running Metadata Migration");

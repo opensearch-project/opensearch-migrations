@@ -4,19 +4,28 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 
 import org.opensearch.migrations.MigrateOrEvaluateArgs;
 import org.opensearch.migrations.Version;
 import org.opensearch.migrations.bulkload.common.S3Repo;
+import org.opensearch.migrations.bulkload.solr.SolrBackupLayout;
 
+import com.beust.jcommander.ParameterException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -71,6 +80,94 @@ class SolrClusterReaderExtractorTest {
         var reader = new ClusterReaderExtractor(fsArgs(tempDir)).extractClusterReader();
 
         assertThat(reader, notNullValue());
+    }
+
+    @Test
+    void filesystemIncrementalLayout_rejectedForSolr7() throws IOException {
+        Files.createDirectories(tempDir.resolve("col1/index"));
+        Files.createDirectories(tempDir.resolve("col1/shard_backup_metadata"));
+        var extractor = new ClusterReaderExtractor(fsArgs(tempDir));
+
+        var e = assertThrows(ParameterException.class, extractor::extractClusterReader);
+
+        assertThat(e.getMessage(), containsString("col1"));
+        assertThat(e.getMessage(), containsString("shard_backup_metadata"));
+    }
+
+    @Test
+    void filesystemIncrementalLayout_rejectedForSolr7EvenWhenLoose() throws IOException {
+        Files.createDirectories(tempDir.resolve("col1/index"));
+        Files.createDirectories(tempDir.resolve("col1/shard_backup_metadata"));
+        var args = fsArgs(tempDir);
+        args.versionStrictness.allowLooseVersionMatches = true;
+
+        var extractor = new ClusterReaderExtractor(args);
+        assertThrows(ParameterException.class, extractor::extractClusterReader);
+    }
+
+    @Test
+    void filesystemIncrementalLayout_warnsForEarlySolr8() throws IOException {
+        Files.createDirectories(tempDir.resolve("col1/index"));
+        Files.createDirectories(tempDir.resolve("col1/shard_backup_metadata"));
+        var args = fsArgs(tempDir);
+        args.sourceVersion = Version.fromString("SOLR 8.8.2");
+
+        var extractor = new ClusterReaderExtractor(args);
+        assertThat(extractor.extractClusterReader(), notNullValue());
+        assertThat(extractor.getWarnings(), hasSize(1));
+        assertThat(extractor.getWarnings().get(0), containsString("col1"));
+    }
+
+    @Test
+    void filesystemIncrementalLayout_ignoresCollectionsOutsideAllowlist() throws IOException {
+        Files.createDirectories(tempDir.resolve("col1/index"));
+        Files.createDirectories(tempDir.resolve("col2/shard_backup_metadata"));
+        Files.createDirectories(tempDir.resolve("col2/index"));
+        var args = fsArgs(tempDir);
+        args.dataFilterArgs.indexAllowlist = List.of("col1");
+
+        assertThat(new ClusterReaderExtractor(args).extractClusterReader(), notNullValue());
+    }
+
+    @Test
+    void s3TwoLevelIncrementalLayout_rejectedForSolr7() {
+        var s3Repo = mock(S3Repo.class);
+        when(s3Repo.listSubDirectories("col_a")).thenReturn(List.of("inner"));
+        when(s3Repo.listSubDirectories("col_a/inner")).thenReturn(List.of("zk_backup_0", "shard_backup_metadata"));
+        var extractor = new ClusterReaderExtractor(fsArgs(tempDir));
+        var collections = List.of("col_a");
+        var dataDirs = Map.<String, String>of();
+
+        assertThrows(ParameterException.class, () -> extractor.validateSolrVersions(
+            collections, dataDirs, dir -> extractor.listS3LayoutEntries(s3Repo, dir)));
+    }
+
+    @Test
+    void s3LayoutEntries_bareRootWithoutZkBackup() {
+        var s3Repo = mock(S3Repo.class);
+        when(s3Repo.listSubDirectories("")).thenReturn(List.of("shard_backup_metadata"));
+
+        assertThat(extractor().listS3LayoutEntries(s3Repo, ""), equalTo(List.of("shard_backup_metadata")));
+    }
+
+    @Test
+    void s3BareIncrementalRoot_rejectedForSolr7() {
+        var s3Repo = mock(S3Repo.class);
+        when(s3Repo.getRepoRootDir()).thenReturn(tempDir);
+        when(s3Repo.detectBareSolrLayout()).thenReturn(
+            new SolrBackupLayout.BareBackupLayout(SolrBackupLayout.SolrBackupMode.CLOUD, null, ""));
+        when(s3Repo.listSubDirectories("")).thenReturn(List.of("index", "shard_backup_metadata", "zk_backup_0"));
+        var args = fsArgs(tempDir);
+        args.repoUri = "s3://bucket/snap/col1";
+        args.s3Region = "us-east-1";
+        args.localDir = tempDir.toString();
+        var extractor = new ClusterReaderExtractor(args);
+
+        try (var repos = mockStatic(S3Repo.class)) {
+            repos.when(() -> S3Repo.createRaw(any(), any(), any(), any())).thenReturn(s3Repo);
+            var e = assertThrows(ParameterException.class, extractor::extractClusterReader);
+            assertThat(e.getMessage(), containsString("shard_backup_metadata"));
+        }
     }
 
     // ---- downloadZkBackupForDataDir / downloadZkBackupForCollection (mocked S3Repo) ----
