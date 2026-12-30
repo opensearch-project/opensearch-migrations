@@ -17,6 +17,7 @@ import org.junit.jupiter.api.io.TempDir;
 import static org.hamcrest.CoreMatchers.equalTo;
 import static org.hamcrest.CoreMatchers.nullValue;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -206,7 +207,7 @@ class SolrBackupLayoutHelpersTest {
         var layout = SolrBackupLayout.detectBareLayout(
             () -> List.of("zk_backup"),
             mustNotBeCalled("root files must not be listed for a cloud sub-dir layout"),
-            () -> tempDir,
+            () -> tempDir.resolve("backup.properties"),
             mustNotBeCalled("root key must not be read for a cloud sub-dir layout"));
 
         assertThat(layout.mode(), equalTo(SolrBackupMode.CLOUD));
@@ -214,19 +215,39 @@ class SolrBackupLayoutHelpersTest {
     }
 
     @Test
-    void detectBareLayout_cloudNameNullWhenDownloadThrows() {
+    void detectBareLayout_cloudPropagatesDownloadFailure() {
         Supplier<Path> failingDownload = () -> {
             throw new RuntimeException("download failed");
         };
 
-        var layout = SolrBackupLayout.detectBareLayout(
-            () -> List.of("zk_backup"),
-            mustNotBeCalled("no root files for a cloud layout"),
-            failingDownload,
-            mustNotBeCalled("no root key for a cloud layout"));
+        Supplier<List<String>> subDirs = () -> List.of("zk_backup");
+        Supplier<List<String>> rootFiles = mustNotBeCalled("no root files for a cloud layout");
+        Supplier<String> rootKey = () -> "backups/events";
 
-        assertThat(layout.mode(), equalTo(SolrBackupMode.CLOUD));
-        assertThat(layout.collectionName(), nullValue());
+        var e = assertThrows(RuntimeException.class,
+            () -> SolrBackupLayout.detectBareLayout(subDirs, rootFiles, failingDownload, rootKey));
+        assertThat(e.getMessage(), equalTo("download failed"));
+    }
+
+    @Test
+    void detectBareLayout_cloudWithoutCollectionNameIsRejected() {
+        Supplier<List<String>> subDirs = () -> List.of("zk_backup_0", "index");
+        Supplier<List<String>> rootFiles = mustNotBeCalled("no root files for a cloud layout");
+        Supplier<Path> download = () -> null;
+        Supplier<String> rootKey = () -> "backups/events";
+
+        var e = assertThrows(SolrBackupReadException.class,
+            () -> SolrBackupLayout.detectBareLayout(subDirs, rootFiles, download, rootKey));
+        assertThat(e.getMessage(), containsString("backups/events"));
+    }
+
+    @Test
+    void findBackupPropertiesName_prefersBareThenHighestRevision() {
+        assertThat(SolrBackupLayout.findBackupPropertiesName(
+            List.of("backup_2.properties", "backup.properties")), equalTo("backup.properties"));
+        assertThat(SolrBackupLayout.findBackupPropertiesName(
+            List.of("backup_9.properties", "backup_10.properties", "other.txt")), equalTo("backup_10.properties"));
+        assertThat(SolrBackupLayout.findBackupPropertiesName(List.of("other.txt")), nullValue());
     }
 
     @Test

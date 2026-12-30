@@ -2,6 +2,7 @@ package org.opensearch.migrations.bulkload.common;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -386,8 +387,13 @@ public class S3Repo implements SourceRepo, AutoCloseable {
             this::listTopLevelDirectories,
             this::listFilesInS3Root,
             () -> {
-                downloadFile("backup.properties");
-                return getRepoRootDir();
+                try {
+                    var propertiesFile = SolrBackupLayout.findBackupPropertiesName(listFilesInS3Root());
+                    return propertiesFile == null ? null : downloadFreshFile(propertiesFile);
+                } catch (CannotFindSnapshotRepoRoot e) {
+                    log.debug("Solr backup root has directories but no files", e);
+                    return null;
+                }
             },
             () -> getS3RepoUri().key
         );
@@ -454,6 +460,19 @@ public class S3Repo implements SourceRepo, AutoCloseable {
     public Path downloadFile(String relativePath) {
         var localPath = s3LocalDir.resolve(relativePath);
         return fetch(localPath);
+    }
+
+    /**
+     * Like {@link #downloadFile}, but replaces any local copy. Use for files whose name is the same in every
+     * backup, where a copy left in the local directory may belong to a different one.
+     */
+    public Path downloadFreshFile(String relativePath) {
+        try {
+            Files.deleteIfExists(s3LocalDir.resolve(relativePath));
+        } catch (IOException e) {
+            throw new UncheckedIOException("Failed to replace local copy of " + relativePath, e);
+        }
+        return downloadFile(relativePath);
     }
 
     /**
