@@ -382,11 +382,30 @@ class Environment:
     @classmethod
     def _get_kafka_from_workflow_config(cls, config: Dict) -> Optional[Kafka]:
         kafka_clusters = ((config.get("traffic") or {}).get("kafkaClusters") or {})
-        if not kafka_clusters:
-            logger.info("No kafka cluster configuration is defined in the workflow config.")
-            return None
-
         proxies = ((config.get("traffic") or {}).get("proxies") or {})
+        if not kafka_clusters:
+            if not proxies:
+                logger.info("No kafka cluster configuration is defined in the workflow config.")
+                return None
+            implicit_references = {proxy_config.get("kafka", "default") for proxy_config in proxies.values()}
+            if implicit_references != {"default"}:
+                logger.info("No kafka clusters are defined, but proxies reference clusters other than 'default'.")
+                return None
+            # Proxies without an explicit kafka reference use the implicit "default" cluster,
+            # which the workflow transformer deploys as an autoCreate cluster. Resolution reads
+            # Strimzi resources from Kubernetes, so failures are logged rather than breaking
+            # Environment initialization for every console command.
+            try:
+                return cls._get_kafka_from_workflow_config({
+                    "traffic": {
+                        "kafkaClusters": {"default": {"autoCreate": {}}},
+                        "proxies": proxies,
+                    }
+                })
+            except Exception as e:
+                logger.warning("Could not resolve the implicit default kafka cluster: %s", e)
+                return None
+
         referenced_clusters = {
             proxy_config.get("kafka", "default")
             for proxy_config in proxies.values()
