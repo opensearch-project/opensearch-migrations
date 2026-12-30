@@ -211,6 +211,14 @@ public class CaptureProxy {
                 + "through to the service but will NOT be captured.  E.g. user-agent 'healthcheck'.")
         public List<String> suppressCaptureHeaderPairs = new ArrayList<>();
         @Parameter(required = false,
+            names = "--suppressCaptureIfHeaderMissing",
+            arity = 1,
+            description = "A header name (interpreted case-insensitively).  When an incoming request does not have "
+                + "this header, it will be passed through to the service but will NOT be captured.  A header that "
+                + "is present with an empty value counts as present.  May be repeated; a request missing any of "
+                + "the listed headers is not captured.  E.g. 'Host'.")
+        public List<String> suppressCaptureIfHeadersMissing = new ArrayList<>();
+        @Parameter(required = false,
             names = "--suppressCaptureForMethod",
             arity = 1,
             description = "The regex pattern to test against the METHOD value of the incoming HTTP request.  "
@@ -659,6 +667,7 @@ public class CaptureProxy {
                 .methodAndPathPattern(params.suppressMethodAndPath)
                 .protocolPattern("HTTP/2.*")
                 .suppressCaptureHeaderPairs(convertPairListToMap(params.suppressCaptureHeaderPairs))
+                .suppressCaptureIfHeadersMissing(params.suppressCaptureIfHeadersMissing)
                 .build();
             var proxyChannelInitializer =
                 buildProxyChannelInitializer(ctx, backsideConnectionPool, sslEngineSupplier, headerCapturePredicate,

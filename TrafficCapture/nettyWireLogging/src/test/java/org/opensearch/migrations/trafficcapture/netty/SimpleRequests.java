@@ -14,4 +14,9 @@ public class SimpleRequests {
         + "Content-Length: 27\r\n"
         + "\r\n"
         + "field1=value1&field2=value2";
+
+    public static String POST_WITHOUT_HOST = "POST / HTTP/1.1\r\n"
+        + "Content-Length: 27\r\n"
+        + "\r\n"
+        + "field1=value1&field2=value2";
 }
