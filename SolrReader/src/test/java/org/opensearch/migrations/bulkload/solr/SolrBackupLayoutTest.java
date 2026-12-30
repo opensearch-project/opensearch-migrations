@@ -5,18 +5,75 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 
+import org.opensearch.migrations.Version;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import static org.hamcrest.CoreMatchers.equalTo;
 import static org.hamcrest.CoreMatchers.nullValue;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsInAnyOrder;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.hasSize;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class SolrBackupLayoutTest {
 
     @TempDir
     Path tempDir;
+
+    private static List<String> validate(String marker, String version) {
+        return SolrBackupLayout.validateVersionAgainstLayout(
+            List.of("index", marker), Version.fromString("SOLR " + version));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "shard_backup_metadata, 6.6.0", "shard_backup_metadata, 7.7.3",
+        "backup_0.properties, 6.6.0", "backup_12.properties, 7.7.3"
+    })
+    void validateVersion_incrementalLayoutBeforeSolr8_throws(String marker, String version) {
+        var e = assertThrows(IllegalArgumentException.class, () -> validate(marker, version));
+        assertThat(e.getMessage(), containsString(marker));
+        assertThat(e.getMessage(), containsString("SOLR " + version));
+        assertThat(e.getMessage(), containsString("--source-version"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "shard_backup_metadata, 8.0.0", "shard_backup_metadata, 8.x", "backup_0.properties, 8.8.2",
+        "zk_backup_1, 6.6.0", "zk_backup_1, 7.7.3", "zk_backup_1, 8.8.2"
+    })
+    void validateVersion_ambiguousMismatch_warns(String marker, String version) {
+        var warnings = validate(marker, version);
+        assertThat(warnings, hasSize(1));
+        assertThat(warnings.get(0), containsString(marker));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "shard_backup_metadata, 8.9.0", "backup_0.properties, 8.11.4", "shard_backup_metadata, 9.8.1",
+        "zk_backup_1, 8.9.0", "zk_backup_0, 6.6.0", "zk_backup_0, 7.7.3",
+        "snapshot.shard1, 6.6.0", "snapshot.shard1, 7.7.3", "snapshot.shard1, 8.0.0",
+        "snapshot.shard1, 8.11.4", "snapshot.shard1, 9.8.1",
+        "backup.properties, 7.7.3", "backup.properties, 8.8.2", "backup.properties, 9.8.1"
+    })
+    void validateVersion_consistentLayout_noWarnings(String marker, String version) {
+        assertThat(validate(marker, version), empty());
+    }
+
+    @Test
+    void listEntryNames_returnsFilesAndDirectories() throws IOException {
+        Files.createDirectories(tempDir.resolve("index"));
+        Files.createFile(tempDir.resolve("backup_0.properties"));
+
+        assertThat(SolrBackupLayout.listEntryNames(tempDir), containsInAnyOrder("index", "backup_0.properties"));
+        assertThat(SolrBackupLayout.listEntryNames(tempDir.resolve("missing")), empty());
+    }
 
     @Test
     void findLatestZkBackup_singleBackup() throws IOException {

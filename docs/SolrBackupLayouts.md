@@ -139,6 +139,29 @@ backup location:
   `--snapshot-name <snapshotName>`. Upload the backup verbatim so its contents land directly under
   `s3://<bucket>[/<subpath>]/<snapshotName>/`.
 
+### How the source version is checked
+
+Metadata migration compares the declared version with the layout of each selected collection, before
+any document work is scheduled. Only the incremental layout introduced in Solr 8.9 identifies a
+version.
+
+| Found in the backup | Declared version | Result |
+| --- | --- | --- |
+| `shard_backup_metadata/` or `backup_N.properties` | 6.x or 7.x | fails, asking you to check `--source-version` |
+| `shard_backup_metadata/` or `backup_N.properties` | 8.0 to 8.8 | warns and continues |
+| `zk_backup_1/` or higher, without the markers above | earlier than 8.9 | warns and continues |
+
+Warnings appear in a `Warnings:` section just before the results, and in a `warnings` array in JSON
+output. They don't change the exit code.
+
+On S3 only directories are inspected, so `shard_backup_metadata/` and `zk_backup_N/` are the markers
+used there. A version written as `8` or `8.x` is read as 8.0, so declare the full version to avoid the
+warning. `--allow-loose-version-matching` does not bypass the failure, because document migration can't
+read an incremental backup as Solr 6 or 7.
+
+`backup.properties` and `snapshot.shardN/` are accepted for every version, because Solr 8.9 and later
+can still write non-incremental backups.
+
 ### What `--snapshot-name` means for Solr
 
 For Elasticsearch/OpenSearch, `--snapshot-name` is a key looked up in the snapshot repository's

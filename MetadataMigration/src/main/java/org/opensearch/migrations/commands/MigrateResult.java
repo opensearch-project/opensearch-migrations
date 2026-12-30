@@ -1,5 +1,7 @@
 package org.opensearch.migrations.commands;
 
+import java.util.List;
+
 import org.opensearch.migrations.cli.Clusters;
 import org.opensearch.migrations.cli.Items;
 import org.opensearch.migrations.cli.Transformers;
@@ -18,6 +20,9 @@ public class MigrateResult implements MigrationItemResult {
     private final int exitCode;
     @Getter
     private final Transformers transformations;
+    @Getter
+    @Builder.Default
+    private final List<String> warnings = List.of();
 
     public int getExitCode() {
         return Math.max(exitCode, collectErrors().size());

@@ -17,7 +17,8 @@ public class Evaluate extends MigratorEvaluatorBase {
 
     public EvaluateResult execute(RootMetadataMigrationContext context) {
         var migrationMode = MigrationMode.SIMULATE;
-        var evaluateResult = EvaluateResult.builder();
+        var evaluateResult = EvaluateResult.builder()
+            .warnings(clusterReaderCliExtractor.getWarnings());
 
         try {
             log.info("Running Metadata Evaluation");
