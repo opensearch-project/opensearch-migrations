@@ -217,10 +217,11 @@ class PodScraperInterface:
     read_pod_log: Callable[[str, str, str, int], str]
 
 
-def make_k8s_pod_scraper(k8s_client) -> PodScraperInterface:
+def make_k8s_pod_scraper(k8s_client, workflow_selector=None) -> PodScraperInterface:
     def fetch_metadata(wf_name, ns, use_cache):
         """High-performance fetch of pod metadata for a specific workflow."""
-        query_params = [('labelSelector', f"workflows.argoproj.io/workflow={wf_name}")]
+        selector = workflow_selector(ns, wf_name) if workflow_selector else f"workflows.argoproj.io/workflow={wf_name}"
+        query_params = [('labelSelector', selector)]
 
         # Hybrid Consistency: resourceVersion=0 hits the API cache (fast).
         # Omitting it forces a strongly consistent read from etcd (safe/slow).

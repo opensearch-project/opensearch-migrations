@@ -3,6 +3,7 @@ package org.opensearch.migrations.bulkload;
 import java.util.List;
 
 import org.opensearch.migrations.Version;
+import org.opensearch.migrations.bulkload.common.ObjectMapperFactory;
 import org.opensearch.migrations.bulkload.common.SnapshotRepo;
 import org.opensearch.migrations.bulkload.common.SourceRepo;
 import org.opensearch.migrations.bulkload.models.IndexMetadata;
@@ -19,6 +20,7 @@ import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -38,6 +40,26 @@ class SnapshotExtractorTest {
         when(snapshotReader.getIndexMetadata()).thenReturn(indexMetadataFactory);
         when(shardMetadataFactory.getRepoDataProvider()).thenReturn(repoDataProvider);
         return SnapshotExtractor.create(Version.fromString("ES 7.10"), snapshotReader, sourceRepo);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void indexIdentityComesFromSnapshotSettingsRatherThanTheRepositoryIndexId(boolean flatSettings) {
+        var extractor = createExtractor();
+        var previous = mock(IndexMetadata.class);
+        var current = mock(IndexMetadata.class);
+        var mapper = ObjectMapperFactory.createDefaultMapper();
+        when(previous.getSettings()).thenReturn(flatSettings ? mapper.createObjectNode().put("index.uuid", "old-uuid")
+            : mapper.createObjectNode().set("index", mapper.createObjectNode().put("uuid", "old-uuid")));
+        when(current.getSettings()).thenReturn(flatSettings ? mapper.createObjectNode().put("index.uuid", "new-uuid")
+            : mapper.createObjectNode().set("index", mapper.createObjectNode().put("uuid", "new-uuid")));
+        when(indexMetadataFactory.fromRepo("previous", "idx")).thenReturn(previous);
+        when(indexMetadataFactory.fromRepo("current", "idx")).thenReturn(current);
+
+        assertEquals("old-uuid", extractor.getIndexUuid("previous", "idx"));
+        assertEquals("new-uuid", extractor.getIndexUuid("current", "idx"));
+        when(current.getSettings()).thenReturn(mapper.createObjectNode());
+        assertThrows(IllegalArgumentException.class, () -> extractor.getIndexUuid("current", "idx"));
     }
 
     @ParameterizedTest
@@ -124,6 +146,15 @@ class SnapshotExtractorTest {
     void getSnapshotReader_returnsUnderlyingReader() {
         var extractor = createExtractor();
         assertEquals(snapshotReader, extractor.getSnapshotReader());
+    }
+
+    @Test
+    void deltaRejectsSnapshotsThatNeedSourceReconstruction() {
+        var extractor = createExtractor();
+        var metadata = mock(IndexMetadata.class);
+        when(indexMetadataFactory.fromRepo("snap-1", "idx")).thenReturn(metadata);
+        when(metadata.needsSourceReconstruction()).thenReturn(true);
+        assertThrows(IllegalArgumentException.class, () -> extractor.validateDeltaSource("snap-1", "idx"));
     }
 
     @Test

@@ -114,15 +114,16 @@ fleets claimed each other's pods. `tests/workloadSelectors.test.ts` checks this 
 - For log filters, prefer the relationship labels (`--source`, `--from-snapshot-migration`) and
   `--component` over pod names. `--label 'component!=rfs-coordinator'` excludes a component.
 
-## Labels that are not on pods
+## Other resource and workflow labels
 
 - **CRs, ApprovalGates and Workflows** carry their own labels, set in
   `config-processor/src/migrationInitializer.ts` (`resource-kind`, `resource-name`, `workflow-name`,
   `run-number`, …). Don't reuse them as pod selectors.
-- `migrations.opensearch.org/workflow` (on ApprovalGates) is **not** the same as
-  `workflows.argoproj.io/workflow` (on pods). The first names the user-level migration workflow that
-  a gate belongs to, which stale-gate cleanup and `workflow approve` use. The second names the Argo
-  Workflow object that created a pod.
+- `migrations.opensearch.org/workflow` names the root migration workflow on ApprovalGates,
+  workload and monitor pods, and parent/child Argo pods in a snapshot sequence. Log selectors use
+  this stable root label to follow successive rounds; stale-gate cleanup and `workflow approve`
+  also use it on gates. Argo's `workflows.argoproj.io/workflow` label keeps the actual child
+  Workflow name on child Argo pods.
 - Pods that other operators manage keep those operators' labels and selectors. Strimzi's Kafka pods
   get only `migration-resource-uid`, through Strimzi's pod templates. Helm-installed charts, the k6
   load test (`app=k6-load-test`) and console-launched pods such as `kafka-dump` aren't migration CR

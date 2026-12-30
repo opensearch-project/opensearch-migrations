@@ -35,7 +35,7 @@ import {
     SNAPSHOT_MIGRATION_CONFIG,
     TARGET_CLUSTER_CONNECTION_IDENTITY,
 } from '@opensearch-migrations/schemas';
-import {CommonWorkflowParameters, workflowScriptCommand, workflowScriptRootEnvVars} from "./commonUtils/workflowParameters";
+import {migrationWorkflowName, CommonWorkflowParameters, workflowScriptCommand, workflowScriptRootEnvVars} from "./commonUtils/workflowParameters";
 import {makeRequiredImageParametersForKeys} from "./commonUtils/imageDefinitions";
 import {
     KAFKA_CLUSTER_READY_TIMEOUT_SECONDS,
@@ -385,6 +385,9 @@ function makeSnapshotMigrationManifest(
     const targetIdentity = expr.get(config, "targetConnectionIdentity");
     const snapshotNameResolution = expr.get(config, "snapshotNameResolution");
     const snapshotRepo = expr.dig(config, ["snapshotConfig", "repoConfig"], expr.makeDict({}));
+    const previousDataSnapshotName = expr.dig(config,
+        ["delta", "previousSnapshotNameResolution", "dataSnapshotResourceName"], "");
+    const previousMigrationName = expr.dig(config, ["previousMigrationResourceName"], "");
     const hasDataSnapshotResource = expr.hasKey(snapshotNameResolution, "dataSnapshotResourceName");
     const hasExternalSnapshotName = expr.hasKey(snapshotNameResolution, "externalSnapshotName");
     const snapshotSourceType = expr.ternary(
@@ -402,7 +405,7 @@ function makeSnapshotMigrationManifest(
         metadata: {
             name: makeStringTypeProxy(resourceName),
             labels: {
-                [WORKFLOW_LABEL]: makeStringTypeProxy(expr.getWorkflowValue("name")),
+                [WORKFLOW_LABEL]: makeStringTypeProxy(migrationWorkflowName()),
                 [RUN_NUMBER_LABEL]: MIGRATION_RUN_NUMBER_VALUE,
                 [SOURCE_LABEL]: makeStringTypeProxy(expr.get(config, "sourceLabel")),
                 [TARGET_LABEL]: makeStringTypeProxy(expr.dig(config, ["targetConfig", "label"], expr.literal(""))),
@@ -414,10 +417,13 @@ function makeSnapshotMigrationManifest(
             // Written by tryApply so the live CR carries its reset-DAG edge (workflow reset reads
             // spec.dependsOn). A SnapshotMigration depends on its DataSnapshot when one exists; an
             // externally-managed ES/OS snapshot with no DataSnapshot has no upstream CR edge.
-            dependsOn: makeDirectTypeProxy(expr.ternary(
-                hasDataSnapshotResource,
-                expr.toArray(expr.dig(snapshotNameResolution, ["dataSnapshotResourceName"], expr.literal(""))),
-                expr.literal([])
+            dependsOn: makeDirectTypeProxy(expr.concatArrays(
+                expr.ternary(
+                    hasDataSnapshotResource,
+                    expr.toArray(expr.dig(snapshotNameResolution, ["dataSnapshotResourceName"], expr.literal(""))),
+                    expr.literal([])),
+                expr.ternary(expr.isEmpty(previousDataSnapshotName), expr.literal([]), expr.toArray(previousDataSnapshotName)),
+                expr.ternary(expr.isEmpty(previousMigrationName), expr.literal([]), expr.toArray(previousMigrationName))
             )),
             migrationLabel: makeStringTypeProxy(expr.get(config, "migrationLabel")),
             sourceVersion: makeStringTypeProxy(expr.dig(sourceIdentity, ["version"], expr.literal(""))),
@@ -451,6 +457,10 @@ function makeSnapshotMigrationManifest(
             externalSnapshotName: makeStringTypeProxy(
                 expr.dig(snapshotNameResolution, ["externalSnapshotName"], expr.literal(""))
             ),
+            previousDataSnapshotResourceName: makeStringTypeProxy(previousDataSnapshotName),
+            previousExternalSnapshotName: makeStringTypeProxy(expr.dig(config,
+                ["delta", "previousSnapshotNameResolution", "externalSnapshotName"], "")),
+            previousMigrationResourceName: makeStringTypeProxy(previousMigrationName),
             snapshotRepoName: makeStringTypeProxy(expr.dig(snapshotRepo, ["repoName"], expr.literal(""))),
             snapshotRepoPathUri: makeStringTypeProxy(expr.dig(snapshotRepo, ["repoPathUri"], expr.literal(""))),
             snapshotRepoAwsRegion: makeStringTypeProxy(expr.dig(snapshotRepo, ["awsRegion"], expr.literal(""))),
@@ -660,7 +670,7 @@ export const ResourceManagement = WorkflowBuilder.create({
                     metadata: {
                         name: b.inputs.resourceName,
                         labels: {
-                            [WORKFLOW_LABEL]: makeStringTypeProxy(expr.getWorkflowValue("name")),
+                            [WORKFLOW_LABEL]: makeStringTypeProxy(migrationWorkflowName()),
                             [RUN_NUMBER_LABEL]: MIGRATION_RUN_NUMBER_VALUE,
                             [SOURCE_LABEL]: makeStringTypeProxy(b.inputs.sourceLabel),
                             [SNAPSHOT_LABEL]: makeStringTypeProxy(expr.get(snapshotItemConfig, "label")),
@@ -1343,6 +1353,28 @@ export const ResourceManagement = WorkflowBuilder.create({
         configChecksum: "",
         checksumForReplayer: ""
     }))
+    .addTemplate("patchSnapshotSequenceCheckpoint", t => buildPatchStatusTemplate(t, "SnapshotMigration", {
+        sequenceCompletionChecksum: "",
+        checksumForReplayer: ""
+    }))
+    .addTemplate("readSnapshotSequenceCheckpoint", t => t
+        .addRequiredInput("resourceName", typeToken<string>())
+        .addResourceTask(b => b.setDefinition({
+            action: "get",
+            manifest: {
+                apiVersion: CRD_API_VERSION,
+                kind: "SnapshotMigration",
+                metadata: {name: expr.yamlSafeString(b.inputs.resourceName)},
+            },
+            // A partially successful baseline cannot be the base of a later delta. The RFS monitor writes
+            // documentBackfill.phase in the same patch as its terminal status.phase (Completed or Failed), and only
+            // documentBackfill.phase distinguishes CompletedWithErrors, so both failures are read from it.
+            successCondition: "status.documentBackfill.phase == Completed",
+            failureCondition: "status.documentBackfill.phase in (CompletedWithErrors, Failed)",
+        }))
+        .addJsonPathOutput("completedChecksum", "{.status.sequenceCompletionChecksum}", typeToken<string>())
+        .addRetryParameters(K8S_RESOURCE_RETRY_STRATEGY)
+    )
     // Pins the RFS session (Deployment and coordinator) to the resource the first time its backfill starts, so a
     // later overridden change to a field in the workload identity rolls the same fleet instead of starting a new one.
     .addTemplate("patchSnapshotMigrationRfsSessionName", t => t

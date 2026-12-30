@@ -21,7 +21,7 @@ from ..services.config_edit_service import (
     ConfigEditService,
 )
 from ..services.admission_preflight import AdmissionPreflightReport
-from .argo_utils import workflow_exists, stop_workflow, delete_workflow, wait_until_workflow_deleted
+from .argo_utils import replace_workflow
 from .autocomplete_workflows import DEFAULT_WORKFLOW_NAME, get_workflow_completions
 from .secret_utils import get_credentials_secret_store_for_namespace, verify_configured_secrets_exist
 from .hints import (
@@ -73,27 +73,10 @@ def _handle_workflow_wait(
 
 def _remove_existing_workflow(workflow_name, namespace):
     """Stop and delete an existing workflow if one is found. Returns True if removed."""
-    if not workflow_exists(namespace, workflow_name):
-        return False
-
-    click.echo(f"Existing workflow '{workflow_name}' found; replacing...")
-    if stop_workflow(namespace, workflow_name):
-        click.echo("  Stopped")
-    else:
-        click.echo("  Could not stop (may already be finished)")
-
-    if delete_workflow(namespace, workflow_name):
-        click.echo("  Deleted")
-    else:
-        click.echo("  Could not delete")
-        return True
-
-    if not wait_until_workflow_deleted(namespace, workflow_name):
-        raise click.ClickException(
-            f"Timed out waiting for workflow '{workflow_name}' to be deleted"
-        )
-
-    return True
+    try:
+        return replace_workflow(namespace, workflow_name, report=click.echo, proceed_if_delete_refused=True)
+    except TimeoutError as e:
+        raise click.ClickException(str(e)) from e
 
 
 @click.command(name="submit")

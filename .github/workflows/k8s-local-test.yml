@@ -27,6 +27,11 @@ on:
         required: false
         type: boolean
         default: false
+      artifact-suffix:
+        description: 'Distinguish reports when separate jobs use the same source and target'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -46,6 +51,7 @@ jobs:
       SOURCE_VERSION: ${{ inputs.source-version }}
       TARGET_VERSION: ${{ inputs.target-version }}
       TEST_IDS: ${{ inputs.test-ids }}
+      ARTIFACT_LABEL: ${{ inputs.artifact-suffix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-env
@@ -139,7 +145,12 @@ jobs:
 
       - name: Sanitize artifact name
         if: always()
-        run: echo "ARTIFACT_SUFFIX=${SOURCE_VERSION//[^A-Za-z0-9._-]/-}-to-${TARGET_VERSION//[^A-Za-z0-9._-]/-}" >> "$GITHUB_ENV"
+        run: |
+          suffix="${SOURCE_VERSION//[^A-Za-z0-9._-]/-}-to-${TARGET_VERSION//[^A-Za-z0-9._-]/-}"
+          if [[ -n "$ARTIFACT_LABEL" ]]; then
+            suffix="${suffix}-${ARTIFACT_LABEL//[^A-Za-z0-9._-]/-}"
+          fi
+          echo "ARTIFACT_SUFFIX=${suffix}" >> "$GITHUB_ENV"
       - name: Upload logs and reports
         # Always, so passing runs show what the tests actually did.
         if: always()

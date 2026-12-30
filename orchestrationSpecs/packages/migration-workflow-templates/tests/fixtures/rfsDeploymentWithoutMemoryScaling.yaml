@@ -11,7 +11,7 @@ metadata:
       blockOwnerDeletion: true
   labels:
     migrations.opensearch.org/component: rfs-worker
-    workflows.argoproj.io/workflow: {{=toJSON(workflow.name)}}
+    workflows.argoproj.io/workflow: {{=toJSON(((0 == len(workflow.parameters.migrationParentWorkflowName)) ? (workflow.name) : (workflow.parameters.migrationParentWorkflowName)))}}
     migrations.opensearch.org/source: {{=toJSON(inputs.parameters.sourceK8sLabel)}}
     migrations.opensearch.org/target: {{=toJSON(inputs.parameters.targetK8sLabel)}}
     migrations.opensearch.org/snapshot: {{=toJSON(inputs.parameters.snapshotK8sLabel)}}
@@ -33,7 +33,8 @@ spec:
     metadata:
       labels:
         migrations.opensearch.org/component: rfs-worker
-        workflows.argoproj.io/workflow: {{=toJSON(workflow.name)}}
+        workflows.argoproj.io/workflow: {{=toJSON(((0 == len(workflow.parameters.migrationParentWorkflowName)) ? (workflow.name) : (workflow.parameters.migrationParentWorkflowName)))}}
+        migrations.opensearch.org/workflow: {{=toJSON(((0 == len(workflow.parameters.migrationParentWorkflowName)) ? (workflow.name) : (workflow.parameters.migrationParentWorkflowName)))}}
         migrations.opensearch.org/source: {{=toJSON(inputs.parameters.sourceK8sLabel)}}
         migrations.opensearch.org/target: {{=toJSON(inputs.parameters.targetK8sLabel)}}
         migrations.opensearch.org/snapshot: {{=toJSON(inputs.parameters.snapshotK8sLabel)}}

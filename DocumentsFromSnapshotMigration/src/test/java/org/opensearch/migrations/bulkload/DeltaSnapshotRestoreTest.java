@@ -10,6 +10,7 @@ import java.util.stream.Stream;
 import org.opensearch.migrations.VersionMatchers;
 import org.opensearch.migrations.bulkload.common.DeltaMode;
 import org.opensearch.migrations.bulkload.common.FileSystemRepo;
+import org.opensearch.migrations.bulkload.common.ObjectMapperFactory;
 import org.opensearch.migrations.bulkload.common.OpenSearchClientFactory;
 import org.opensearch.migrations.bulkload.common.RepoUri;
 import org.opensearch.migrations.bulkload.common.SnapshotCreator;
@@ -145,7 +146,7 @@ public class DeltaSnapshotRestoreTest extends SourceTestBase {
             var indexName = "test_index";
             var numberOfShards = 1; // Using single shard for simplicity
             var sourceClusterOperations = new ClusterOperations(sourceCluster);
-
+            var objectMapper = ObjectMapperFactory.createDefaultMapper();
             // Create index with single shard on both source and target
             String indexSettings = String.format(
                 "{" +
@@ -248,8 +249,9 @@ public class DeltaSnapshotRestoreTest extends SourceTestBase {
 
             // === ACTION: Migrate state change between snapshot1 and snapshot2
             var targetClusterOperations = new ClusterOperations(targetCluster);
-            // Create docIdDeletedOnSecondSnapshot to verify it's deleted when going from snapshot1 -> snapshot2
+            // A delta requires the complete preceding snapshot to be present on the target.
             targetClusterOperations.createDocument(indexName, docIdDeletedOnSecondSnapshot, doc);
+            targetClusterOperations.createDocument(indexName, docIdOnBoth, doc);
             {
                 final var testDocMigrationContext = DocumentMigrationTestContext.factory()
                     .withTracking(false, true, false);
@@ -286,11 +288,14 @@ public class DeltaSnapshotRestoreTest extends SourceTestBase {
                     Assertions.assertEquals(200, response.getKey(), docIdOnlyOnSecond + " should be created");
                 }
                 {
-                    var response = targetClusterOperations.get("/" + indexName + "/_source/" + docIdOnBoth);
-                    Assertions.assertEquals(404, response.getKey(), docIdOnBoth + " should not be created");
+                    var response = targetClusterOperations.get("/" + indexName + "/_doc/" + docIdOnBoth);
+                    Assertions.assertEquals(200, response.getKey(), docIdOnBoth + " should be preserved");
+                    var document = objectMapper.readTree(response.getValue());
+                    Assertions.assertEquals(objectMapper.readTree(doc), document.get("_source"));
+                    Assertions.assertEquals(1, document.get("_version").asLong(),
+                        "An unchanged document must keep its version");
                 }
 
-                // After first run (snapshot1 -> snapshot2): 3 segments, 1 addition, 1 deletion
                 assertDeltaMetrics(testDocMigrationContext, 3, 1, 1);
             }
 
@@ -332,10 +337,13 @@ public class DeltaSnapshotRestoreTest extends SourceTestBase {
                      Assertions.assertEquals(404, response.getKey(), "doc2 should not exist");
                 }
                 {
-                    var response = targetClusterOperations.get("/" + indexName + "/_source/" + docIdOnBoth);
-                    Assertions.assertEquals(404, response.getKey(), docIdOnlyOnSecond + " should not be created");
+                    var response = targetClusterOperations.get("/" + indexName + "/_doc/" + docIdOnBoth);
+                    Assertions.assertEquals(200, response.getKey(), docIdOnBoth + " should be preserved");
+                    var document = objectMapper.readTree(response.getValue());
+                    Assertions.assertEquals(objectMapper.readTree(doc), document.get("_source"));
+                    Assertions.assertEquals(1, document.get("_version").asLong(),
+                        "Reversing the snapshots should preserve the same segment identity behavior");
                 }
-                // After second run (snapshot2 -> snapsho12): 3 segments, 1 addition, 1 deletion
                 assertDeltaMetrics(testDocMigrationContext, 3, 1, 1);
             }
         } finally {

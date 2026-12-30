@@ -108,6 +108,37 @@ class NativeBulkTransformationTest {
     }
 
     @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void deleteTransformationsCanReadSourceBeforeItsBodyIsOmitted(boolean nativePath) throws Exception {
+        BulkOperationTransformer reroute = operations -> {
+            for (var operation : operations) {
+                assertInstanceOf(DeleteOperationMeta.class, operation.getOperation())
+                    .setIndex((String) operation.getDocument().get("title"));
+            }
+            return operations;
+        };
+        String javascript = """
+            [{"JsonJSTransformerProvider":{"initializationScript":
+              "context => documents => documents.map(doc => { \
+                doc.operation._index = doc.document.title; return doc; })"}}]
+            """;
+        var deletion = new Document("deleted", SOURCE.getBytes(StandardCharsets.UTF_8),
+            Document.Operation.DELETE, Map.of(Document.HINT_ROUTING, "tenant"), Map.of());
+        try (var transformer = nativePath ? reroute
+            : new TransformationLoader().getTransformerFactoryLoader(javascript)) {
+            var operation = send(transformer, deletion);
+            var lines = BulkNdjson.toBulkNdjson(List.of(operation), MAPPER).split("\n");
+            assertEquals(1, lines.length, "Only the action line is sent after the transformation");
+            var action = MAPPER.readTree(lines[0]).path("delete");
+            assertEquals("source", action.path("_index").asText());
+            assertEquals("deleted", action.path("_id").asText());
+            assertEquals("tenant", action.path("routing").asText());
+            assertEquals(Map.of("title", "source"), operation.getDocument());
+            assertEquals(Map.of("title", "source"), operation.getOriginalSource());
+        }
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"internal", "external", "external_gte"})
     void configuredPoliciesKeepSourceBytesUnparsed(String policy) throws Exception {
         var document = document(SOURCE);

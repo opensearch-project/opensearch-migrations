@@ -165,11 +165,16 @@ class _Fetcher(WorkflowDataFetcher):
         return self.workflow
 
 
+_ANSI_STYLE = re.compile(r'\x1b\[[0-9;]*m')
+
+
 def _render_status(workflow: Dict[str, Any], capsys) -> str:
     handler = StatusCommandHandler(WorkflowService())
     handler.data_fetcher = _Fetcher(workflow)
     handler.handle_status_command('wf', 'https://argo', NAMESPACE, False, False, False)
-    return ' '.join(capsys.readouterr().out.split())
+    # A long step line wraps, and each wrapped line restarts its style, so drop the styling
+    # along with the line breaks before looking for the progress text.
+    return ' '.join(_ANSI_STYLE.sub('', capsys.readouterr().out).split())
 
 
 def _render_manage_labels(workflow: Dict[str, Any]) -> str:
