@@ -1,4 +1,4 @@
-FROM docker.io/jenkins/jenkins:lts
+FROM docker.io/jenkins/jenkins:lts@sha256:161ec15b027ea80911256552191034bf2aaede1aa39dd06ca1fef60d9b585be5
 
 USER root
 RUN apt -y update
