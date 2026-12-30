@@ -1,0 +1,40 @@
+{{- /*
+Replayer fatal-termination alerts (docs/captureAndReplay/managedFleetCaptureRecovery.md §2.2).
+The replayer cannot guarantee that its final in-process metric is exported before Runtime.halt(),
+so these rules read container status from kube-state-metrics instead. A restart stays in the
+increase() window for the full lookback, which keeps each alert firing long enough to be seen
+without relying on keep_firing_for state that a Prometheus restart would lose.
+*/ -}}
+{{- $alerts := .Values.replayerObservability.prometheusAlerts -}}
+{{- $replayer := printf `job="kube-state-metrics",namespace="%s",container="%s"` .Release.Namespace $alerts.containerName -}}
+{{- $restarted := printf `max by (namespace, pod, container) (increase(kube_pod_container_status_restarts_total{%s}[15m])) > 0` $replayer -}}
+{{- $lastExitCode := printf `max by (namespace, pod, container) (kube_pod_container_status_last_terminated_exitcode{%s})` $replayer -}}
+groups:
+  - name: migration-assistant-replayer
+    rules:
+      - alert: MigrationAssistantReplayerContainerRestarted
+        expr: |
+          {{ $restarted }}
+        labels:
+          severity: warning
+        annotations:
+          summary: "Traffic Replayer container restarted"
+          description: >-
+            Replayer container {{ "{{ $labels.container }}" }} in pod
+            {{ "{{ $labels.namespace }}" }}/{{ "{{ $labels.pod }}" }} restarted within the last 15 minutes.
+            Run kubectl describe pod to see the last termination reason and exit code.
+      # Exit code 80 is reserved for fatal event-loop-owner loss (ProcessSupervisor.EVENT_LOOP_EXIT_CODE).
+      - alert: MigrationAssistantReplayerFatalEventLoopTermination
+        expr: |
+          ({{ $restarted }})
+          and on (namespace, pod, container)
+          ({{ $lastExitCode }} == 80)
+        labels:
+          severity: critical
+        annotations:
+          summary: "Traffic Replayer halted after a fatal event-loop failure (exit code 80)"
+          description: >-
+            Replayer container {{ "{{ $labels.container }}" }} in pod
+            {{ "{{ $labels.namespace }}" }}/{{ "{{ $labels.pod }}" }} last terminated with exit code 80 and
+            restarted within the last 15 minutes. Kafka redelivers records whose offsets were not committed.
+            Search the previous container's logs for event=replayer_fatal_failure.

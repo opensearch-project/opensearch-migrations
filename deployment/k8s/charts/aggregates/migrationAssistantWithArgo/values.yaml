@@ -451,6 +451,15 @@ kafkaObservability:
     enabled: true
     alertsEnabled: false
 
+# Prometheus alerts on Traffic Replayer container restarts and on exit code 80 (fatal event-loop
+# loss), read from kube-state-metrics. Prometheus evaluates them without Alertmanager; enable and
+# configure the kube-prometheus-stack Alertmanager to route notifications.
+replayerObservability:
+  prometheusAlerts:
+    enabled: true
+    # Must match the replayer container name (orchestrationSpecs CONTAINER_NAMES.REPLAYER).
+    containerName: replayer
+
 tracing:
   enabled: false
   backend: jaeger
