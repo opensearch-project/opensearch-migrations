@@ -2,7 +2,7 @@
 # loaded from JavaScript at runtime. Keep both versions pinned so rebuilding this image is the only
 # way its executable changes.
 # Pinned by version tag and digest; keep in sync with buildImages/build.gradle.
-ARG BUILDER_IMAGE=docker.io/grafana/xk6:1.5.1@sha256:d1a2b492dd587d3d6e16bae37ec13ee7cbe2d6de89a700965ec4f453ee4d8c4f
+ARG BUILDER_IMAGE=docker.io/grafana/xk6:1.5.3@sha256:b2bd5cc79adfd1c3327987ef8f27d2d5c96522ec68bdb1ebb3b94214e6aa1c6c
 ARG RUNTIME_IMAGE=docker.io/grafana/k6:2.4.0@sha256:d41bb79cd8de5a7ad619b53570e3712633e8bff0937010a5c6c57a4747e7a276
 
 FROM ${BUILDER_IMAGE} AS builder

@@ -1,5 +1,5 @@
 # Pinned by release tag and digest
-ARG BASE_IMAGE=docker.io/library/amazonlinux:2023.12.20261120.0@sha256:edd3297df7d444ab9a7896b763d5305d4bab57d2fb3943e831c1713b97d32d9d
+ARG BASE_IMAGE=docker.io/library/amazonlinux:2023.12.20261219.0@sha256:e07470f44106801bb05869f234fb902712e1aaf5dc6c55d57bfe0c098caab92c
 
 FROM ${BASE_IMAGE}
 
