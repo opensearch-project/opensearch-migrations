@@ -26,6 +26,7 @@ public class SolrBackupIndexMetadataFactory implements IndexMetadata.Factory {
     private final Map<String, JsonNode> schemas;
     private final Consumer<String> collectionPreparer;
     private final Map<String, String> dataDirByCollection;
+    private final Map<String, Integer> shardCountByCollection;
 
     /**
      * @param collectionPreparer called once per collection before counting shards.
@@ -48,10 +49,23 @@ public class SolrBackupIndexMetadataFactory implements IndexMetadata.Factory {
         Path backupDir, Map<String, JsonNode> schemas,
         Consumer<String> collectionPreparer, Map<String, String> dataDirByCollection
     ) {
+        this(backupDir, schemas, collectionPreparer, dataDirByCollection, Map.of());
+    }
+
+    /**
+     * @param shardCountByCollection shard counts that are already known, for backups whose shard data is not in
+     *                               {@code backupDir}. Other collections are counted from {@code backupDir}.
+     */
+    public SolrBackupIndexMetadataFactory(
+        Path backupDir, Map<String, JsonNode> schemas,
+        Consumer<String> collectionPreparer, Map<String, String> dataDirByCollection,
+        Map<String, Integer> shardCountByCollection
+    ) {
         this.backupDir = backupDir;
         this.schemas = schemas;
         this.collectionPreparer = collectionPreparer;
         this.dataDirByCollection = dataDirByCollection;
+        this.shardCountByCollection = shardCountByCollection;
     }
 
     @Override
@@ -67,8 +81,10 @@ public class SolrBackupIndexMetadataFactory implements IndexMetadata.Factory {
         var schemaNode = schema != null ? schema.path("schema") : MAPPER.createObjectNode();
 
         var dataDir = dataDirByCollection.getOrDefault(indexName, indexName);
-        var collectionDir = SolrBackupLayout.resolveCollectionDataDir(backupDir.resolve(dataDir));
-        int shardCount = SolrBackupLayout.countShards(collectionDir);
+        var knownShardCount = shardCountByCollection.get(indexName);
+        int shardCount = knownShardCount != null
+            ? knownShardCount
+            : SolrBackupLayout.countShards(SolrBackupLayout.resolveCollectionDataDir(backupDir.resolve(dataDir)));
         log.info("Solr collection {} has {} shard(s)", indexName, shardCount);
 
         // Build OpenSearch-compatible index metadata with proper mappings

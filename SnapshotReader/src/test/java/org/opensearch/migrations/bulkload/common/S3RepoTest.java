@@ -574,6 +574,38 @@ public class S3RepoTest {
         assertThat(thrown.getMessage(), containsString(testRepoUri.key));
     }
 
+    // ---------- listFileNames -------------
+
+    @Test
+    void listFileNames_ReadsEveryPageAndStripsPrefix() {
+        var first = ListObjectsV2Response.builder().isTruncated(true).nextContinuationToken("next")
+            .contents(
+                S3Object.builder().key("directory/collA/md/").build(),
+                S3Object.builder().key("directory/collA/md/one.json").build())
+            .build();
+        var second = ListObjectsV2Response.builder().isTruncated(false)
+            .contents(S3Object.builder().key("directory/collA/md/two.json").build())
+            .build();
+        when(mockS3Client.listObjectsV2(any(ListObjectsV2Request.class)))
+            .thenReturn(CompletableFuture.completedFuture(first), CompletableFuture.completedFuture(second));
+
+        assertThat(testRepo.listFileNames("collA/md"), contains("one.json", "two.json"));
+
+        var captor = ArgumentCaptor.forClass(ListObjectsV2Request.class);
+        verify(mockS3Client, times(2)).listObjectsV2(captor.capture());
+        assertEquals("directory/collA/md/", captor.getValue().prefix());
+        assertEquals("next", captor.getValue().continuationToken());
+    }
+
+    @Test
+    void listFileNames_CompletionExceptionWrapsAsCannotListObjects() {
+        CompletableFuture<ListObjectsV2Response> failed = new CompletableFuture<>();
+        failed.completeExceptionally(new CompletionException(new RuntimeException("throttled")));
+        when(mockS3Client.listObjectsV2(any(ListObjectsV2Request.class))).thenReturn(failed);
+
+        assertThrows(CannotListObjectsInS3.class, () -> testRepo.listFileNames("collA/md"));
+    }
+
     // ---------- listSubDirectories / listTopLevelDirectories -------------
 
     @Test

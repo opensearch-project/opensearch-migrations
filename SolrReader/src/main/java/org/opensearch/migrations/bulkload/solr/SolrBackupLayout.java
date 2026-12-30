@@ -5,9 +5,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.List;
+import java.util.OptionalInt;
 import java.util.Properties;
+import java.util.TreeMap;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -178,6 +181,35 @@ public final class SolrBackupLayout {
             log.warn("Failed to enumerate shard directories under {}: {}", collectionDir, e.getMessage());
         }
         return 1;
+    }
+
+    /**
+     * Listing-based counterpart to {@link #countShards} for S3, where the shard data is not downloaded.
+     *
+     * @param subDirs       directory names directly under the collection's data directory
+     * @param listFileNames lists the file names in one of those directories
+     * @return the shard count, or empty if the layout doesn't show one, as for a flat standalone index
+     */
+    public static OptionalInt countShardsFromListing(
+        List<String> subDirs, Function<String, List<String>> listFileNames
+    ) {
+        if (subDirs.contains("shard_backup_metadata")) {
+            // Each backup writes one file per active shard. Older revisions can name shards that were since split.
+            var shardsByRevision = listFileNames.apply("shard_backup_metadata").stream()
+                .map(SHARD_METADATA_PATTERN::matcher)
+                .filter(Matcher::matches)
+                .collect(Collectors.groupingBy(
+                    m -> Integer.parseInt(m.group(2)), TreeMap::new, Collectors.counting()));
+            if (!shardsByRevision.isEmpty()) {
+                return OptionalInt.of(shardsByRevision.lastEntry().getValue().intValue());
+            }
+        }
+        // Standalone backups are also named snapshot.<name>, but only SolrCloud writes an unnumbered zk_backup.
+        if (!subDirs.contains("zk_backup")) {
+            return OptionalInt.empty();
+        }
+        var snapshotDirs = subDirs.stream().filter(name -> name.startsWith("snapshot.")).count();
+        return snapshotDirs > 0 ? OptionalInt.of((int) snapshotDirs) : OptionalInt.empty();
     }
 
     private static boolean looksLikeShardDir(Path dir) {

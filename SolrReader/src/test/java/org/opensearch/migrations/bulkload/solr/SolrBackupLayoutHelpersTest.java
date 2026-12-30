@@ -5,6 +5,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalInt;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -394,6 +395,48 @@ class SolrBackupLayoutHelpersTest {
         Files.createFile(shard.resolve("segments_1"));
 
         assertThat(SolrBackupLayout.countShards(tempDir), equalTo(1));
+    }
+
+    // ---- countShardsFromListing ----
+
+    @Test
+    void countShardsFromListing_incrementalCountsLatestRevision() {
+        var count = SolrBackupLayout.countShardsFromListing(
+            List.of("index", "shard_backup_metadata", "zk_backup_1"),
+            dir -> dir.equals("shard_backup_metadata")
+                ? List.of("md_shard1_0.json", "md_shard2_0.json", "md_shard1_1.json", "md_shard2_1.json", "other.txt")
+                : List.of());
+        assertThat(count, equalTo(OptionalInt.of(2)));
+    }
+
+    @Test
+    void countShardsFromListing_ignoresShardsReplacedBySplit() {
+        var count = SolrBackupLayout.countShardsFromListing(
+            List.of("shard_backup_metadata"),
+            dir -> List.of("md_shard1_9.json", "md_shard1_0_10.json", "md_shard1_1_10.json"));
+        assertThat(count, equalTo(OptionalInt.of(2)));
+    }
+
+    @Test
+    void countShardsFromListing_standaloneBackupsAreNotShards() {
+        var count = SolrBackupLayout.countShardsFromListing(
+            List.of("snapshot.monday", "snapshot.tuesday", "zk_backup_0"), dir -> List.of());
+        assertThat(count, equalTo(OptionalInt.empty()));
+    }
+
+    @Test
+    void countShardsFromListing_nonIncrementalCountsSnapshotDirs() {
+        var count = SolrBackupLayout.countShardsFromListing(
+            List.of("snapshot.shard1", "snapshot.shard2", "snapshot.shard3", "zk_backup"), dir -> List.of());
+        assertThat(count, equalTo(OptionalInt.of(3)));
+    }
+
+    @Test
+    void countShardsFromListing_emptyWhenLayoutShowsNoShards() {
+        assertThat(SolrBackupLayout.countShardsFromListing(List.of("zk_backup_0"), dir -> List.of()),
+            equalTo(OptionalInt.empty()));
+        assertThat(SolrBackupLayout.countShardsFromListing(List.of("shard_backup_metadata"), dir -> List.of()),
+            equalTo(OptionalInt.empty()));
     }
 
     // ---- countShards (original) ----

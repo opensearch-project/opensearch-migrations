@@ -8,6 +8,8 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletionException;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.opensearch.migrations.bulkload.solr.SolrBackupLayout;
 
@@ -391,6 +393,40 @@ public class S3Repo implements SourceRepo, AutoCloseable {
             },
             () -> getS3RepoUri().key
         );
+    }
+
+    /**
+     * Lists the names of the files directly under a relative prefix within the repo.
+     *
+     * @param relativePrefix path relative to repo root (e.g. "myCollection/shard_backup_metadata")
+     */
+    public List<String> listFileNames(String relativePrefix) {
+        var fullPrefix = Stream.of(s3RepoUri.key, relativePrefix)
+            .filter(part -> !part.isEmpty())
+            .map(part -> part.endsWith("/") ? part : part + "/")
+            .collect(Collectors.joining());
+        var fileNames = new ArrayList<String>();
+        String continuationToken = null;
+        do {
+            var request = ListObjectsV2Request.builder()
+                .bucket(s3RepoUri.bucketName)
+                .prefix(fullPrefix.isEmpty() ? null : fullPrefix)
+                .delimiter("/")
+                .continuationToken(continuationToken)
+                .build();
+            ListObjectsV2Response response;
+            try {
+                response = s3Client.listObjectsV2(request).join();
+            } catch (CompletionException e) {
+                throw new CannotListObjectsInS3(s3RepoUri.bucketName, fullPrefix, e);
+            }
+            response.contents().stream()
+                .map(object -> object.key().substring(fullPrefix.length()))
+                .filter(name -> !name.isEmpty())
+                .forEach(fileNames::add);
+            continuationToken = Boolean.TRUE.equals(response.isTruncated()) ? response.nextContinuationToken() : null;
+        } while (continuationToken != null);
+        return fileNames;
     }
 
     /**

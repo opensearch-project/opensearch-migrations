@@ -26,6 +26,7 @@ public class SolrSnapshotReader implements ClusterReader {
     private final Path backupDir;
     private final Map<String, JsonNode> schemas;
     private final Map<String, String> dataDirByCollection;
+    private final Map<String, Integer> shardCountByCollection;
 
     /**
      * Discover Solr collection names from a backup directory.
@@ -66,17 +67,18 @@ public class SolrSnapshotReader implements ClusterReader {
     }
 
     public SolrSnapshotReader(Version version, Path backupDir, Map<String, JsonNode> schemas) {
-        this(version, backupDir, schemas, Map.of());
+        this(version, backupDir, schemas, Map.of(), Map.of());
     }
 
     public SolrSnapshotReader(
         Version version, Path backupDir, Map<String, JsonNode> schemas,
-        Map<String, String> dataDirByCollection
+        Map<String, String> dataDirByCollection, Map<String, Integer> shardCountByCollection
     ) {
         this.version = version;
         this.backupDir = backupDir;
         this.schemas = schemas;
         this.dataDirByCollection = dataDirByCollection;
+        this.shardCountByCollection = shardCountByCollection;
         log.info("Created SolrSnapshotReader for {} collection(s) from {}", schemas.size(), backupDir);
     }
 
@@ -102,7 +104,7 @@ public class SolrSnapshotReader implements ClusterReader {
 
     @Override
     public IndexMetadata.Factory getIndexMetadata() {
-        return new SolrBackupIndexMetadataFactory(backupDir, schemas, null, dataDirByCollection);
+        return new SolrBackupIndexMetadataFactory(backupDir, schemas, null, dataDirByCollection, shardCountByCollection);
     }
 
     @Override
