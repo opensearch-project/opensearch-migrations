@@ -17,6 +17,11 @@ aws:
 workloadsNodePool:
   zoneSpread: required
 
+kafkaObservability:
+  clockMonitor:
+    # The Amazon Time Sync Service, reachable from every EC2 instance and from pods on it.
+    timeServer: "169.254.169.123"
+
 cluster:
   dedicatedKarpenterNodePoolForMigrationConsole: true
   # When true, deploys the custom Karpenter NodePools configured by workloadsNodePool

@@ -102,6 +102,8 @@ spec:
 ---
 # Tier workers export cumulative counters. Keep each pod on a single delta converter for its
 # lifetime. During a collector restart the gRPC exporter reconnects on the same node.
+# The Kafka clock monitor posts gauges over OTLP/HTTP here, so each node's values reach one
+# collector instead of leaving a stale copy in every collector's Prometheus exporter.
 apiVersion: v1
 kind: Service
 metadata:
@@ -115,6 +117,9 @@ spec:
     - name: otlp-grpc
       port: 4317
       targetPort: otlp-grpc
+    - name: otlp-http
+      port: 4318
+      targetPort: otlp-http
 {{- if and .Values.metrics.serviceMonitor.enabled (or (get .Values.conditionalPackageInstalls "kube-prometheus-stack") (.Capabilities.APIVersions.Has "monitoring.coreos.com/v1/ServiceMonitor")) }}
 ---
 # ServiceMonitor CRD comes from kube-prometheus-stack, which is installed by the

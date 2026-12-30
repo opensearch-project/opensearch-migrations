@@ -417,6 +417,36 @@ jobs:
           KIND_REGISTRY_PORT: "5002"
         run: deployment/k8s/tests/mountableTransformsImageVolumeTest.sh
 
+  kafka-clock-monitor-k8s-test:
+    needs: changes
+    if: needs.changes.outputs.docs-only != 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-env
+        with:
+          gradle-cache-enabled: true
+          gradle-wrapper-download: true
+      - name: Stage the Helm chart and its pinned Helm client
+        run: ./gradlew :deployment:k8s:installHelmClient :deployment:k8s:stageMigrationAssistantHelmChart
+        env:
+          OS_MIGRATIONS_GRADLE_SCAN_TOS_AGREE_AND_ENABLED: ''
+      - name: Set up kind cluster
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          version: v0.31.0
+          cluster_name: clock-monitor
+          node_image: kindest/node:v1.35.1
+          config: deployment/k8s/tests/kafkaClockMonitor/kindConfig.yaml
+          wait: 120s
+      - name: Run Kafka clock monitor test
+        env:
+          KUBE_CONTEXT: kind-clock-monitor
+          CHART_DIR: deployment/k8s/build/helm-staging/migrationAssistantWithArgo
+          HELM: deployment/k8s/build/helm-client/helm
+        run: deployment/k8s/tests/kafkaClockMonitorTest.sh
+
   link-checker:
     runs-on: ubuntu-24.04
 
@@ -647,6 +677,7 @@ jobs:
       - link-checker
       - node-tests
       - mountable-transforms-k8s-test
+      - kafka-clock-monitor-k8s-test
       - python-lint
       - gradle-extended-check
       - gradle-build-macos

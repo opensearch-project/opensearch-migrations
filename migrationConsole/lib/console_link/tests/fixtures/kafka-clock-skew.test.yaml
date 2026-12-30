@@ -1,0 +1,116 @@
+rule_files: [rules.yaml]
+evaluation_interval: 30s
+# kube-state-metrics and the collector are scraped every 30s. S is the chart default, 5 seconds.
+tests:
+  - name: healthy clocks
+    interval: 30s
+    input_series:
+      - series: 'kube_node_status_condition{job="kube-state-metrics",namespace="ma",node="a",condition="ClockSkew",status="false"}'
+        values: '1x40'
+      - series: 'kube_node_status_condition{job="kube-state-metrics",namespace="ma",node="a",condition="ClockSkew",status="true"}'
+        values: '0x40'
+      - series: 'kube_node_status_condition{job="kube-state-metrics",namespace="ma",node="a",condition="ClockSkew",status="unknown"}'
+        values: '0x40'
+      - series: 'kafkaNodeClockOffset_seconds{job="otel-collector",exported_job="kafka-clock-monitor",namespace="ma",node="a"}'
+        values: '0.00005x40'
+      - series: 'kafkaNodeClockOffset_seconds{job="otel-collector",exported_job="kafka-clock-monitor",namespace="ma",node="b"}'
+        values: '-0.00008x40'
+      - series: 'kube_daemonset_status_number_unavailable{job="kube-state-metrics",namespace="ma",daemonset="kafka-clock-monitor"}'
+        values: '0x40'
+    alert_rule_test:
+      - {alertname: MigrationAssistantKafkaNodeClockSkew, eval_time: 20m}
+      - {alertname: MigrationAssistantKafkaNodeClockSkewPersisting, eval_time: 20m}
+      - {alertname: MigrationAssistantKafkaBrokerClocksApart, eval_time: 20m}
+      - {alertname: MigrationAssistantKafkaNodeClockUnchecked, eval_time: 20m}
+      - {alertname: MigrationAssistantKafkaClockMonitorUnavailable, eval_time: 20m}
+
+  - name: a flagged node alerts at once and escalates after 15 minutes
+    interval: 30s
+    input_series:
+      # ClockSkew turns True on node a at 1m.
+      - series: 'kube_node_status_condition{job="kube-state-metrics",namespace="ma",node="a",condition="ClockSkew",status="true"}'
+        values: '0 0 1x40'
+      - series: 'kube_node_status_condition{job="kube-state-metrics",namespace="ma",node="a",condition="ClockSkew",status="false"}'
+        values: '1 1 0x40'
+      - series: 'kube_node_status_condition{job="kube-state-metrics",namespace="ma",node="b",condition="ClockSkew",status="true"}'
+        values: '0x42'
+    alert_rule_test:
+      - {alertname: MigrationAssistantKafkaNodeClockSkew, eval_time: 30s}
+      - alertname: MigrationAssistantKafkaNodeClockSkew
+        eval_time: 1m
+        exp_alerts:
+          - exp_labels: {severity: warning, node: a}
+            exp_annotations:
+              summary: "Kafka broker node clock is too far from the time server"
+              description: "Node a has ClockSkew=True: its clock is 1.25s (S/4) or more from the time server, or unsynchronized. On Karpenter-managed Kafka nodes the clock remediator replaces the node."
+      - {alertname: MigrationAssistantKafkaNodeClockSkewPersisting, eval_time: 15m}
+      - alertname: MigrationAssistantKafkaNodeClockSkewPersisting
+        eval_time: 16m
+        exp_alerts:
+          - exp_labels: {severity: critical, node: a}
+            exp_annotations:
+              summary: "Kafka broker node clock has been skewed for 15 minutes"
+              description: "Node a still has ClockSkew=True after 15 minutes. Without Karpenter, replace the node by hand. With Karpenter, the kafka-clock-remediator log says why it holds back (ReplacementBudgetExhausted, MostNodesFlagged, NotKarpenterManaged)."
+
+  - name: broker clocks S or more apart
+    interval: 30s
+    input_series:
+      # Node a's offset: 0.1s until 2m, +3s from 2m30s to 4m30s, +2.4s from 5m.
+      - series: 'kafkaNodeClockOffset_seconds{job="otel-collector",exported_job="kafka-clock-monitor",namespace="ma",node="a"}'
+        values: '0.1x4 3x4 2.4x10'
+      - series: 'kafkaNodeClockOffset_seconds{job="otel-collector",exported_job="kafka-clock-monitor",namespace="ma",node="b"}'
+        values: '-2.5x18'
+      # Another release's monitor and another exporter's metric are ignored.
+      - series: 'kafkaNodeClockOffset_seconds{job="otel-collector",exported_job="kafka-clock-monitor",namespace="other",node="x"}'
+        values: '100x18'
+      - series: 'kafkaNodeClockOffset_seconds{job="otel-collector",exported_job="something-else",namespace="ma",node="y"}'
+        values: '-100x18'
+    alert_rule_test:
+      - {alertname: MigrationAssistantKafkaBrokerClocksApart, eval_time: 2m}
+      - alertname: MigrationAssistantKafkaBrokerClocksApart
+        eval_time: 3m
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: "Kafka broker clocks are S or more apart"
+              description: "The measured clocks of the Kafka broker nodes are 5.5s apart, at least S=5s. Broker-time expiration in the replayer may have released connection state too early, so treat this run's capture as compromised and start a fresh workflow with a new topic."
+      # 2.4 - (-2.5) = 4.9s is within S.
+      - {alertname: MigrationAssistantKafkaBrokerClocksApart, eval_time: 6m}
+
+  - name: unknown for 10 minutes, but not during a monitor rollout
+    interval: 30s
+    input_series:
+      - series: 'kube_node_status_condition{job="kube-state-metrics",namespace="ma",node="a",condition="ClockSkew",status="unknown"}'
+        values: '1x30'
+      # Node b is Unknown (MonitorStopped) for two minutes while its monitor pod is replaced.
+      - series: 'kube_node_status_condition{job="kube-state-metrics",namespace="ma",node="b",condition="ClockSkew",status="unknown"}'
+        values: '1x4 0x26'
+    alert_rule_test:
+      - {alertname: MigrationAssistantKafkaNodeClockUnchecked, eval_time: 9m30s}
+      - alertname: MigrationAssistantKafkaNodeClockUnchecked
+        eval_time: 10m
+        exp_alerts:
+          - exp_labels: {severity: warning, node: a}
+            exp_annotations:
+              summary: "A Kafka broker node's clock hasn't been checked for 10 minutes"
+              description: "Node a has ClockSkew=Unknown: the time server isn't answering or the clock monitor stopped. The node isn't replaced while its clock is unknown."
+      - {alertname: MigrationAssistantKafkaNodeClockSkew, eval_time: 10m}
+
+  - name: monitor pods unavailable for 10 minutes
+    interval: 30s
+    input_series:
+      - series: 'kube_daemonset_status_number_unavailable{job="kube-state-metrics",namespace="ma",daemonset="kafka-clock-monitor"}'
+        values: '0 1x30'
+      - series: 'kube_daemonset_status_number_unavailable{job="kube-state-metrics",namespace="other",daemonset="kafka-clock-monitor"}'
+        values: '2x30'
+      - series: 'kube_daemonset_status_number_unavailable{job="kube-state-metrics",namespace="ma",daemonset="fluent-bit"}'
+        values: '3x30'
+    alert_rule_test:
+      - {alertname: MigrationAssistantKafkaClockMonitorUnavailable, eval_time: 10m}
+      - alertname: MigrationAssistantKafkaClockMonitorUnavailable
+        eval_time: 10m30s
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: ma, daemonset: kafka-clock-monitor}
+            exp_annotations:
+              summary: "Kafka clock monitor pods are unavailable"
+              description: "1 kafka-clock-monitor pods in ma have been unavailable for 10 minutes, so those nodes' clocks aren't checked."
