@@ -169,6 +169,18 @@ class SolrBackupLayoutTest {
     }
 
     @Test
+    void findLatestShardMetadataFiles_excludesParentAfterShardSplit() throws IOException {
+        var metadataDir = Files.createDirectory(tempDir.resolve("shard_backup_metadata"));
+        Files.createFile(metadataDir.resolve("md_shard1_9.json"));
+        var child1 = Files.createFile(metadataDir.resolve("md_shard1_1_10.json"));
+        var child0 = Files.createFile(metadataDir.resolve("md_shard1_0_10.json"));
+
+        var latest = SolrBackupLayout.findLatestShardMetadataFiles(metadataDir);
+
+        assertThat(latest, equalTo(List.of(child0, child1)));
+    }
+
+    @Test
     void findLatestShardMetadataFiles_emptyDir() throws IOException {
         var metadataDir = tempDir.resolve("shard_backup_metadata");
         Files.createDirectories(metadataDir);

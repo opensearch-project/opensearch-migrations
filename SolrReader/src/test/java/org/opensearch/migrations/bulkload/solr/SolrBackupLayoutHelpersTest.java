@@ -399,13 +399,13 @@ class SolrBackupLayoutHelpersTest {
     // ---- countShards (original) ----
 
     @Test
-    void countShards_fromShardBackupMetadata_latestPerShard() throws IOException {
+    void countShards_fromShardBackupMetadata_latestRevision() throws IOException {
         var meta = Files.createDirectories(tempDir.resolve("shard_backup_metadata"));
         Files.createFile(meta.resolve("md_shard1_0.json"));
         Files.createFile(meta.resolve("md_shard1_1.json"));
         Files.createFile(meta.resolve("md_shard2_0.json"));
 
-        assertThat(SolrBackupLayout.countShards(tempDir), equalTo(2));
+        assertThat(SolrBackupLayout.countShards(tempDir), equalTo(1));
     }
 
     @Test

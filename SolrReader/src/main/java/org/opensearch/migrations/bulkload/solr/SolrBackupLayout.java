@@ -108,30 +108,23 @@ public final class SolrBackupLayout {
     }
 
     /**
-     * Finds the latest shard metadata file for each shard in the shard_backup_metadata directory.
-     * When successive backups produce {@code md_shard1_0.json} and {@code md_shard1_1.json},
-     * this returns only the file with the highest backup index for each shard.
+     * Finds the shard metadata files from the highest numbered backup revision.
+     * Each revision lists all active shards, so an older revision may still include
+     * the parent of a shard split.
      *
      * @param metadataDir the shard_backup_metadata directory
-     * @return list of paths to the latest metadata file per shard, or empty list
+     * @return metadata files from the latest revision in filename order, or an empty list
      */
     public static List<Path> findLatestShardMetadataFiles(Path metadataDir) {
         if (!Files.isDirectory(metadataDir)) {
             return List.of();
         }
         try (var files = Files.list(metadataDir)) {
-            // Group by shard name, keep highest backup index per shard
-            var byShardName = files
+            var byRevision = files
                 .filter(p -> SHARD_METADATA_PATTERN.matcher(p.getFileName().toString()).matches())
-                .collect(Collectors.groupingBy(p -> {
-                    var m = SHARD_METADATA_PATTERN.matcher(p.getFileName().toString());
-                    m.matches();
-                    return m.group(1); // shard name
-                }));
-            return byShardName.values().stream()
-                .map(paths -> paths.stream()
-                    .max(Comparator.comparingInt(SolrBackupLayout::extractShardMetadataIndex))
-                    .orElseThrow())
+                .collect(Collectors.groupingBy(SolrBackupLayout::extractShardMetadataIndex));
+            var latestRevision = byRevision.keySet().stream().max(Integer::compareTo);
+            return latestRevision.map(byRevision::get).orElseGet(List::of).stream()
                 .sorted(Comparator.comparing(Path::getFileName))
                 .toList();
         } catch (IOException e) {
