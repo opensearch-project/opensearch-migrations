@@ -25,6 +25,7 @@ LIST_CONSUMER_GROUPS_OPERATION = "List Consumer Groups"
 DESCRIBE_TOPIC_RECORDS_OPERATION = "Describe Topic Records"
 DESCRIBE_REPLAY_PROGRESS_OPERATION = "Describe Replay Progress"
 RESET_CONSUMER_GROUP_OFFSETS_OPERATION = "Reset Consumer Group Offsets"
+SKIP_CONSUMER_GROUP_RECORD_OPERATION = "Skip Consumer Group Record"
 GET_OFFSET_SHELL_CLASS = 'org.apache.kafka.tools.GetOffsetShell'
 
 DISABLE_JAVA_PERFDATA_OPT = "-XX:-UsePerfData"
@@ -171,6 +172,17 @@ def get_result_for_command(command: List[str], operation_name: str) -> CommandRe
         logger.info(message)
         output = e.stdout
         return CommandResult(success=False, value=output)
+
+
+def _run_reporting_failures(command: List[str], operation_name: str) -> CommandResult:
+    """Like get_result_for_command, but a failure with no stdout reports stderr instead of nothing."""
+    result = subprocess.run(command, capture_output=True, text=True, env=_kafka_command_env())
+    if result.returncode == 0:
+        logger.info(f"{operation_name} command completed successfully")
+        return CommandResult(success=True, value=result.stdout)
+    logger.info(f"Failed to perform {operation_name} command (exit {result.returncode}): {result.stderr}")
+    output = result.stdout or result.stderr or f"{operation_name} failed with exit code {result.returncode}.\n"
+    return CommandResult(success=False, value=output)
 
 
 def _kafka_command_env() -> dict[str, str]:
@@ -344,6 +356,41 @@ class Kafka(ABC):
     def describe_topic_records(self, topic_name='logging-traffic-topic') -> CommandResult:
         pass
 
+    def _kafka_utils_property_file(self) -> Optional[str]:
+        """Client properties file that carries this cluster's authentication settings to kafkaUtils."""
+        return None
+
+    def skip_consumer_group_record(
+        self,
+        group_name: str,
+        topic_name: str,
+        partition: int,
+        expected_offset: int,
+    ) -> CommandResult:
+        """Move an inactive consumer group past the one record at expected_offset on one partition.
+
+        kafkaUtils refuses, without changing anything, unless the group has no active members and its
+        committed offset on that partition equals expected_offset. A repeated request therefore cannot
+        skip a second record.
+        """
+        try:
+            command = [
+                resolve_kafka_utils(),
+                '--skipRecordConsumerGroup', group_name,
+                '--skipRecordTopic', topic_name,
+                '--skipRecordPartition', str(partition),
+                '--skipRecordExpectedOffset', str(expected_offset),
+                '--kafkaBrokers', self.brokers,
+                '--kafkaClientId', 'migration-console-skip-record',
+            ]
+            property_file = self._kafka_utils_property_file()
+        except FileNotFoundError as e:
+            return CommandResult(success=False, value=f"{e}\n")
+        if property_file:
+            command.extend(['--kafkaPropertyFile', property_file])
+        logger.info(f"Executing command: {command}")
+        return _run_reporting_failures(command, SKIP_CONSUMER_GROUP_RECORD_OPERATION)
+
 
 class MSK(Kafka):
     """
@@ -352,6 +399,9 @@ class MSK(Kafka):
 
     def __init__(self, config):
         super().__init__(config)
+
+    def _kafka_utils_property_file(self) -> Optional[str]:
+        return resolve_msk_auth_config()
 
     def delete_topic(self, topic_name='logging-traffic-topic') -> CommandResult:
         command = [resolve_kafka_tool(KAFKA_TOPICS_SCRIPT), '--bootstrap-server', f'{self.brokers}', '--delete',
@@ -549,6 +599,9 @@ class ScramKafka(Kafka):
 
     def _cmd_config_args(self) -> List[str]:
         return ['--command-config', self._props_file]
+
+    def _kafka_utils_property_file(self) -> Optional[str]:
+        return self._props_file
 
     def delete_topic(self, topic_name='logging-traffic-topic') -> CommandResult:
         command = [resolve_kafka_tool(KAFKA_TOPICS_SCRIPT), '--bootstrap-server', self.brokers,

@@ -31,6 +31,21 @@ def reset_consumer_group_offsets_to_latest(
     )
 
 
+def skip_consumer_group_record(
+    kafka: Kafka,
+    group_name: str,
+    topic_name: str,
+    partition: int,
+    expected_offset: int,
+) -> CommandResult:
+    return kafka.skip_consumer_group_record(
+        group_name=group_name,
+        topic_name=topic_name,
+        partition=partition,
+        expected_offset=expected_offset,
+    )
+
+
 def describe_consumer_group(
     kafka: Kafka,
     group_name: str,

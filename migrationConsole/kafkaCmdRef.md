@@ -106,6 +106,66 @@ More options for different types of reset [here](https://docs.cloudera.com/runti
 ./kafka-consumer-groups.sh --bootstrap-server "$MIGRATION_KAFKA_BROKER_ENDPOINTS" --timeout 100000 --reset-offsets --to-latest --topic logging-traffic-topic --group logging-group-default --execute
 ```
 
+#### `console kafka skip-record` (skip one record that blocks replay)
+
+The replayer never commits past a record it cannot process, so it stops on the
+same record every time it restarts. Resetting the group to latest gets past it
+but also skips the rest of the backlog. `skip-record` instead moves the group
+past exactly one record on one partition. The record stays in Kafka, and other
+partitions keep their positions.
+
+1. Find the blocking record. For a capture protocol violation (replayer exit
+   code 81), the replayer logs its topic, partition, and offset:
+
+   ```
+   event=capture_protocol_violation topic=traffic partition=1 generation=... offset=572755 ...
+   ```
+
+2. Stop the replayer and confirm it has stopped:
+
+   ```shell
+   console replay stop
+   console replay status
+   ```
+
+3. Check the group's committed offset for that partition. It should equal the
+   blocking record's offset:
+
+   ```shell
+   console kafka describe-consumer-group replayer-target
+   ```
+
+   If it is lower, the replayer had not yet committed up to the blocking record
+   when it stopped. Start the replayer again, let it stop on the same record,
+   and repeat from step 2.
+
+4. Skip the record:
+
+   ```shell
+   console kafka skip-record replayer-target --topic traffic --partition 1 --expected-offset 572755
+   ```
+
+   It prints the old and new offsets, for example
+   `moved from offset 572755 to 572756`. It refuses and changes nothing if the
+   group still has active members (a consumer can stay a member for up to its
+   session timeout after the replayer stops, so wait and retry), or if the
+   committed offset is not `--expected-offset`. Running the same command again
+   after it succeeds reports that the group is already past the record and
+   changes nothing, so a retry cannot skip a second record. Pass
+   `--acknowledge-risk` to skip the confirmation prompt.
+
+5. Start the replayer again:
+
+   ```shell
+   console replay start
+   ```
+
+A Kafka record can hold only part of an HTTP request, and one request can span
+several records. The replayer drops any request whose data it does not fully
+see, so skipping a record can drop more than the request that caused the
+problem: it also drops the rest of any request that was only partly in that
+record.
+
 ### Importing Captured Traffic from S3
 
 Streams a `kafkaExport.sh`-produced archive (gzipped, base64-encoded TrafficStream
