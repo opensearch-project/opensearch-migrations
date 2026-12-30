@@ -151,7 +151,6 @@ public class SolrBackupSource implements DocumentSource {
             return null;
         }
         try {
-            // Use SolrBackupLayout to find only the latest metadata file per shard
             var latestFiles = SolrBackupLayout.findLatestShardMetadataFiles(metadataDir);
             if (latestFiles.isEmpty()) return null;
 
