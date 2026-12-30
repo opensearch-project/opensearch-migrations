@@ -5,7 +5,7 @@ conditionalPackageInstalls:
   cert-manager: true            # needed for proxy certificates
   fluent-bit: true
   kube-prometheus-stack: true   # needed for metric gathering; will be needed for auto-scaling
-  strimzi-kafka-operator: true  # Required by capture and replay
+  strimzi-kafka-operator: true  # Required by capture and replay, unless Kafka clusters are all `existing`
 
   # TLS certificate infrastructure for capture proxy
   ack-acmpca-controller: false  # opt-in: manages AWS PCA as K8s resources via ACK

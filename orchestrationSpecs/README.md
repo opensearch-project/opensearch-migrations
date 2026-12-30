@@ -117,6 +117,9 @@ npm run -w @opensearch-migrations/schemas build-unified-schema -- \
   --output /path/to/workflowMigration.schema.json
 ```
 
+For a cluster without Strimzi, pass `--without-strimzi` instead. The resulting
+schema accepts only `existing` Kafka clusters and rejects `autoCreate`.
+
 #### Live CRDs vs fallback schema
 
 The preferred source of truth for Strimzi-backed sections is the schema from

@@ -23,6 +23,13 @@ volume mounted by the main console container. The console validates user
 workflow configs against that live-cluster-derived schema instead of relying on
 a schema baked into the container image.
 
+With `conditionalPackageInstalls.strimzi-kafka-operator: false`, the init
+container doesn't wait. It still uses the Strimzi schema if the cluster already
+serves `kafka.strimzi.io/v1`. Otherwise, it builds the schema without Strimzi:
+Kafka clusters must then be `existing`, and `autoCreate` is rejected. If you
+install Strimzi separately later, restart the `migration-console-0` pod to
+rebuild the schema.
+
 ## Prerequisites
 
 - Kubernetes 1.19+

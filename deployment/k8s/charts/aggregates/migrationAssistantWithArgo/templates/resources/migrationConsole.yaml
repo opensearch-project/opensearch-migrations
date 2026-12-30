@@ -222,6 +222,8 @@ spec:
               SCHEMA_PATH=/root/schema/workflowMigration.schema.json
               SAMPLE_PATH=/root/schema/sample.yaml
 
+              set -- --strimzi-openapi "$OPENAPI_PATH"
+              {{- if index .Values.conditionalPackageInstalls "strimzi-kafka-operator" }}
               echo "Waiting for Strimzi OpenAPI to become available..."
               for attempt in $(seq 1 180); do
                 if kubectl get --raw /openapi/v3/apis/kafka.strimzi.io/v1 > "$OPENAPI_PATH" 2>/dev/null; then
@@ -235,8 +237,21 @@ spec:
               done
 
               echo "Generating unified workflow schema from live Strimzi OpenAPI..."
+              {{- else }}
+              # This release doesn't install Strimzi, so there is nothing to wait for. Still use the live
+              # Strimzi schema if an operator installed outside this chart serves one.
+              OPENAPI_INDEX_PATH=/tmp/openapi-index.json
+              kubectl get --raw /openapi/v3 > "$OPENAPI_INDEX_PATH"
+              if grep -q '"apis/kafka.strimzi.io/v1"' "$OPENAPI_INDEX_PATH"; then
+                echo "Generating unified workflow schema from live Strimzi OpenAPI..."
+                kubectl get --raw /openapi/v3/apis/kafka.strimzi.io/v1 > "$OPENAPI_PATH"
+              else
+                echo "Strimzi is not installed. Generating unified workflow schema without it..."
+                set -- --without-strimzi
+              fi
+              {{- end }}
               ${NODEJS:-node-22} /root/configProcessor/index.js buildUnifiedSchema \
-                --strimzi-openapi "$OPENAPI_PATH" \
+                "$@" \
                 --output "$SCHEMA_PATH"
 
               echo "Generating sample workflow config..."
