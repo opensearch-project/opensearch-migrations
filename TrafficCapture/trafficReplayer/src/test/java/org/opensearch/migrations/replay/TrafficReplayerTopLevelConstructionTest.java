@@ -1753,6 +1753,231 @@ class TrafficReplayerTopLevelConstructionTest {
         }
     }
 
+    /** Outcome of one preparation, with the prepared request's bytes read out before it is released. */
+    private record PreparedOutcome(
+        HttpRequestTransformationStatus transformationStatus,
+        String preparedText
+    ) { }
+
+    private static PreparedOutcome prepareOnce(
+        RequestReplayOwner.RequestPreparer<
+            HttpMessageAndTimestamp.Request,
+            NettyPacketToHttpConsumer.PreparedRequest,
+            HttpMessageAndTimestamp.Response
+        > preparer,
+        RootReplayerContext root,
+        long generationNumber,
+        HttpMessageAndTimestamp.Request sourceRequest
+    ) throws Exception {
+        var generation = new PartitionGenerationId(TOPIC_PARTITION, generationNumber);
+        var requestId = new ReplayRequestId(
+            new ConnectionProcessingId(
+                generation,
+                new CapturedConnectionId("writer", "connection"),
+                1
+            ),
+            7
+        );
+        var record = root.createKafkaRecordContext(new KafkaRecordId(generation, 6), 0);
+        var traffic = record.createTrafficStreamContext(6);
+        var requestContext = traffic.createRequestContext(requestId, Instant.EPOCH);
+        requestContext.onRequestReconstituted();
+        var transformationContext = requestContext.createTransformationContext();
+        NettyPacketToHttpConsumer.PreparedRequest prepared = null;
+        try {
+            var result = preparer.begin(
+                requestId,
+                sourceRequest,
+                transformationContext
+            ).completion().toCompletableFuture().get(5, TimeUnit.SECONDS);
+            var ready = Assertions.assertInstanceOf(
+                RequestPreparationReady.class,
+                result,
+                "a failed transform must not fail request preparation"
+            );
+            prepared = (NettyPacketToHttpConsumer.PreparedRequest) ready.value();
+            String text = null;
+            if (prepared != null) {
+                var bytes = new java.io.ByteArrayOutputStream();
+                ((ByteBufListProducer) prepared.request()).get().asByteArrayStream().forEach(bytes::writeBytes);
+                text = bytes.toString(StandardCharsets.UTF_8);
+            }
+            return new PreparedOutcome(ready.transformationStatus(), text);
+        } finally {
+            if (prepared != null) {
+                prepared.close();
+            }
+            transformationContext.close();
+            requestContext.close();
+            traffic.close();
+            record.complete(IReplayContexts.RecordDisposition.COMMIT_INELIGIBLE);
+        }
+    }
+
+    private static RequestReplayOwner.RequestPreparer<
+        HttpMessageAndTimestamp.Request,
+        NettyPacketToHttpConsumer.PreparedRequest,
+        HttpMessageAndTimestamp.Response
+    > preparerWithTransformer(
+        org.opensearch.migrations.transform.IJsonTransformer transformer,
+        IAuthTransformerFactory authTransformerFactory
+    ) {
+        return TrafficReplayerTopLevel.deployedRequestPreparer(
+            () -> transformer,
+            authTransformerFactory,
+            Duration.ZERO,
+            new ResourceOwnershipMetrics(OpenTelemetry.noop().getMeter("test"))
+        );
+    }
+
+    private static final org.opensearch.migrations.transform.IJsonTransformer THROWING_TRANSFORMER = input -> {
+        throw new IllegalStateException("injected transform failure");
+    };
+
+    // Regression tests for https://github.com/opensearch-project/opensearch-migrations/issues/3620
+
+    @Test
+    void deployedRequestPreparerReportsTransformFailureAndSendsTheOriginalRequest() throws Exception {
+        var sourceText = "GET /index HTTP/1.1\r\n"
+            + "Host: source.example\r\n"
+            + "Content-Length: 0\r\n\r\n";
+        var transformerCalls = new AtomicInteger();
+        var outcome = prepareOnce(
+            preparerWithTransformer(input -> {
+                transformerCalls.incrementAndGet();
+                throw new IllegalStateException("injected transform failure");
+            }, null),
+            new RootReplayerContext(OpenTelemetry.noop()),
+            14,
+            request(sourceText)
+        );
+
+        Assertions.assertTrue(transformerCalls.get() > 0, "the transformer should have been invoked");
+        Assertions.assertTrue(
+            outcome.transformationStatus().isError(),
+            "a throwing transform should be reported as a transform failure"
+        );
+        Assertions.assertEquals(
+            sourceText,
+            outcome.preparedText(),
+            "with no auth handling configured, the original request is sent unchanged, as in 3.3.x"
+        );
+    }
+
+    @Test
+    void deployedRequestPreparerDoesNotSendPartialTransformedOutputWhenSerializationFails() throws Exception {
+        var sourceText = "POST /index/_doc HTTP/1.1\r\n"
+            + "Host: source.example\r\n"
+            + "Content-Type: application/json\r\n"
+            + "Transfer-Encoding: chunked\r\n"
+            + "\r\n"
+            + "e\r\n{\"field\":\"v1\"}\r\n"
+            + "0\r\n\r\n";
+        // The body serializer flushes the large field as chunks before it reaches the value that
+        // cannot be serialized, so part of the transformed request is already in the receiver.
+        @SuppressWarnings("unchecked")
+        org.opensearch.migrations.transform.IJsonTransformer unserializableBody = input -> {
+            var message = (Map<String, Object>) input;
+            var payload = (Map<String, Object>) message.get("payload");
+            payload.get(org.opensearch.migrations.transform.JsonKeysForHttpMessage.INLINED_JSON_BODY_DOCUMENT_KEY);
+            var body = new LinkedHashMap<String, Object>();
+            body.put("large", "x".repeat(16 * 1024));
+            body.put("unserializable", new Object());
+            payload.put(
+                org.opensearch.migrations.transform.JsonKeysForHttpMessage.INLINED_JSON_BODY_DOCUMENT_KEY,
+                body
+            );
+            return message;
+        };
+        try (var telemetry = new InMemoryInstrumentationBundle(true, true)) {
+            var outcome = prepareOnce(
+                preparerWithTransformer(unserializableBody, null),
+                new RootReplayerContext(telemetry.openTelemetrySdk),
+                15,
+                request(sourceText)
+            );
+
+            Assertions.assertTrue(outcome.transformationStatus().isError());
+            Assertions.assertEquals(
+                sourceText,
+                outcome.preparedText(),
+                "the original request must be sent alone, without the partially transformed output before it"
+            );
+            var metrics = telemetry.getFinishedMetrics();
+            Assertions.assertEquals(1, InMemoryInstrumentationBundle.getMetricValueOrZero(
+                metrics, IReplayContexts.MetricNames.TRANSFORM_ERROR));
+            Assertions.assertEquals(0, InMemoryInstrumentationBundle.getMetricValueOrZero(
+                metrics, IReplayContexts.MetricNames.TRANSFORM_SUCCESS),
+                "rebuilding the original request must not also count as a successful transform");
+            Assertions.assertEquals(0, InMemoryInstrumentationBundle.getMetricValueOrZero(
+                metrics, IReplayContexts.MetricNames.TRANSFORM_SKIPPED));
+        }
+    }
+
+    @Test
+    void deployedRequestPreparerReplacesSourceCredentialsWhenTheTransformFails() throws Exception {
+        var outcome = prepareOnce(
+            preparerWithTransformer(
+                THROWING_TRANSFORMER,
+                new org.opensearch.migrations.transform.StaticAuthTransformerFactory("Basic dGFyZ2V0")
+            ),
+            new RootReplayerContext(OpenTelemetry.noop()),
+            16,
+            request("GET /index HTTP/1.1\r\n"
+                + "Host: source.example\r\n"
+                + "Authorization: Basic c291cmNl\r\n"
+                + "Content-Length: 0\r\n\r\n")
+        );
+
+        Assertions.assertTrue(outcome.transformationStatus().isError());
+        var sent = outcome.preparedText().toLowerCase(java.util.Locale.ROOT);
+        Assertions.assertFalse(sent.contains("c291cmnl"),
+            "the source's credentials must not reach the target: " + outcome.preparedText());
+        Assertions.assertTrue(sent.contains("authorization: basic dgfyz2v0"),
+            "the configured target credentials should be applied: " + outcome.preparedText());
+        Assertions.assertTrue(sent.startsWith("get /index http/1.1\r\n"));
+    }
+
+    @Test
+    void deployedRequestPreparerRemovesSourceCredentialsWhenTheTransformFails() throws Exception {
+        var outcome = prepareOnce(
+            preparerWithTransformer(
+                THROWING_TRANSFORMER,
+                org.opensearch.migrations.transform.RemovingAuthTransformerFactory.instance
+            ),
+            new RootReplayerContext(OpenTelemetry.noop()),
+            17,
+            request("GET /index HTTP/1.1\r\n"
+                + "Host: source.example\r\n"
+                + "Authorization: Basic c291cmNl\r\n"
+                + "Content-Length: 0\r\n\r\n")
+        );
+
+        Assertions.assertTrue(outcome.transformationStatus().isError());
+        Assertions.assertFalse(outcome.preparedText().toLowerCase(java.util.Locale.ROOT).contains("authorization"),
+            "the source's credentials must be removed: " + outcome.preparedText());
+    }
+
+    @Test
+    void deployedRequestPreparerDoesNotSendTheRequestWhenAuthHandlingAlsoFails() throws Exception {
+        IAuthTransformerFactory failingAuth = message -> {
+            throw new IllegalStateException("injected auth failure");
+        };
+        var outcome = prepareOnce(
+            preparerWithTransformer(THROWING_TRANSFORMER, failingAuth),
+            new RootReplayerContext(OpenTelemetry.noop()),
+            18,
+            request("GET /index HTTP/1.1\r\n"
+                + "Host: source.example\r\n"
+                + "Authorization: Basic c291cmNl\r\n"
+                + "Content-Length: 0\r\n\r\n")
+        );
+
+        Assertions.assertTrue(outcome.transformationStatus().isSkipped(),
+            "a request that cannot be sent with its auth handling must not be sent with the source's credentials");
+        Assertions.assertNull(outcome.preparedText());
+    }
+
     @ParameterizedTest(name = "source response tail: {0}")
     @ValueSource(strings = {
         "unexpected trailing response bytes",
